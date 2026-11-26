@@ -108,7 +108,7 @@ class LocalMusicCatalogTest {
         val albumAfter = catalog.albumTracks("album-1")
         assertTrue(albumAfter.revision > albumBefore.revision)
         assertEquals(3L, albumAfter.total)
-        assertEquals(listOf("b", "c", "d"), catalog.search(MusicKind.TRACK, "Elephant").items.map { it.id })
+        assertEquals(listOf("b", "c", "d"), catalog.search("Elephant", MusicKind.TRACK).items.map { it.id })
     }
 
     @Test fun searchCursorsAreBoundedAndExpire() = runBlocking {
@@ -147,7 +147,10 @@ class LocalMusicCatalogTest {
         val second = catalog.albumTracks("album-1", 40)
         assertEquals(first.revision, second.revision)
         assertEquals(ids.take(80), (first.items + second.items).map { it.id })
-        assertEquals(316L, catalog.search(MusicKind.TRACK, "Straße", 300).total)
+        val tail = catalog.albumTracks("album-1", 300)
+        assertEquals(316L, tail.total)
+        assertEquals(ids.drop(300), tail.items.map { it.id })
+        assertFalse(tail.hasMore)
         for (query in listOf("a".repeat(201), "\u0000", "\uD800", "   ")) {
             assertEquals(SearchErrorCode.INVALID_SEARCH_REQUEST, failure<SearchException> { catalog.search(query) }.code)
         }

@@ -62,7 +62,6 @@ class DetailViewModelTest {
             offsets.add(offset)
             return readPage(offset)
         }
-        override suspend fun search(kind: MusicKind, query: String, offset: Int): MusicPage = error("Not used")
         override suspend fun artwork(kind: MusicKind, id: String): ByteArray? = null
     }
 

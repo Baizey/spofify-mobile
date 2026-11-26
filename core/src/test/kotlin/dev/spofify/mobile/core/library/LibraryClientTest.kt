@@ -72,8 +72,6 @@ class LibraryClientTest {
 
     private fun json(body: String, status: Int = 200) = MockResponse().setResponseCode(status)
         .setHeader("Content-Type", "application/json").setBody(body)
-    private fun page(kind: String = "track", availability: String = "\"hasAudio\":true") =
-        """{"items":[{"kind":"$kind","id":"one","name":"Love",$availability,"coverage":{"tracks":1,"inLibrary":1}}],"total":1,"limit":10,"offset":0,"revision":1}"""
 
     private val manualAlbumId = "manual-album-fixture"
     private val manualAlbumArtist = Artist("manual-artist-fixture", "Manual artist")
@@ -206,8 +204,8 @@ class LibraryClientTest {
             fixture(role) { server, sessions, identity ->
                 val api = LibraryClient(sessions, identity)
                 val album = manualItem(role, "album", manualAlbumId, listOf(manualAlbumArtist))
-                server.enqueue(json(libraryPage(listOf(album), 10)))
-                assertEquals(manualAlbumId, api.search(MusicKind.ALBUM, "Manual album").items.single().id)
+                server.enqueue(json(libraryPage(listOf(album), 40)))
+                assertEquals(manualAlbumId, api.artistAlbums(manualAlbumArtist.id).items.single().id)
                 server.enqueue(json(buildJsonObject {
                     put("item", album)
                     put("revision", 1)
@@ -225,7 +223,7 @@ class LibraryClientTest {
                 assertEquals(listOf("manual-one", "manual-two"), page.items.map { it.id })
                 assertEquals(mixedCredits, page.items[0].artists)
                 assertEquals(nameOnlyCredits, page.items[1].artists)
-                assertTrue(page.items.all { it.hasAudio })
+                assertTrue(page.items.all { it.albumId == manualAlbumId && it.hasAudio })
                 assertFalse(page.toString().contains("private-manual-recording.flac"))
                 assertFalse(page.hasMore)
 
@@ -234,20 +232,6 @@ class LibraryClientTest {
                     put("revision", 1)
                 }.toString()))
                 assertEquals(mixedCredits, api.detail(MusicKind.TRACK, "manual-one").artists)
-            }
-        }
-    }
-
-    @Test fun trackSearchPreservesNameOnlyAndVerifiedArtistCreditsForBothRoles() = runBlocking {
-        for (role in listOf("user", "admin")) {
-            fixture(role) { server, sessions, identity ->
-                val credits = listOf(Artist("known-artist", "Known artist"), Artist("", "Manual guest"))
-                val track = manualItem(role, "track", "manual-one", credits)
-                server.enqueue(json(libraryPage(listOf(track), 10)))
-                val item = LibraryClient(sessions, identity).search(MusicKind.TRACK, "Manual recording").items.single()
-                assertEquals(credits, item.artists)
-                assertEquals(manualAlbumId, item.albumId)
-                assertTrue(item.hasAudio)
             }
         }
     }
@@ -288,19 +272,9 @@ class LibraryClientTest {
         }
     }
 
-    @Test fun entityAndRequestIdsRemainMandatory() = runBlocking {
+    @Test fun blankRequestIdsNeverDispatch() = runBlocking {
         fixture { server, sessions, identity ->
             val api = LibraryClient(sessions, identity)
-            for (kind in MusicKind.entries) {
-                val wireKind = when (kind) {
-                    MusicKind.ARTIST -> "artist"
-                    MusicKind.ALBUM -> "album"
-                    MusicKind.TRACK -> "track"
-                }
-                val item = manualItem("user", wireKind, "", listOf(Artist("", "Manual artist")))
-                server.enqueue(json(libraryPage(listOf(item), 10)))
-                assertTrue(runCatching { api.search(kind, "Manual") }.exceptionOrNull() is IllegalArgumentException)
-            }
             val requests = server.requestCount
             assertTrue(runCatching { api.albumTracks("") }.exceptionOrNull() is IllegalArgumentException)
             assertTrue(runCatching { api.artistAlbums("") }.exceptionOrNull() is IllegalArgumentException)
@@ -309,47 +283,43 @@ class LibraryClientTest {
         }
     }
 
-    @Test fun searchMatchesWorkingWebRequestAndEncodesQueryOnce() = runBlocking { fixture { server, sessions, identity ->
-        server.enqueue(json(page()))
-        val result = LibraryClient(sessions, identity).search(MusicKind.TRACK, "A & 日本 %2F +")
+    @Test fun albumTracksRequestsAnAuthenticatedPageAndEncodesAlbumIdOnce() = runBlocking { fixture { server, sessions, identity ->
+        val albumId = "A & 日本 %2F +"
+        val track = JsonObject(manualItem("user", "track", "one", emptyList()) + ("albumId" to JsonPrimitive(albumId)))
+        server.enqueue(json(libraryPage(listOf(track), 40, total = 41, offset = 40)))
+        val result = LibraryClient(sessions, identity).albumTracks(albumId, offset = 40)
         assertEquals("one", result.items.single().id)
         val request = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertEquals("GET", request.method)
         val url = request.requestUrl!!
         assertEquals("/api/library", url.encodedPath)
+        assertEquals(setOf("kind", "albumId", "scope", "availability", "offset", "limit"), url.queryParameterNames)
         assertEquals("tracks", url.queryParameter("kind"))
-        assertEquals("10", url.queryParameter("limit"))
+        assertEquals("40", url.queryParameter("offset"))
+        assertEquals("40", url.queryParameter("limit"))
         assertEquals("all", url.queryParameter("scope"))
         assertEquals("in-library", url.queryParameter("availability"))
-        assertEquals("A & 日本 %2F +", url.queryParameter("q"))
+        assertEquals(albumId, url.queryParameter("albumId"))
         assertEquals("spofify_session=fixture-token", request.getHeader("Cookie"))
         assertEquals(identity.origin, request.getHeader("Origin"))
         assertFalse(request.path!!.contains("fixture-token"))
     } }
 
-    @Test fun administrativeProjectionIsConsumedWithoutPublishingItsPrivatePath() = runBlocking { fixture("admin") { server, sessions, identity ->
-        server.enqueue(json(page(availability = "\"libraryPath\":\"private-do-not-publish\"")))
-        val item = LibraryClient(sessions, identity).search(MusicKind.TRACK, "love").items.single()
-        assertTrue(item.hasAudio)
-        assertFalse(item.toString().contains("private-do-not-publish"))
-    } }
-
     @Test fun listenerMissingAvailabilityIsRejectedRatherThanInvented() = runBlocking { fixture { server, sessions, identity ->
-        server.enqueue(json(page(availability = "\"libraryPath\":\"private-do-not-publish\"")))
-        assertTrue(runCatching { LibraryClient(sessions, identity).search(MusicKind.TRACK, "love") }.isFailure)
+        val track = manualItem("admin", "track", "one", emptyList())
+        server.enqueue(json(libraryPage(listOf(track), 40)))
+        assertTrue(runCatching { LibraryClient(sessions, identity).albumTracks(manualAlbumId) }.isFailure)
     } }
 
-    @Test fun emptyQueryAndRetiredIdentityNeverDispatch() = runBlocking { fixture { server, sessions, identity ->
-        val api = LibraryClient(sessions, identity)
-        for (query in listOf("", "  ", "x\n", "\uD800")) assertTrue(runCatching { api.search(MusicKind.TRACK, query) }.isFailure)
-        assertTrue(runCatching { LibraryClient(sessions, identity.copy(incarnation = identity.incarnation + 1))
-            .search(MusicKind.TRACK, "love") }.exceptionOrNull() is CancellationException)
+    @Test fun retiredIdentityCannotDispatchBrowseRequest() = runBlocking { fixture { server, sessions, identity ->
+        val retired = LibraryClient(sessions, identity.copy(incarnation = identity.incarnation + 1))
+        assertTrue(runCatching { retired.albumTracks(manualAlbumId) }.exceptionOrNull() is CancellationException)
         assertEquals(1, server.requestCount)
     } }
 
-    @Test fun transientHttpStatusesAreNotAutomaticallyReplayed() = runBlocking { fixture { server, sessions, identity ->
+    @Test fun transientBrowseHttpStatusesAreNotAutomaticallyReplayed() = runBlocking { fixture { server, sessions, identity ->
         server.enqueue(json("{}", 503))
-        val failure = runCatching { LibraryClient(sessions, identity).search(MusicKind.TRACK, "love") }.exceptionOrNull()
+        val failure = runCatching { LibraryClient(sessions, identity).albumTracks(manualAlbumId) }.exceptionOrNull()
         assertTrue(failure is LibraryException && failure.status == 503)
         assertEquals(2, server.requestCount)
     } }
@@ -454,7 +424,7 @@ class LibraryClientTest {
 
     @Test fun currentUnauthorizedResponseRetiresSession() = runBlocking { fixture { server, sessions, identity ->
         server.enqueue(json("{}", 401))
-        assertTrue(runCatching { LibraryClient(sessions, identity).search(MusicKind.TRACK, "love") }.isFailure)
+        assertTrue(runCatching { LibraryClient(sessions, identity).albumTracks(manualAlbumId) }.isFailure)
         assertTrue(sessions.state.value is AuthState.SignedOut)
     } }
 

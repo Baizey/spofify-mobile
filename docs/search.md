@@ -4,8 +4,7 @@ The Search tab uses the authenticated application API `GET /search`, backed by t
 server’s private Typesense index. It never connects to Typesense, reads an index
 key, configures the service or starts indexing. The backend contract is
 `spofify-go/docs/search.md`. Library browsing, details and artwork retain their
-existing endpoints. Legacy `LibraryApi.search` remains available for compatibility;
-the Search tab does not call it or fall back to it.
+existing endpoints. Device search uses the local catalog.
 
 ## Ownership and ranking
 
@@ -74,8 +73,8 @@ Index-not-ready, unavailable, busy, invalid-response and connection errors are
 distinct from successful empty results. UI notices use fixed client text, never
 backend diagnostics. Exhausted cache recovery uses a generic load failure rather
 than an expiration notice. Busy, index-not-ready, rate-limited and `Retry-After`
-responses do not trigger recovery. There is no old-search fallback; index
-maintenance remains an explicit server administrator operation.
+responses do not trigger recovery. Index maintenance remains an explicit server
+administrator operation.
 
 The GET transport prevents automatic 408/421/503 status follow-ups. Search explicitly
 opts into bounded JSON 503 diagnostics, at most 8 KiB, so stable search codes survive.
@@ -86,8 +85,8 @@ do not trigger a client retry loop. Current 401 handling still retires the sessi
 
 Both roles consume the same positive search projection, including an explicit
 `hasAudio`; administrator path-based availability fallback belongs only to the
-legacy Library projection. Manual artist credits without an identity retain their
-names but do not become navigation targets. Required identities and supplied
+Library browse/detail projection. Manual artist credits without an identity retain
+their names but do not become navigation targets. Required identities and supplied
 nonempty artist IDs remain validated. Shared metadata projection keeps these rules
 consistent between Library and Search.
 

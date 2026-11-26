@@ -48,7 +48,6 @@ fun validSearchQuery(value: String): Boolean = value.codePointCount(0, value.len
 class LibraryException(val status: Int, val transient: Boolean = isTransientReadStatus(status)) : Exception("Music request failed")
 
 interface LibraryApi {
-    suspend fun search(kind: MusicKind, query: String, offset: Int = 0): MusicPage
     suspend fun artistAlbums(id: String, offset: Int = 0): MusicPage
     suspend fun albumTracks(id: String, offset: Int = 0): MusicPage
     suspend fun detail(kind: MusicKind, id: String): MusicItem
@@ -58,11 +57,6 @@ interface LibraryApi {
 /** No credentials, administrative paths or raw HTTP responses leave this account-bound client. */
 class LibraryClient(private val sessions: SessionRepository, private val identity: AccountIdentity) : LibraryApi {
     private val json = Json { ignoreUnknownKeys = true }
-
-    override suspend fun search(kind: MusicKind, query: String, offset: Int): MusicPage {
-        require(query.isNotBlank() && validSearchQuery(query))
-        return page(listOf("kind" to kind.plural, "q" to query.trim()), offset, 10)
-    }
 
     override suspend fun artistAlbums(id: String, offset: Int): MusicPage =
         page(listOf("kind" to "albums", "artistId" to validId(id), "releaseGroup" to "all"), offset, 40)

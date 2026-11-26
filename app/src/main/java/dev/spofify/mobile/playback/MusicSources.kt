@@ -31,7 +31,6 @@ internal fun onlineMusicSources(sessions: SessionRepository, grant: OnlineGrant,
         catalog.rememberTracks(items.filter { it.kind == MusicKind.TRACK }.map(LocalTrackMetadata::Library), commit)
     }
     val browse = object : LibraryApi {
-        override suspend fun search(kind: MusicKind, query: String, offset: Int) = read { library.search(kind, query, offset).also { remember(it.items) } }
         override suspend fun artistAlbums(id: String, offset: Int) = read { library.artistAlbums(id, offset) }
         override suspend fun albumTracks(id: String, offset: Int) = read { library.albumTracks(id, offset).also { remember(it.items) } }
         override suspend fun detail(kind: MusicKind, id: String) = read { library.detail(kind, id).also { remember(listOf(it)) } }

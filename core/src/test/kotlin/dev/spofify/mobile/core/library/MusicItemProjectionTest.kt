@@ -33,6 +33,18 @@ class MusicItemProjectionTest {
         }
     }
 
+    @Test fun sharedProjectionRejectsBlankEntityIdsForEveryKind() {
+        for (kind in MusicKind.entries) {
+            for (id in listOf("", " ")) {
+                val wire = MusicItemWire(kind.plural.dropLast(1), id, hasAudio = false,
+                    coverage = MusicCoverageWire(tracks = 1, inLibrary = 1))
+                assertThrows("Blank $kind ID must be rejected", IllegalArgumentException::class.java) {
+                    projectMusicItem(wire)
+                }
+            }
+        }
+    }
+
     @Test fun optionalBlankAndUnknownFutureStringsAreNotNormalizedOrMappedToInventedEnums() {
         for ((albumType, relation) in listOf(null to null, "" to "", " Future / 日本 " to " future-relation-v2 ")) {
             val row = JsonObject(item() + buildJsonObject {

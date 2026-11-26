@@ -197,12 +197,6 @@ class LocalMusicCatalog internal constructor(
         page(it.albumTracks[validMusicEntityId(id)].orEmpty(), offset, PAGE_SIZE, it.revision)
     }
 
-    override suspend fun search(kind: MusicKind, query: String, offset: Int): MusicPage {
-        require(validQuery(query))
-        validOffset(offset)
-        return withIndex { page(it.ranked(query, kind), offset, LIBRARY_SEARCH_PAGE_SIZE, it.revision) }
-    }
-
     override suspend fun search(query: String, kind: MusicKind?, limit: Int): SearchPage {
         if (!validQuery(query) || limit !in 1..50) throw SearchException(SearchErrorCode.INVALID_SEARCH_REQUEST)
         return withIndex {
@@ -272,7 +266,6 @@ class LocalMusicCatalog internal constructor(
         const val MAX_SEARCHES = 16
         const val SEARCH_LIFETIME_SECONDS = 300L
         const val PAGE_SIZE = 40
-        const val LIBRARY_SEARCH_PAGE_SIZE = 10
 
         // Reject large pasted input before allocating its UTF-8 representation in validSearchQuery.
         fun validQuery(query: String) = query.length <= 400 && query.isNotBlank() && validSearchQuery(query)
