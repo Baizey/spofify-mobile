@@ -73,11 +73,11 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         val current = { !retired && scope.isActive && sessions.isCurrent(identity) }
         val port = audio.port({ sessions.manualOffline.value || view?.let { it.offline || it.isolatedOutput } != false }, current)
         val transport = sessions.playbackTransport(identity)
-        val boundTransport = PlaybackTransport { name, device, local, reattachBasis ->
+        val boundTransport = PlaybackTransport { name, device ->
             val grant = reconnectGrant ?: throw CancellationException("No playback admission grant")
             val diagnostic = reconnectDiagnostic
             try {
-                sessions.withOnlineGrant(grant) { transport.connect(name, device, local, reattachBasis) }
+                sessions.withOnlineGrant(grant) { transport.connect(name, device) }
                     .also { diagnostic.phase = ReconnectPhase.FIRST_SNAPSHOT }
             } catch (failure: AuthFailure) {
                 diagnostic.failure = failure.kind
@@ -87,7 +87,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         val controller = AccountChannel(boundTransport, port, scope, object : PlaybackClock {
             override fun monotonicMs() = SystemClock.elapsedRealtime()
             override fun wallTimeMs() = System.currentTimeMillis()
-        }, current, library = music.library, recordPlay = music.personal::recordLocal)
+        }, current, library = music.library, recordPlay = music.personal::recordLocal,
+            canPlaySharedPlaylist = music.personal.replica::canPlaySharedPlaylist)
         val selected = AppPlayback(controller, music.indexReady) { current() && mutable.value?.controller === controller }
         controller.setOffline(manual)
         music.personal.attach(controller)
@@ -113,7 +114,7 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
             { sessions.renew(identity) }, { Log.w("SpofifyPlayer", "Session maintenance check failed") }).also { it.start() }
         scope.launch {
             controller.state.collect { state ->
-                music.observePlayback(state)
+                music.observePlayback(state, controller.socketGrant)
                 audio.recheckSourceMode(isolated = state.offline || state.isolatedOutput || sessions.manualOffline.value || sessions.onlineGrant.value == null)
                 reconcile()
             }
@@ -133,7 +134,7 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         reconnect = exact?.let { owner ->
             PlaybackReconnect(scope, controller.state,
                 { !retired && sessions.isCurrent(identity) && !sessions.manualOffline.value && sessions.onlineGrant.value === owner },
-                { reconnectDiagnostic = ReconnectDiagnostic(); controller.connect("Phone", deviceId) }, { stillCurrent ->
+                { reconnectDiagnostic = ReconnectDiagnostic(); controller.connect("Phone", deviceId, owner) }, { stillCurrent ->
                     if (stillCurrent()) {
                         val diagnostic = reconnectDiagnostic
                         Log.w("SpofifyPlayer", "Playback connection attempts exhausted: phase=${diagnostic.phase.name} " +

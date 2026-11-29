@@ -9,7 +9,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.personal.*
-import dev.spofify.mobile.core.personal.AccountPersonalReplica.Resource
+import dev.spofify.mobile.core.playback.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.serialization.json.*
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -27,70 +31,198 @@ class AccountPersonalSourceTest {
     private val summary = PersonalPlaylistSummary("p", "Saved name", "", PersonalPlaylistKind.MANUAL,
         PersonalCountState.EXACT, 0, 0, PersonalPlaylistCapabilities(true, true, false, true, false, true, true), 1, "", "")
 
-    @Test fun staleViewsRenderFromDiskShareOneFetchAndKeepSnapshotOnPartialResponse() = runTest {
-        val fixture = Fixture(this, temporary.root, stale = true)
+    @Test fun diskFirstAndAccountSyncCoalescesWithoutAcceptingRetiredGrant() = runTest {
+        val f = Fixture(this, temporary.root, stale = true)
         runCurrent()
-        val view = fixture.source.replica.view.value
-        assertEquals("Saved name", view.playlists.single().name)
-        assertTrue(view.historyKnown)
-        repeat(6) { fixture.source.checkFreshness() }
-        runCurrent()
-        assertEquals(1, fixture.listCalls)
-        assertEquals(1, fixture.historyCalls)
-        fixture.list.complete(PersonalPage(listOf(summary.copy(name = "Partial response")), 2, 100, 0))
-        runCurrent()
-        assertEquals("Saved name", fixture.source.replica.view.value.playlists.single().name)
-        assertEquals(at.toEpochMilli() - 300_000, fixture.source.replica.snapshots.value.listsAt)
-        assertFalse(fixture.source.replica.stale(Resource.History))
-        assertTrue(fixture.source.replica.stale(Resource.Lists))
-        assertEquals(1, fixture.listCalls)
+        assertEquals("Saved name", f.source.replica.view.value.playlists.single().name)
+        assertTrue(f.source.replica.view.value.historyKnown)
+        f.source.checkFreshness()
+        assertTrue(f.socket.sent.isEmpty())
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
+        repeat(6) { f.source.checkFreshness() }
+        assertEquals(0, f.socket.sent.count { it["type"] == JsonPrimitive("sync") })
+        f.clock = Clock.offset(f.clock, java.time.Duration.ofMinutes(5))
+        repeat(6) { f.source.checkFreshness() }
+        assertEquals(1, f.socket.sent.count { it["type"] == JsonPrimitive("sync") })
+        f.playerSnapshot()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
+        val acceptedAt = f.clock.millis()
+        f.clock = Clock.offset(f.clock, java.time.Duration.ofMinutes(5))
+        repeat(6) { f.source.checkFreshness() }
+        assertEquals(2, f.socket.sent.count { it["type"] == JsonPrimitive("sync") })
+        f.sessions.setManualOffline(true)
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary.copy(name = "Late response")), emptyList())))
+        assertEquals("Saved name", f.source.replica.view.value.playlists.single().name)
+        assertEquals(acceptedAt, f.saved.read().listsAt)
     }
 
-    @Test fun freshListIsNotFetchedAndRetiredResponseCannotOverwriteDisk() = runTest {
-        val fixture = Fixture(this, temporary.root, stale = false)
+    @Test fun socketReconnectKeepsDistinctRecentRowsAndLocalUnmatchedOccurrence() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val track = PersonalTrack("track", "same-track", "Song", true, PersonalCoverage(1, 1, 1))
+        val one = PersonalHistoryEntry("same-event", at.toString(), track)
+        val two = one.copy(origin = "offline")
+        val three = two.copy(id = "offline-device-only")
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), listOf(one, two))))
+        f.source.recordLocal(three)
+        f.socket.close()
         runCurrent()
-        repeat(6) { fixture.source.checkFreshness() }
-        runCurrent()
-        assertEquals(0, fixture.listCalls)
-        fixture.clock = Clock.offset(fixture.clock, java.time.Duration.ofMinutes(5))
-        fixture.source.refresh(Resource.Lists)
-        runCurrent()
-        assertEquals(1, fixture.listCalls)
-        fixture.sessions.signOut()
-        fixture.list.complete(PersonalPage(listOf(summary.copy(name = "Late response")), 1, 100, 0))
-        runCurrent()
-        assertEquals("Saved name", fixture.source.replica.view.value.playlists.single().name)
-        assertEquals("Saved name", fixture.saved.read().playlists.single().name)
+        assertFalse(f.source.replica.view.value.connected)
+        f.socket = TestSocket()
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), listOf(one, two))))
+        assertEquals(3, f.source.replica.view.value.recent.size)
+        assertEquals(listOf(one, two), f.saved.read().recent)
+        assertEquals(listOf(three), f.saved.read().localPlays)
     }
 
-    @Test fun watchedInvalidationRepairsAfterOlderRequestFailsWithoutAnotherScreenEntry() = runTest {
-        val fixture = Fixture(this, temporary.root, stale = false)
+    @Test fun exactlyQuotaSnapshotRemovesOmittedDiskPlaylistWithoutDispatchingReadOrEdit() = runTest {
+        val initial = PersonalCacheSnapshot(listOf(summary), details = mapOf(summary.id to ReplicaPlaylist(1, emptyList())))
+        val f = Fixture(this, temporary.root, stale = false, initial = initial)
         runCurrent()
-        val owner = requireNotNull(fixture.sessions.onlineGrant.value)
-        fixture.source.applyConfirmed(owner, PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
-        val watch = fixture.source.watch(summary.id)
-        try {
+        f.source.watch(summary.id).use {
+            assertEquals(summary.id, f.source.replica.view.value.playlists.single().id)
+            assertFalse(f.source.replica.view.value.playlists.single().capabilities.editMetadata)
+            assertFalse(f.source.command(PersonalIntent("deletePlaylist", playlistId = summary.id)))
+            f.open()
+            assertTrue(f.socket.commands().isEmpty())
+            val full = List(100) { summary.copy(id = "confirmed-$it") }
+            f.update(PersonalUpdate(snapshot = PersonalSnapshot(full, emptyList())))
+            assertTrue(f.socket.commands().isEmpty())
+            assertFalse(f.source.command(PersonalIntent("renamePlaylist", playlistId = summary.id, name = "Discard")))
+            assertEquals(full, f.saved.read().playlists)
+            assertTrue(f.saved.read().details.isEmpty())
+            assertTrue(summary.id in f.saved.read().deletedPlaylists)
+            assertTrue(f.source.command(PersonalIntent("renamePlaylist", playlistId = full.first().id, name = "Allowed")))
+        }
+    }
+
+    @Test fun scopedMissingIgnoresUnsolicitedIdsAndDeletesOnlyCurrentContinuationWithoutDisconnect() = runTest {
+        val list = summary.copy(trackCount = 2, availableCount = 2)
+        val other = summary.copy(id = "other")
+        val row = PersonalManualEntry("one", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val saved = listOf(row, row.copy(id = "two", position = 1))
+        val initial = PersonalCacheSnapshot(listOf(list, other), details = mapOf(list.id to ReplicaPlaylist(list.revision, saved)))
+        val f = Fixture(this, temporary.root, stale = false, initial = initial)
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(list, other), emptyList())))
+        f.updateMissing(list.id) // No admitted scoped request yet.
+        assertTrue(f.source.replica.confirmsPlaylist(list.id))
+        f.source.watch(list.id).use {
+            f.update(PersonalUpdate(part = PlaylistPart(list, token = "a".repeat(64), offset = 0, rows = listOf(row), more = true)))
+            assertEquals(JsonPrimitive(1), f.socket.commands().last()["offset"])
+            assertEquals(saved, f.saved.read().details.getValue(list.id).rows)
+            f.updateMissing(other.id)
+            assertTrue(f.source.replica.confirmsPlaylist(other.id))
+            f.updateMissing(list.id)
+            f.source.retainDownload(list, saved, owner = null)
             runCurrent()
-            assertEquals(1, fixture.detailCalls)
-            val changed = summary.copy(name = "Confirmed", revision = 2, trackCount = 1, availableCount = 1)
-            fixture.liveSummary = changed
-            fixture.source.applyConfirmed(owner, PersonalUpdate(change = PersonalChange(playlist = changed, rowsInvalid = true)))
-            assertEquals("Confirmed", fixture.source.replica.view.value.playlists.single().name)
-            fixture.oldDetail.completeExceptionally(PersonalLibraryException(503, PersonalLibraryErrorCode.HTTP_ERROR))
-            runCurrent()
-            assertEquals(1, fixture.detailCalls)
-            advanceTimeBy(500)
-            runCurrent()
-            assertEquals(3, fixture.detailCalls)
-            val repaired = fixture.source.replica.snapshots.value.details.getValue(summary.id)
-            assertEquals(listOf("new-occurrence"), repaired.rows.map { it.id })
-            assertEquals(2L, repaired.revision)
-            assertFalse(fixture.source.replica.stale(Resource.Detail(summary.id)))
-        } finally { watch.close() }
+            assertFalse(f.source.replica.confirmsPlaylist(list.id))
+            assertTrue(list.id in f.saved.read().deletedPlaylists)
+            assertFalse(list.id in f.saved.read().details)
+            assertTrue(f.source.replica.view.value.connected)
+            assertTrue(f.socket.isOpen)
+            assertTrue(f.source.command(PersonalIntent("renamePlaylist", playlistId = other.id, name = "Still connected")))
+            f.update(PersonalUpdate(part = PlaylistPart(list, token = "a".repeat(64), offset = 1,
+                rows = listOf(row.copy(id = "two", position = 1)), more = false)))
+            assertFalse(list.id in f.saved.read().details)
+        }
+    }
+
+    @Test fun scopedMissingFromSupersededRequestCannotDeleteAcceptedNewerState() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
+        f.source.watch(summary.id).use {
+            assertEquals(1, f.socket.commands().size)
+            val edited = summary.copy(revision = 2, name = "Confirmed newer")
+            f.update(PersonalUpdate(change = PersonalChange(playlist = edited)))
+            f.updateMissing(summary.id)
+            assertEquals(2, f.socket.commands().size)
+            assertEquals(edited, f.saved.read().playlists.single())
+            f.update(PersonalUpdate(part = PlaylistPart(edited, token = "a".repeat(64), offset = 0, rows = emptyList(), more = false)))
+            assertEquals(2L, f.saved.read().details.getValue(summary.id).revision)
+        }
+    }
+
+    @Test fun nonReadyWirePartsKeepLastGoodAndReadyChangeRepairsWithoutWaitingForCooldown() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(kind = PersonalPlaylistKind.DERIVED, evaluationState = PersonalEvaluationState.READY,
+            trackCount = 1, availableCount = 1)
+        val definition = JsonObject(emptyMap())
+        val token = "a".repeat(64)
+        val row = PersonalManualEntry("accepted", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(list), emptyList())))
+        f.source.watch(list.id).use {
+            f.update(PersonalUpdate(part = PlaylistPart(list, definition, token, 0, listOf(row), false)))
+            assertTrue(f.source.replica.canPlaySharedPlaylist(list.id))
+            var updated = list
+            for (evaluation in listOf(PersonalEvaluationState.STALE, PersonalEvaluationState.ERROR, PersonalEvaluationState.PENDING)) {
+                val pending = evaluation == PersonalEvaluationState.PENDING
+                updated = updated.copy(revision = updated.revision + 1, evaluationState = evaluation,
+                    countState = if (pending) PersonalCountState.PENDING else PersonalCountState.STALE,
+                    trackCount = if (pending) null else 1, availableCount = if (pending) null else 1)
+                f.update(PersonalUpdate(change = PersonalChange(playlist = updated, rowsInvalid = true)))
+                val requestCount = f.socket.commands().size
+                val wireRows = if (pending) emptyList() else listOf(row.copy(id = "stale-only"))
+                f.update(PersonalUpdate(part = PlaylistPart(updated, definition, token, 0, wireRows, false)))
+                val retained = f.saved.read().details.getValue(list.id)
+                assertEquals(listOf(row), retained.rows)
+                assertEquals(at.toEpochMilli(), retained.refreshedAt)
+                assertFalse(retained.hasContinuity)
+                assertFalse(f.source.replica.canPlaySharedPlaylist(list.id))
+                assertFalse(f.source.command(PersonalIntent("copyPlaylist", playlistId = list.id, name = "Copy")))
+                f.source.watch(list.id).close()
+                assertEquals(requestCount, f.socket.commands().size)
+            }
+            val ready = list.copy(revision = updated.revision + 1)
+            val before = f.socket.commands().size
+            f.update(PersonalUpdate(change = PersonalChange(playlist = ready, rowsInvalid = true)))
+            assertEquals(before + 1, f.socket.commands().size)
+            assertFalse(f.source.replica.canPlaySharedPlaylist(list.id))
+            val replacement = row.copy(id = "recovered")
+            f.clock = Clock.offset(f.clock, java.time.Duration.ofSeconds(1))
+            f.update(PersonalUpdate(part = PlaylistPart(ready, definition, token, 0, listOf(replacement), false)))
+            assertTrue(f.source.replica.canPlaySharedPlaylist(list.id))
+            val accepted = f.saved.read().details.getValue(list.id)
+            assertEquals(listOf(replacement), accepted.rows)
+            assertEquals(at.plusSeconds(1).toEpochMilli(), accepted.refreshedAt)
+            assertTrue(accepted.hasContinuity)
+        }
+    }
+
+    @Test fun watchedInvalidationConsumesObsoleteContinuationBeforeRepairingAndNeverPublishesPrefix() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        val initial = summary.copy(trackCount = 2, availableCount = 2)
+        val row = PersonalManualEntry("one", 3, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val token = "a".repeat(64)
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(initial), emptyList())))
+        val one = f.source.watch(summary.id)
+        val two = f.source.watch(summary.id)
+        assertEquals(1, f.socket.commands().size)
+        f.update(PersonalUpdate(part = PlaylistPart(initial, token = token, offset = 0, rows = listOf(row), more = true)))
+        assertTrue(f.source.replica.snapshots.value.details.isEmpty())
+        assertEquals(JsonPrimitive(1), f.socket.commands().last()["offset"])
+        assertEquals(JsonPrimitive(token), f.socket.commands().last()["known"])
+        val changed = initial.copy(name = "Confirmed", revision = 2)
+        f.update(PersonalUpdate(change = PersonalChange(playlist = changed, rowsInvalid = true)))
+        assertEquals(2, f.socket.commands().size)
+        f.update(PersonalUpdate(part = PlaylistPart(initial, token = token, offset = 1, rows = listOf(row.copy(id = "two", position = 7)), more = false)))
+        assertEquals(3, f.socket.commands().size)
+        assertNull(f.socket.commands().last()["known"])
+        assertTrue(f.source.replica.snapshots.value.details.isEmpty())
+        f.update(PersonalUpdate(part = PlaylistPart(changed, token = "b".repeat(64), offset = 0,
+            rows = listOf(row, row.copy(id = "two", position = 7)), more = false)))
+        assertEquals(listOf("one", "two"), f.saved.read().details.getValue(summary.id).rows.map { it.id })
+        assertEquals(2L, f.source.replica.snapshots.value.details.getValue(summary.id).revision)
+        one.close(); two.close()
     }
 
     @Test fun selectedTrackIsNotDownloadedUntilTheDetailContainingItsOccurrenceIsDurable() = runTest {
-        val initial = PersonalCacheSnapshot(listOf(summary), details = mapOf(summary.id to ReplicaPlaylist(1, emptyList())),
+        val initial = PersonalCacheSnapshot(listOf(summary), details = mapOf(summary.id to ReplicaPlaylist(1, emptyList(), at.toEpochMilli())),
             listsAt = at.toEpochMilli(), recentAt = at.toEpochMilli())
         val held = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -100,8 +232,9 @@ class AccountPersonalSourceTest {
         runCurrent()
         val grant = requireNotNull(fixture.sessions.onlineGrant.value)
         val row = PersonalManualEntry("added", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
-        fixture.source.applyConfirmed(grant, PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
-        fixture.source.applyConfirmed(grant, PersonalUpdate(change = PersonalChange(
+        fixture.open()
+        fixture.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList())))
+        fixture.update(PersonalUpdate(change = PersonalChange(
             playlist = summary.copy(revision = 2, trackCount = 1, availableCount = 1), entries = EntryChange(added = row))))
         runCurrent()
         assertTrue(held.isCompleted)
@@ -241,7 +374,40 @@ class AccountPersonalSourceTest {
         } finally { releaseRename.countDown() }
     }
 
-    private inner class Fixture(test: TestScope, root: java.io.File, stale: Boolean,
+    @Test fun lateOnlineCatalogWritesCannotPublishAfterManualModeEvenWithSameIdentity() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val grant = requireNotNull(f.sessions.onlineGrant.value)
+        val identity = grant.identity
+        val catalog = LocalMusicCatalog(temporary.root, identity, commit = { f.sessions.commitLocalIfCurrent(identity, it) }) { setOf("track") }
+        fun metadata(name: String) = LocalTrackMetadata.Cached("track", name)
+        catalog.rememberTracks(listOf(metadata("Saved")))
+        catalog.rememberArtwork(dev.spofify.mobile.core.library.MusicKind.TRACK, "track", byteArrayOf(4))
+        val reachedCommit = CompletableDeferred<Unit>()
+        val releaseCommit = CountDownLatch(1)
+        val gated = f.sessions.catalogCommit(grant)
+        val work = backgroundScope.async(Dispatchers.IO) {
+            runCatching { catalog.rememberTracks(listOf(LocalTrackMetadata.Library(dev.spofify.mobile.core.library.MusicItem(
+                dev.spofify.mobile.core.library.MusicKind.TRACK, "track", "Late", emptyList(), "", "", "", 0, 0, true, 1, 1))), commit = { rename ->
+                reachedCommit.complete(Unit)
+                check(releaseCommit.await(10, TimeUnit.SECONDS))
+                gated(rename)
+            }) }.exceptionOrNull()
+        }
+        try {
+            withContext(Dispatchers.IO) { withTimeout(10_000) { reachedCommit.await() } }
+            f.sessions.setManualOffline(true)
+            assertTrue(f.sessions.isCurrent(identity))
+            assertNull(f.sessions.onlineGrant.value)
+        } finally { releaseCommit.countDown() }
+        assertTrue(work.await() is CancellationException)
+        val art = runCatching { catalog.rememberArtwork(dev.spofify.mobile.core.library.MusicKind.TRACK, "track", null, gated) }
+        assertTrue(art.exceptionOrNull() is CancellationException)
+        val reopened = LocalMusicCatalog(temporary.root, identity) { setOf("track") }
+        assertEquals("Saved", reopened.availableTracks().single().name)
+        assertArrayEquals(byteArrayOf(4), reopened.artwork(dev.spofify.mobile.core.library.MusicKind.TRACK, "track"))
+    }
+
+    private inner class Fixture(private val test: TestScope, root: java.io.File, stale: Boolean,
         initial: PersonalCacheSnapshot? = null, beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {}) {
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
         var clock = Clock.fixed(at, ZoneOffset.UTC)
@@ -273,26 +439,37 @@ class AccountPersonalSourceTest {
             override fun write(enabled: Boolean) = Unit
         })
         val saved = PersonalCacheFile(root, identity)
-        val list = CompletableDeferred<PersonalPage<PersonalPlaylistSummary>>()
-        var listCalls = 0
-        var historyCalls = 0
-        var detailCalls = 0
-        var liveSummary = summary
-        val oldDetail = CompletableDeferred<PersonalPlaylistSummary>()
-        private val client = object : PersonalLibraryApi by PersonalLibraryClient(sessions, identity) {
-            override suspend fun playlists(limit: Int, offset: Int, kind: PersonalPlaylistKind?): PersonalPage<PersonalPlaylistSummary> {
-                listCalls++
-                return withContext(NonCancellable) { list.await() }
-            }
-            override suspend fun playlist(id: String): PersonalPlaylistSummary =
-                if (++detailCalls == 1) oldDetail.await() else liveSummary
-            override suspend fun manualEntries(id: String, limit: Int, offset: Int): PersonalPage<PersonalManualEntry> =
-                PersonalPage(listOf(PersonalManualEntry("new-occurrence", 0,
-                    PersonalTrack("track", "new-track", "New track", true, PersonalCoverage(1, 1, 1)))), 1, limit, offset)
-            override suspend fun history(limit: Int, offset: Int): PersonalPage<PersonalHistoryEntry> {
-                historyCalls++
-                return PersonalPage(emptyList(), 0, limit, offset)
-            }
+        var socket = TestSocket()
+        private val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
+            override val observations = emptyFlow<AudioObservation>()
+            override fun facts() = AudioFacts()
+            override fun pause() = Unit
+            override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = AudioResult.OK
+            override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+                desiredPlaying: Boolean, isAuthorized: () -> Boolean) = AudioResult.OK
+        }, test.backgroundScope)
+
+        fun open() {
+            channel.connect("Phone", "phone", requireNotNull(sessions.onlineGrant.value))
+            playerSnapshot()
+            test.runCurrent()
+        }
+
+        fun playerSnapshot() {
+            socket.offer("""{"type":"snapshot","sessionId":"room","connectionId":"conn","revision":0,"owner":{"generation":0},"devices":[{"deviceId":"phone","name":"Phone","canPlay":true}],"player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},"serverTimeMs":${at.toEpochMilli()}}""")
+        }
+
+        fun updateMissing(id: String) {
+            socket.offer("""{"type":"personal","update":{"missing":{"playlistId":"$id"}}}""")
+            test.runCurrent()
+        }
+
+        fun update(update: PersonalUpdate) {
+            socket.offer(buildJsonObject {
+                put("type", "personal")
+                put("update", Json { explicitNulls = false }.encodeToJsonElement(update))
+            }.toString())
+            test.runCurrent()
         }
         val source: AccountPersonalSource
         init {
@@ -301,9 +478,22 @@ class AccountPersonalSourceTest {
             sessions.start()
             test.runCurrent()
             assertEquals(identity, sessions.onlineGrant.value?.identity)
-            source = AccountPersonalSource(root, identity, sessions, test.backgroundScope, client,
-                AccountPersonalReplica(clockProxy), dispatcher,
+            source = AccountPersonalSource(root, identity, sessions, test.backgroundScope,
+                replica = AccountPersonalReplica(clockProxy), io = dispatcher,
                 monotonicMs = { test.testScheduler.currentTime }, beforePersist = beforePersist)
+            source.attach(channel)
         }
+    }
+
+    private class TestSocket : PlaybackConnection {
+        private val inbox = Channel<String>(Channel.UNLIMITED)
+        override val messages = inbox.receiveAsFlow()
+        override val isOpen get() = open
+        private var open = true
+        val sent = mutableListOf<JsonObject>()
+        fun offer(frame: String) { check(inbox.trySend(frame).isSuccess) }
+        fun commands() = sent.mapNotNull { it["command"]?.jsonObject }
+        override fun close() { open = false; inbox.close() }
+        override fun send(text: String): Boolean = open.also { if (it) sent += Json.parseToJsonElement(text).jsonObject }
     }
 }
