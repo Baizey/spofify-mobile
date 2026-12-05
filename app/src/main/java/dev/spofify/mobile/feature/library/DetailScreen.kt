@@ -49,7 +49,9 @@ internal fun DetailScreen(
     onMore: ((MusicItem, PlaybackContext?) -> Unit)? = null,
 ) {
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
-    val ready = playback?.observe()?.canLoadTrack == true
+    val player = playback?.observe()
+    val ready = player?.canLoadTrack == true
+    val currentTrack = player?.currentTrackCue
     var menuItem by remember(model) { mutableStateOf<MusicItem?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
     val item = state.item
@@ -117,6 +119,7 @@ internal fun DetailScreen(
                     onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context) } }) else null,
                     trackNumber = index + 1,
                     reservePopularity = true,
+                    currentTrack = currentTrack,
                     onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
                 ) { playRow(row) }
             }

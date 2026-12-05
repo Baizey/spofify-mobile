@@ -56,6 +56,7 @@ internal fun SearchScreen(
     val illumination by animateFloatAsState(if (editing) 1f else 0f, tween(240), label = "Search focus illumination")
     val player = playback?.observe()
     val ready = player?.canLoadTrack == true
+    val currentTrack = player?.currentTrackCue
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
@@ -110,6 +111,7 @@ internal fun SearchScreen(
                 MusicRow(item, loader,
                     onQueue = if (playable) ({ queue(item, false) }) else null,
                     onMore = onMore?.let { more -> { more(item) } },
+                    currentTrack = currentTrack,
                     gestureBinding = listOf(item.key, state.query, playback, player?.gestureContext, player?.view?.snapshot?.stateVersion)) { onOpen(item) }
             }
             if (state.query.isNotBlank()) {

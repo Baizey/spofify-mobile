@@ -44,6 +44,7 @@ internal fun PlaylistDetailScreen(
     val state by model.state.collectAsStateWithLifecycle()
     val player = playback?.observe()
     val ready = player?.canLoadTrack == true
+    val currentTrack = player?.currentTrackCue
     val context = state.context
     val summary = state.summary
     val playable = ready && context != null &&
@@ -110,7 +111,8 @@ internal fun PlaylistDetailScreen(
                     PersonalSongRow(row.track, loader, onPlay = { playRow(row) }, onMore = { songMenu = row },
                         onQueue = if (playable && row.reference(context) != null) ({ queueRow(row) }) else null,
                         gestureBinding = playback to personalGestureBinding(row, context, player?.view),
-                        downloaded = row.track.id in downloaded, downloading = row.track.id in downloading)
+                        downloaded = row.track.id in downloaded, downloading = row.track.id in downloading,
+                        currentTrack = currentTrack)
                 }
             }
         }

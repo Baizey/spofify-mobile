@@ -37,6 +37,7 @@ internal fun RecentScreen(
     val state by model.state.collectAsStateWithLifecycle()
     val player = playback?.observe()
     val ready = player?.canLoadTrack == true
+    val currentTrack = player?.currentTrackCue
     var menu by remember(model) { mutableStateOf<PersonalHistoryEntry?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
     val send: (() -> Boolean?) -> Unit = { action -> action(); actionError = null }
@@ -71,7 +72,7 @@ internal fun RecentScreen(
                 items(state.items.orEmpty(), key = { "event:${it.origin.orEmpty()}:${it.id}" }) { entry ->
                     PersonalSongRow(entry.track, loader, onPlay = { play(entry) }, onMore = { menu = entry },
                         onQueue = if (ready && entry.track.hasAudio) ({ queue(entry) }) else null,
-                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view))
+                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack)
                 }
             }
         }

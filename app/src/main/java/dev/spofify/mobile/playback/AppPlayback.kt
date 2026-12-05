@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.designsystem.TrackRowCue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -64,6 +65,12 @@ internal data class PlaybackGestureContext(
     val localOutput: Boolean, val occurrence: String?, val key: Long?,
 )
 
+/** Catalog rows identify recordings; queue rows identify individual entries, even for the same recording. */
+internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val cue: TrackRowCue) {
+    fun catalogRow(id: String): TrackRowCue = if (id == trackId) cue else TrackRowCue.NONE
+    fun queueRow(key: Long): TrackRowCue = if (key == queueKey) cue else TrackRowCue.NONE
+}
+
 /** Queue intent and accepted observations are independent; intent never proves sound. */
 internal data class PlayerPresentation(val view: PlaybackView, private val localIndexReady: Boolean = true) {
     val queue get() = view.snapshot?.state
@@ -73,6 +80,9 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     val duration get() = (actual?.duration?.takeIf { it > 0.0 } ?: queue?.current?.duration ?: 0.0).coerceAtLeast(0.0)
     val elapsed get() = (actual?.elapsed ?: queue?.elapsed ?: 0.0).coerceIn(0.0, duration)
     val isPlaying get() = actual?.isPlaying == true
+    val currentTrackCue get() = queue?.current?.takeIf { ready && it.id.isNotBlank() }?.let {
+        CurrentTrackCue(it.id, it.key, if (isPlaying) TrackRowCue.PLAYING else TrackRowCue.CURRENT)
+    }
     val wantsPause get() = ready && view.wantsPause
     val onlineReady get() = !view.offline && !view.superseded && view.connection == PlaybackConnectionState.READY
     val ready get() = !view.superseded && (onlineReady || view.offline && view.localOutput)

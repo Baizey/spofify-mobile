@@ -17,14 +17,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spofify.mobile.designsystem.CurrentTrackMarker
 import dev.spofify.mobile.designsystem.ListRowDivider
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.designsystem.SwipeActionSurface
+import dev.spofify.mobile.designsystem.TrackArtworkCue
+import dev.spofify.mobile.designsystem.TrackRowCue
+import dev.spofify.mobile.designsystem.trackRowCue
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.decode.ImageSource
@@ -35,6 +40,7 @@ import coil3.request.ImageRequest
 import coil3.decode.DataSource
 import dev.spofify.mobile.R
 import dev.spofify.mobile.core.library.*
+import dev.spofify.mobile.playback.CurrentTrackCue
 import java.io.IOException
 import okio.Buffer
 
@@ -56,7 +62,9 @@ internal fun MusicArtwork(item: MusicItem, loader: ImageLoader, modifier: Modifi
     MusicArtwork(item.kind, item.id, loader, modifier)
 
 @Composable
-internal fun MusicArtwork(kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier) {
+internal fun MusicArtwork(
+    kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier, cue: TrackRowCue = TrackRowCue.NONE,
+) {
     val context = LocalContext.current
     var loaded by remember(kind, id, loader) { mutableStateOf(false) }
     val request = remember(context, kind, id) {
@@ -76,6 +84,7 @@ internal fun MusicArtwork(kind: MusicKind, id: String, loader: ImageLoader, modi
         AsyncImage(model = request, imageLoader = loader, contentDescription = null,
             contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
             onLoading = { loaded = false }, onSuccess = { loaded = true }, onError = { loaded = false })
+        TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -91,30 +100,35 @@ internal fun MusicRow(
     gestureBinding: Any = item.key,
     containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
     availability: String? = null,
+    currentTrack: CurrentTrackCue? = null,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key) { mutableStateOf(false) }
     val geometry = MusicRowGeometry(numbered = trackNumber != null)
     val hasMore = onMore != null || onQueue != null || onPlayNext != null
+    val cue = if (item.kind == MusicKind.TRACK) currentTrack?.catalogRow(item.id) ?: TrackRowCue.NONE else TrackRowCue.NONE
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
         excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
         Surface(color = containerColor) {
             // The parent owns the full-row press indication, including both gutters and More's column.
             // IconButton consumes its own click; it never bubbles a second Play/Open to this parent.
-            Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen)) {
+            Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (trackNumber != null) {
-                        Text(trackNumber.toString(), Modifier.width(MusicRowGeometry.NUMBER_WIDTH.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(Modifier.width(MusicRowGeometry.NUMBER_WIDTH.dp), contentAlignment = Alignment.Center) {
+                            if (cue != TrackRowCue.NONE) CurrentTrackMarker(cue)
+                            else Text(trackNumber.toString(), Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Spacer(Modifier.width(MusicRowGeometry.NUMBER_GAP.dp))
                     }
-                    MusicArtwork(item, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp))
+                    MusicArtwork(item.kind, item.id, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp),
+                        cue = if (trackNumber == null) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.name.ifBlank { "Unknown title" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(item.name.ifBlank { "Unknown title" }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
                         val credit = item.artists.joinToString(", ") { it.name }

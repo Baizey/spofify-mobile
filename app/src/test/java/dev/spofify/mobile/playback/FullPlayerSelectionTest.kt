@@ -1,6 +1,7 @@
 package dev.spofify.mobile.playback
 
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.designsystem.TrackRowCue
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -56,6 +57,40 @@ class FullPlayerSelectionTest {
         assertFalse(pending.isPlaying)
         assertEquals(14.0, pending.elapsed, 0.0)
         assertEquals(60.0, pending.duration, 0.0)
+    }
+
+    @Test fun trackCueMatchesRecordingInCatalogAndOnlyTheCursorOccurrenceInQueue() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot)
+        val track = requireNotNull(snapshot.state.current)
+        val repeated = track.copy(key = 2, order = 2)
+        val queued = snapshot.state.copy(queue = listOf(track, repeated))
+        val playing = snapshot.playback.copy(isPlaying = true)
+        val initial = view.copy(snapshot = snapshot.copy(state = queued), playback = playing)
+        val cue = requireNotNull(PlayerPresentation(initial).currentTrackCue)
+        assertEquals(TrackRowCue.PLAYING, cue.catalogRow(repeated.id))
+        assertEquals(TrackRowCue.NONE, cue.catalogRow("different song"))
+        assertEquals(TrackRowCue.PLAYING, cue.queueRow(track.key))
+        assertEquals(TrackRowCue.NONE, cue.queueRow(repeated.key))
+
+        val nextVisit = PlaybackOccurrence(repeated.key, repeated.id, "visit again", 0.0, false)
+        val advanced = initial.copy(snapshot = snapshot.copy(state = queued.copy(position = 1, occurrence = nextVisit)))
+        val advancedCue = requireNotNull(PlayerPresentation(advanced).currentTrackCue)
+        // A report for the first visit cannot claim the second visit is already playing.
+        assertEquals(TrackRowCue.CURRENT, advancedCue.queueRow(repeated.key))
+        assertEquals(TrackRowCue.NONE, advancedCue.queueRow(track.key))
+    }
+
+    @Test fun trackCueDistinguishesPausedAndPrivatePlaybackFromAnUnavailableQueue() {
+        val view = view()
+        val paused = requireNotNull(PlayerPresentation(view).currentTrackCue)
+        assertEquals(TrackRowCue.CURRENT, paused.catalogRow("song"))
+        val offline = view.copy(connection = PlaybackConnectionState.DISCONNECTED, offline = true, localOutput = true,
+            playback = requireNotNull(view.playback).copy(isPlaying = true))
+        assertEquals(TrackRowCue.PLAYING, PlayerPresentation(offline).currentTrackCue?.catalogRow("song"))
+        assertNull(PlayerPresentation(offline.copy(localOutput = false)).currentTrackCue)
+        assertNull(PlayerPresentation(view.copy(superseded = true)).currentTrackCue)
+        assertNull(PlayerPresentation(view.copy(snapshot = null)).currentTrackCue)
     }
 
     private fun view(): PlaybackView {

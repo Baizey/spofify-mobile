@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.playback.CurrentTrackCue
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.designsystem.*
@@ -45,6 +46,7 @@ internal fun PersonalSongRow(
     gestureBinding: Any = track,
     downloaded: Boolean = false,
     downloading: Boolean = false,
+    currentTrack: CurrentTrackCue? = null,
 ) {
     MusicRow(track.musicItem(), loader, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
         availability = when {
@@ -52,7 +54,7 @@ internal fun PersonalSongRow(
             downloaded -> "Downloaded"
             !track.hasAudio -> "Unavailable"
             else -> null
-        }, onOpen = onPlay)
+        }, currentTrack = currentTrack, onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */

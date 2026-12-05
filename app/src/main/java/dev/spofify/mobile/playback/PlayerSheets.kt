@@ -122,13 +122,14 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
 
 private data class QueueView(
     val ready: Boolean, val canLoadTrack: Boolean, val tracks: List<PlaybackTrack>, val position: Int,
-    val context: PlaybackGestureContext, val stateVersion: Long?,
+    val context: PlaybackGestureContext, val stateVersion: Long?, val currentTrack: CurrentTrackCue?,
 )
 
 @Composable
 internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onDismiss: () -> Unit) {
     val state = controller.observeState().project {
-        QueueView(it.ready, it.canLoadTrack, it.queue?.queue.orEmpty(), it.queue?.position ?: -1, it.gestureContext, it.view.snapshot?.stateVersion)
+        QueueView(it.ready, it.canLoadTrack, it.queue?.queue.orEmpty(), it.queue?.position ?: -1,
+            it.gestureContext, it.view.snapshot?.stateVersion, it.currentTrackCue)
     }.value
     val ready = state.ready
     val upcoming = remember(state.tracks, state.position) { state.tracks.drop((state.position + 1).coerceAtLeast(0)) }
@@ -145,7 +146,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onDismiss:
             item("heading") { Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading("Queue") } }
             state.tracks.getOrNull(state.position)?.let { current -> item("current") {
                 Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Current song") }
-                QueueTrack(current, loader)
+                QueueTrack(current, loader, cue = state.currentTrack?.queueRow(current.key) ?: TrackRowCue.NONE)
             } }
             item("up-next") { Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Up next") } }
             itemsIndexed(upcoming, key = { _, track -> track.key }) { _, track ->
@@ -200,16 +201,18 @@ private fun QueueTrack(
     target: Modifier = Modifier,
     onMore: (() -> Unit)? = null,
     gutter: Dp = 20.dp,
+    cue: TrackRowCue = TrackRowCue.NONE,
 ) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 70.dp).then(target)
-                .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                .trackRowCue(cue).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                MusicArtwork(MusicKind.TRACK, track.id, loader)
+                MusicArtwork(MusicKind.TRACK, track.id, loader, cue = cue)
                 Column(Modifier.weight(1f)) {
-                    Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 14.7.sp, lineHeight = 19.1.sp, fontWeight = FontWeight.SemiBold))
+                    Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 14.7.sp, lineHeight = 19.1.sp, fontWeight = FontWeight.SemiBold))
                     Text(track.artists.joinToString(", ") { it.name }, Modifier.padding(top = 3.dp),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
