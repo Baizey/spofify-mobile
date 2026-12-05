@@ -7,7 +7,9 @@ import dev.spofify.mobile.core.playback.PlaybackConnection
 import java.io.EOFException
 import java.io.IOException
 import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -275,6 +277,7 @@ internal class OkHttpAuthApi(
     ): T {
         check(origin.contains(request.url))
         val call = transport.newCall(request)
+        val sessionProbe = transport === sessionClient
         calls.add(call)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -282,7 +285,8 @@ internal class OkHttpAuthApi(
                 override fun onFailure(call: Call, e: IOException) {
                     calls.remove(call)
                     if (continuation.isActive) continuation.resumeWithException(
-                        if (e is ReadStatus || e is AuthFailure) e else transportFailure(e, cancelled = call.isCanceled()),
+                        if (e is ReadStatus || e is AuthFailure) e
+                        else transportFailure(e, cancelled = call.isCanceled(), sessionProbe = sessionProbe),
                     )
                 }
                 override fun onResponse(call: Call, response: Response) {
@@ -299,7 +303,8 @@ internal class OkHttpAuthApi(
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(
                             if (error is IOException && error !is AuthFailure)
-                                transportFailure(error, call.isCanceled(), response.isSuccessful && response.body.contentLength() >= 0)
+                                transportFailure(error, call.isCanceled(), sessionProbe,
+                                    readingKnownLength = response.isSuccessful && response.body.contentLength() >= 0)
                             else error,
                         )
                     } finally {
@@ -320,11 +325,14 @@ internal class OkHttpAuthApi(
         transient = isTransientReadStatus(response.code, response.header("Retry-After") != null),
     )
 
-    private fun transportFailure(error: IOException, cancelled: Boolean, readingKnownLength: Boolean = false) = AuthFailure(
+    private fun transportFailure(
+        error: IOException, cancelled: Boolean, sessionProbe: Boolean, readingKnownLength: Boolean = false,
+    ) = AuthFailure(
         AuthFailure.Kind.UNAVAILABLE,
-        // Don't treat DNS, refused/unreachable connections or TLS failures as temporary reads.
         transient = !cancelled && when (error) {
             is SSLException -> false
+            // Recovering network authority includes route and DNS failures, not just reads.
+            is UnknownHostException, is SocketException -> sessionProbe || error.cause is EOFException
             is SocketTimeoutException, is EOFException -> true
             is ProtocolException -> readingKnownLength && error.message == "unexpected end of stream"
             else -> error.cause is EOFException // OkHttp can wrap an HTTP/1 header EOF.

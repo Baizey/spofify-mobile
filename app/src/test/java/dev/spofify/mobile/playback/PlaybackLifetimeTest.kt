@@ -13,7 +13,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackLifetimeTest {
-    @Test fun fourFailedHandshakesBackOffThenProbeWithoutRestartingOnObserverStart() = runTest {
+    @Test fun handshakeBackoffCapsAndNetworkImprovementRestartsCadenceWithoutParallelAttempts() = runTest {
         val views = MutableStateFlow(PlaybackView(localOutput = true, offline = true))
         val attempts = mutableListOf<Long>()
         var fallback = 0
@@ -24,20 +24,24 @@ class PlaybackLifetimeTest {
                 delay(100)
                 views.value = views.value.copy(connection = PlaybackConnectionState.DISCONNECTED)
             }
-        }, onExhausted = { current -> if (current()) fallback++ })
-        loop.start()
-        advanceTimeBy(7_400); runCurrent()
-        assertEquals(listOf(0L, 1_100L, 3_200L, 7_300L), attempts)
+        }, checkReachability = { current -> if (current()) fallback++ })
+        loop.start(); runCurrent()
+        for (seconds in listOf(2L, 2, 2, 2, 4, 8, 16, 32, 64, 128, 128)) {
+            val previous = attempts.last()
+            advanceTimeBy(seconds * 1_000 + 100); runCurrent()
+            assertEquals(previous + seconds * 1_000 + 100, attempts.last())
+        }
         assertEquals(1, fallback)
-        loop.start() // A foreground/observer callback cannot reset the budget.
-        advanceTimeBy(29_999); runCurrent()
-        assertEquals(4, attempts.size)
-        advanceTimeBy(1); runCurrent()
-        assertEquals(37_400L, attempts.last())
-        assertEquals(1, fallback)
-        loop.start(explicit = true)
+        loop.start() // An observer cannot restart the current handshake.
+        repeat(3) { loop.networkImproved() }
         runCurrent()
-        assertEquals(listOf(37_400L, 37_400L), attempts.takeLast(2))
+        assertEquals(12, attempts.size)
+        advanceTimeBy(100); runCurrent()
+        assertEquals(13, attempts.size)
+        advanceTimeBy(2_099); runCurrent()
+        assertEquals(13, attempts.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(14, attempts.size)
         loop.close()
     }
 
@@ -52,7 +56,7 @@ class PlaybackLifetimeTest {
                 if (successful) views.value = views.value.copy(connection = PlaybackConnectionState.READY, established = 1)
                 views.value = views.value.copy(connection = PlaybackConnectionState.DISCONNECTED)
             }
-        }, onExhausted = { if (it()) fallback++ })
+        }, checkReachability = { if (it()) fallback++ })
         loop.start()
         advanceTimeBy(10_000); runCurrent()
         assertEquals(7, attempts)
@@ -77,7 +81,7 @@ class PlaybackLifetimeTest {
                 assertTrue(h.transport.sockets.last().commands().isEmpty())
                 h.transport.sockets.last().finish()
                 runCurrent()
-                if (index < 3) { advanceTimeBy(1_000L shl index); runCurrent() }
+                if (index < 3) { advanceTimeBy(2_000); runCurrent() }
             }
             assertEquals(5, h.transport.sockets.size)
             assertEquals(1, h.fallback)
@@ -362,7 +366,7 @@ class PlaybackLifetimeTest {
         }, library = library)
         var fallback = 0
         val reconnect = PlaybackReconnect(test.backgroundScope, controller.state, { online },
-            connectFresh = { controller.connect("Phone", "phone") }, onExhausted = { if (it()) fallback++ })
+            connectFresh = { controller.connect("Phone", "phone") }, checkReachability = { if (it()) fallback++ })
         fun start() { reconnect.start(); test.runCurrent() }
         fun manualOffline() {
             online = false

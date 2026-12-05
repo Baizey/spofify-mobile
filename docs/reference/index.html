@@ -176,7 +176,7 @@ function outputButton(){
  return `<button class="icon output-icon ${remote?'remote':''}" data-action="devices" aria-label="${escapeHtml(label)}">${icon('devices')}${remote?'<span class="remote-marker" aria-hidden="true">↗</span>':''}</button>`;
 }
 function navigation(){return `<nav class="nav" aria-label="Main navigation">${['history','search','playlists','settings'].map(tab=>`<button data-action="tab:${tab}" ${state.tab===tab?'aria-current="page"':''}>${icon(tab)}<span>${tab[0].toUpperCase()+tab.slice(1)}</span></button>`).join('')}</nav>`;}
-function offlineStrip(player=false){return state.offline?`<div class="offline-strip ${player?'player-mode':''}"><span>${icon('offline')}Offline</span>${textButton('online','Go online','label-action')}</div>`:'';}
+function offlineStrip(player=false){return state.offline?`<div class="offline-strip ${player?'player-mode':''}"><span>${icon('offline')}Offline</span></div>`:'';}
 function mini(){return `<div class="mini">${state.current?`<button class="row-body" data-action="expand" aria-label="Open player for ${escapeHtml(state.current.track.name)}">${artwork()}<span class="identity"><strong class="one-line">${escapeHtml(state.current.track.name)}</strong><small class="one-line">${escapeHtml(state.current.track.artist)}</small></span></button>`:'<span class="identity empty-mini">No song selected</span>'}${outputButton()}${iconButton('toggle',state.playing?'Pause':'Play',state.playing?'pause':'play','',state.current?'':'disabled')}</div>`;}
 function songRow(t,context){return `<div class="row"><button class="row-body" data-action="song:${t.id}" aria-label="Play ${escapeHtml(t.name)}" data-context="${escapeHtml(context)}">${artwork('album','sm',t.artistId?'b':'')}<span class="identity"><strong>${escapeHtml(t.name)}</strong><small class="one-line">${escapeHtml(t.artist)}</small></span></button>${iconButton(`songmenu:${t.id}`,`More actions for ${t.name}`,'more','',`data-context="${escapeHtml(context)}"`)}</div>`;}
 function collectionRow(e){const count=listenerSongs(e).length;return `<div class="row"><button class="row-body" data-action="detail:${e.kind}:${e.id}">${artwork(e.kind==='artist'?'artist':'album','sm',e.id%2?'b':'')}<span class="identity"><strong>${escapeHtml(entityName(e))}</strong><small>${count} ${count===1?'song':'songs'}</small></span></button>${iconButton(`collectionmenu:${e.kind}:${e.id}`,`More actions for ${entityName(e)}`,'more')}</div>`;}
@@ -263,7 +263,7 @@ function settings(){return `<h1 class="heading">Settings</h1>${switchRow('offlin
 function account(){return `<section class="account-page"><h1 class="heading">Account</h1><div><div class="group">Username</div><p>${escapeHtml(activeAccount?.name||'Account unavailable')}</p><div class="group">Server URL</div><p style="overflow-wrap:anywhere">${escapeHtml(activeAccount?.origin||state.origin)}</p></div><div class="account-actions">${textButton('signout','Sign out','secondary wide')}</div></section>`;}
 function savedPage(){
  const saved=[...retention].filter(([,r])=>r.desired);
- if(!saved.length)return emptyLayout('Saved music','No saved music',state.offline?'online':'tab:playlists',state.offline?'Go online':'Browse playlists');
+ if(!saved.length)return emptyLayout('Saved music','No saved music','tab:playlists','Browse playlists');
  return `<h1 class="heading">Saved music</h1>${saved.map(([key,r])=>{const [kind,id]=key.split(':');const e={kind,id:Number(id)};return `<div class="row"><button class="row-body" data-action="detail:${key}">${artwork()}<span class="identity"><strong>${escapeHtml(entityName(e))}</strong><small>${r.status==='ready'?'Available offline':r.status==='failed'?'Couldn’t prepare offline':r.status==='waiting'?'Waiting for connection':r.status==='paused'?'Preparation paused':'Preparing offline'}</small></span></button>${iconButton(`collectionmenu:${key}`,`More actions for ${entityName(e)}`,'more')}</div>`}).join('')}`;
 }
 function cacheSetting(){const index=state.cacheIndex??2,count=cacheSteps[index];return `<section class="cache-setting"><div class="bar wrap"><label id="cache-label" for="cache-slider">Temporary song cache</label><output class="cache-value" id="cache-value" for="cache-slider">${count} songs</output></div><input class="cache-slider" id="cache-slider" type="range" min="0" max="4" step="1" value="${index}" aria-labelledby="cache-label" aria-valuetext="${count} songs"><div class="cache-ticks" aria-hidden="true">${cacheSteps.map(n=>`<span>${n}</span>`).join('')}</div></section>`;}
@@ -512,7 +512,6 @@ function handle(action,element){
  case 'rename':openSheet({type:'name',purpose:'rename',deviceId:arg,returnFocus:{action:'rename:'+arg},title:'Rename device',value:devices.find(d=>d.id===arg).name},true);break;
  case 'retention':toggleRetention(state.sheet.entity);break;
  case 'offline':setOffline(!state.offline);break;
- case 'online':setOffline(false);break;
  case 'more-results':loadMoreSearch(true);break;
  case 'clearsearch':scheduleSearch('');$('#query').value='';$('#query').focus();break;
  case 'player-artist':playerBindingRevision++;state.player=false;openRoute({kind:'artist',id:state.current.track.artistId});break;

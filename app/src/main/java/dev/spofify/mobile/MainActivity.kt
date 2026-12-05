@@ -50,7 +50,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as SpofifyApplication
-        app.sessions.setAppForeground(true)
         app.playback.foreground()
         app.updates.setForeground(true)
     }
@@ -58,7 +57,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         val app = application as SpofifyApplication
         app.updates.setForeground(false)
-        app.sessions.setAppForeground(false)
         super.onStop()
     }
 }
@@ -103,7 +101,7 @@ private fun AuthRoot(
                 }
                 is AuthState.SignedOut -> if (policyLoaded) {
                     LoginScreen(model.inputs, false, current.notice ?: inputNotice,
-                        model::server, model::username, model::password, model::reveal, model::signIn, model::goOnline.takeIf { manual })
+                        model::server, model::username, model::password, model::reveal, model::signIn, model::turnOffOfflineMode.takeIf { manual })
                 } else {
                     ConnectionScreen(current.notice ?: AuthNotice.STORAGE_UNAVAILABLE)
                 }

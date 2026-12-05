@@ -50,7 +50,7 @@ class AuthViewModel(private val sessions: SessionRepository) : ViewModel() {
         mutableInputNotice.value = null
         sessions.signIn(inputs.server, inputs.username, inputs.password.trim())
     }
-    fun goOnline() {
+    fun turnOffOfflineMode() {
         if (state.value !is AuthState.SignedOut || !sessions.manualOffline.value) return
         viewModelScope.launch {
             try { sessions.setManualOffline(false) }

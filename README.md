@@ -67,8 +67,9 @@ Sign in online before going offline for the first time. While connected, open
 the **⋯** menu on a playlist with playable audio for every track, turn on
 **Save for offline**, and wait for the completed download icon. Turn on
 **Settings → Offline mode** to search and play music on this device. The app can
-also switch automatically after repeated playback connection failures. To
-reconnect, turn **Offline mode** off or choose **Go online** if shown.
+also switch automatically after repeated playback connection failures.
+Turn **Offline mode** off to allow connections again. If the server is unreachable
+with Offline mode off, the app reconnects in the background.
 
 Offline mode plays only saved or cached audio. Only fully downloaded playlists
 appear in **Playlists**, and you can't edit them offline. Waveforms and lyrics

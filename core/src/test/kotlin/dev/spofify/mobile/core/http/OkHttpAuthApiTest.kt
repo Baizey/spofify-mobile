@@ -3,6 +3,8 @@ package dev.spofify.mobile.core.http
 import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.origin.ServerOrigin
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -114,6 +116,27 @@ class OkHttpAuthApiTest {
                 assertEquals(transient, failure.transient)
                 assertEquals(index + 1, server.requestCount)
             }
+        }
+    }
+
+    @Test fun sessionDnsFailureCanRecoverWithTheSameTransport() = runBlocking {
+        MockWebServer().use { server ->
+            val address = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+            server.start(address, 0)
+            var hasRoute = false
+            val client = OkHttpAuthApi.defaultClient().newBuilder().dns { host ->
+                if (!hasRoute) throw UnknownHostException(host)
+                listOf(address)
+            }.build()
+            val api = OkHttpAuthApi(ServerOrigin.parse("http://fixture.test:${server.port}"), client)
+            val credential = cookie()
+            val failure = runCatching { api.session(credential) }.exceptionOrNull() as AuthFailure
+            assertEquals(AuthFailure.Kind.UNAVAILABLE, failure.kind)
+            assertTrue(failure.transient)
+            assertEquals(0, server.requestCount)
+            hasRoute = true
+            server.enqueue(response())
+            assertEquals("fixture-id", api.session(credential).session.accountId)
         }
     }
 

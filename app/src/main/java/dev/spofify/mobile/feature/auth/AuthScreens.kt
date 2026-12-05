@@ -36,10 +36,10 @@ internal fun LoginScreen(
     onPassword: (String) -> Unit,
     onReveal: () -> Unit,
     onSignIn: () -> Unit,
-    goOnline: (() -> Unit)? = null,
+    turnOffOfflineMode: (() -> Unit)? = null,
 ) {
     val focus = LocalFocusManager.current
-    val submit = { if (goOnline == null && !busy && inputs.server.isNotEmpty() && inputs.username.isNotEmpty() && inputs.password.isNotEmpty()) {
+    val submit = { if (turnOffOfflineMode == null && !busy && inputs.server.isNotEmpty() && inputs.username.isNotEmpty() && inputs.password.isNotEmpty()) {
         focus.clearFocus(); onSignIn()
     } }
     Column(Modifier.fillMaxSize()) {
@@ -47,10 +47,10 @@ internal fun LoginScreen(
             LoginHeading()
             LoginFields(inputs, busy, onServer, onUsername, onPassword, onReveal, submit)
         }
-        if (goOnline == null) LoginActions(busy, notice, inputs, submit)
+        if (turnOffOfflineMode == null) LoginActions(busy, notice, inputs, submit)
         else Column(Modifier.fillMaxWidth().padding(Spacing.page)) {
             Notice(notice)
-            Button(goOnline, Modifier.fillMaxWidth().heightIn(min = Spacing.action), shape = SpofifySurfaces.control) { Text("Go online") }
+            Button(turnOffOfflineMode, Modifier.fillMaxWidth().heightIn(min = Spacing.action), shape = SpofifySurfaces.control) { Text("Turn off offline mode") }
         }
     }
 }

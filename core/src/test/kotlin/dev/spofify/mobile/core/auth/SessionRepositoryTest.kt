@@ -233,7 +233,7 @@ class SessionRepositoryTest {
         repo.useManualLogin()
         assertEquals(AuthState.Unavailable(AuthNotice.STORAGE_UNAVAILABLE), repo.state.value)
         policy.unreadable = false
-        repo.setAppForeground(false); repo.setAppForeground(true); repo.start(); advanceUntilIdle()
+        repo.networkImproved(); repo.start(); advanceUntilIdle()
         assertEquals(AuthState.Unavailable(AuthNotice.STORAGE_UNAVAILABLE), repo.state.value)
         val local = repository(Sessions(stored(cookie = "spofify_session=x; Path=/; HttpOnly")), Logins(), policy = policy)
         local.start(); advanceUntilIdle()
@@ -252,10 +252,10 @@ class SessionRepositoryTest {
         repo.start(); advanceUntilIdle(); val id = (repo.state.value as AuthState.Authenticated).identity
         repo.setManualOffline(false); runCurrent()
         assertTrue(repo.isCurrent(id)); assertNull(repo.onlineGrant.value)
-        assertNull((repo.state.value as AuthState.Authenticated).notice)
+        assertLocalConnectionFailure(repo)
         api.sessionGate = CompletableDeferred()
         api.sessionError = AuthFailure(AuthFailure.Kind.UNAUTHORIZED)
-        advanceTimeBy(1_000); runCurrent()
+        advanceTimeBy(2_000); runCurrent()
         assertTrue(repo.isCurrent(id)); assertNull(repo.onlineGrant.value)
         api.sessionGate!!.complete(Unit); advanceUntilIdle()
         assertEquals(2, api.sessionCalls)
@@ -334,101 +334,90 @@ class SessionRepositoryTest {
         assertSame(login, logins.record)
     }
 
-    @Test fun coldRestoreCanScheduleRecoveryBeforeFirstForegroundWithoutDuplicateBootstrap() = runTest {
+    @Test fun coldRestoreRetriesWithoutAnActivityAndDoesNotDuplicateBootstrap() = runTest {
         val old = stored()
         val sessions = Sessions(old)
         val api = Api().apply { sessionError = transientUnavailable() }
         val repo = repository(sessions, Logins(remembered()), api)
         repo.start(); runCurrent()
         assertEquals(1, api.sessionCalls)
-        assertTrue(repo.state.value is AuthState.Authenticated)
-        assertEquals(OnlineValidation.VALIDATING, repo.onlineValidation.value)
-        assertNull(repo.onlineGrant.value)
+        assertLocalConnectionFailure(repo)
         assertSame(old, sessions.record)
         assertTrue(sessions.writes.isEmpty())
-        advanceTimeBy(500)
-        repo.setAppForeground(true); repo.start(); repo.refresh(); runCurrent()
+        advanceTimeBy(1_999)
+        repo.start(); repo.refresh(); runCurrent()
         assertEquals(1, api.sessionCalls)
         api.sessionError = null
-        advanceTimeBy(500); runCurrent()
-        assertTrue(repo.state.value is AuthState.Authenticated)
+        advanceTimeBy(1); runCurrent()
         assertNotNull(repo.onlineGrant.value)
         assertEquals(2, api.sessionCalls)
         assertEquals(0, api.loginCalls)
     }
 
-    @Test fun returnValidationIsBoundedAndTerminalFailureCannotStartAnotherLoop() = runTest {
-        val original = stored(cookie = "spofify_session=x; Path=/; HttpOnly")
+    @Test fun returnValidationKeepsRetryingAtTheCapAndRecoversWithoutAnAction() = runTest {
+        val original = stored()
         val sessions = Sessions(original)
         val api = Api().apply { sessionError = transientUnavailable() }
         val repo = repository(sessions, Logins(), api, policy = Policy(true))
         repo.start(); advanceUntilIdle()
         val id = (repo.state.value as AuthState.Authenticated).identity
         repo.setManualOffline(false); runCurrent()
-        assertEquals(1, api.sessionCalls)
-        for ((index, wait) in listOf(1_000L, 2_000L, 4_000L).withIndex()) {
-            advanceTimeBy(wait - 1); runCurrent()
+        val gaps = listOf(2L, 2, 2, 2, 4, 8, 16, 32, 64, 128, 128, 128)
+        for ((index, seconds) in gaps.withIndex()) {
+            advanceTimeBy(seconds * 1_000 - 1); runCurrent()
             assertEquals(index + 1, api.sessionCalls)
-            assertEquals(AuthState.Authenticated(id), repo.state.value)
-            assertNull(repo.onlineGrant.value)
+            assertLocalConnectionFailure(repo)
+            assertSame(original, sessions.record)
+            assertTrue(sessions.writes.isEmpty())
+            if (index == gaps.lastIndex) api.sessionError = null
             advanceTimeBy(1); runCurrent()
             assertEquals(index + 2, api.sessionCalls)
         }
-        assertEquals(AuthState.Authenticated(id, AuthNotice.CONNECTION_FAILED), repo.state.value)
-        repo.setAppForeground(false); repo.setAppForeground(true); repo.refresh()
-        advanceUntilIdle()
-        assertEquals(7_000L, currentTime)
-        assertEquals(4, api.sessionCalls)
-        assertSame(original, sessions.record)
-        assertTrue(sessions.writes.isEmpty())
-        assertNull(repo.onlineGrant.value)
+        assertEquals(id, repo.onlineGrant.value?.identity)
+        assertFalse(repo.manualOffline.value)
+        assertEquals(0, api.loginCalls)
     }
 
-    @Test fun goOnlineStartsFreshValidationAndOnlyCurrentGrantCanPersistFallback() = runTest {
+    @Test fun networkImprovementWakesBackoffWithoutOverlappingCallsAndResetsCadence() = runTest {
+        val api = Api().apply { sessionError = transientUnavailable() }
+        val repo = repository(Sessions(stored()), Logins(), api)
+        repo.start(); runCurrent()
+        advanceTimeBy(260_000); runCurrent() // First capped wait has elapsed.
+        val before = api.sessionCalls
+        api.sessionGate = CompletableDeferred()
+        repeat(5) { repo.networkImproved() }
+        runCurrent()
+        assertEquals(before + 1, api.sessionCalls)
+        advanceTimeBy(256_000); runCurrent()
+        assertEquals(before + 1, api.sessionCalls)
+        api.sessionGate!!.complete(Unit); runCurrent()
+        advanceTimeBy(1_999); runCurrent()
+        assertEquals(before + 1, api.sessionCalls)
+        api.sessionError = null
+        advanceTimeBy(1); runCurrent()
+        assertEquals(before + 2, api.sessionCalls)
+        assertNotNull(repo.onlineGrant.value)
+    }
+
+    @Test fun invalidResponseDoesNotTurnTheManualSettingOrNetworkHintIntoARetry() = runTest {
         val original = stored()
         val sessions = Sessions(original)
         val policy = Policy()
         val first = Api().apply { sessionReply = AuthReply(summary("different-account"), cookie(), "rolling-v1") }
-        val second = Api().apply { sessionGate = CompletableDeferred() }
-        val third = Api()
-        val repo = repository(sessions, Logins(), first, second, third, policy = policy)
+        val second = Api()
+        val repo = repository(sessions, Logins(), first, second, policy = policy)
         repo.start(); advanceUntilIdle()
         val id = (repo.state.value as AuthState.Authenticated).identity
-        assertEquals(original.session.accountId, id.accountId)
         assertLocalConnectionFailure(repo)
         assertSame(original, sessions.record)
+        repo.setManualOffline(false); repo.networkImproved(); advanceUntilIdle()
+        assertEquals(1, first.sessionCalls)
+        assertEquals(0, second.sessionCalls)
         assertTrue(sessions.writes.isEmpty())
-        repo.setManualOffline(false); runCurrent()
-        assertEquals(OnlineValidation.VALIDATING, repo.onlineValidation.value)
-        assertTrue(repo.isCurrent(id))
-        repo.setManualOffline(false); runCurrent()
+        repo.setManualOffline(true)
+        repo.setManualOffline(false); advanceUntilIdle()
+        assertEquals(id, requireNotNull(repo.onlineGrant.value).identity)
         assertEquals(1, second.sessionCalls)
-        second.sessionGate!!.complete(Unit); advanceUntilIdle()
-        val retired = requireNotNull(repo.onlineGrant.value)
-        repo.refresh(); advanceUntilIdle()
-        val current = requireNotNull(repo.onlineGrant.value)
-        assertNotSame(retired, current)
-        assertFalse(policy.offline)
-        repo.recoverUnavailable()
-        assertSame(current, repo.onlineGrant.value)
-        assertTrue(repo.isCurrent(id))
-        assertEquals(0, third.logoutCalls)
-    }
-
-    @Test fun transientStartupExhaustionKeepsPolicyAndCanRecoverAutomatically() = runTest {
-        val policy = Policy()
-        val unreachable = Api().apply { sessionError = AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = true) }
-        val reachable = Api()
-        val repo = repository(Sessions(stored()), Logins(), unreachable, reachable, policy = policy)
-        repo.start(); advanceUntilIdle()
-        val id = (repo.state.value as AuthState.Authenticated).identity
-        assertEquals(4, unreachable.sessionCalls)
-        assertFalse(policy.offline)
-        assertNull(repo.onlineGrant.value)
-        repo.recoverUnavailable(); advanceUntilIdle()
-        assertEquals(id, repo.onlineGrant.value?.identity)
-        assertFalse(policy.offline)
-        assertEquals(1, reachable.sessionCalls)
     }
 
     @Test fun structurallyInvalidStoredCookieCannotGrantLocalOrNetworkAuthority() = runTest {
@@ -463,65 +452,35 @@ class SessionRepositoryTest {
         assertNull(repo.onlineGrant.value)
     }
 
-    @Test fun explicitBackgroundPreventsSchedulingRecovery() = runTest {
-        val api = Api().apply { sessionError = transientUnavailable() }
-        val repo = repository(Sessions(stored()), Logins(), api)
-        repo.setAppForeground(false)
+    @Test fun confirmedSocketOutageRetiresHttpGrantAndSchedulesRecovery() = runTest {
+        val first = Api()
+        val reachable = Api()
+        val repo = repository(Sessions(stored()), Logins(), first, reachable)
         repo.start(); advanceUntilIdle()
-        assertEquals(0L, currentTime)
-        assertEquals(1, api.sessionCalls)
+        val before = requireNotNull(repo.onlineGrant.value)
+        first.sessionError = transientUnavailable()
+        repo.confirmServiceAfterSocketFailures(before); runCurrent()
         assertLocalConnectionFailure(repo)
+        assertEquals(2, first.sessionCalls)
+        assertEquals(0, reachable.sessionCalls)
+        advanceTimeBy(2_000); runCurrent()
+        val after = requireNotNull(repo.onlineGrant.value)
+        assertNotSame(before, after)
+        assertEquals(before.identity, after.identity)
+        assertEquals(1, reachable.sessionCalls)
     }
 
-    @Test fun backgroundingCancelsBackoffEvenIfActivityImmediatelyReturns() = runTest {
-        val api = Api().apply { sessionError = transientUnavailable() }
-        val repo = repository(Sessions(stored()), Logins(), api)
-        repo.setAppForeground(true)
-        repo.start(); runCurrent()
-        advanceTimeBy(500)
-        repo.setAppForeground(false); repo.setAppForeground(true); repo.refresh()
-        advanceUntilIdle()
-        assertEquals(500L, currentTime)
-        assertEquals(1, api.sessionCalls)
-        assertLocalConnectionFailure(repo)
-    }
-
-    @Test fun backgroundedRetryCannotPromoteLateSuccess() = runTest {
-        val original = stored()
-        val sessions = Sessions(original)
+    @Test fun definitiveRejectionDuringRetryRevokesAndStopsRecovery() = runTest {
+        val sessions = Sessions(stored())
         val api = Api().apply { sessionError = transientUnavailable() }
         val repo = repository(sessions, Logins(), api)
         repo.start(); runCurrent()
-        api.sessionError = null
-        api.sessionGate = CompletableDeferred()
-        advanceTimeBy(1_000); runCurrent()
+        api.sessionError = AuthFailure(AuthFailure.Kind.UNAUTHORIZED)
+        advanceTimeBy(2_000); runCurrent()
+        repo.networkImproved(); advanceUntilIdle()
         assertEquals(2, api.sessionCalls)
-        repo.setAppForeground(false)
-        api.sessionGate!!.complete(Unit); advanceUntilIdle()
-        assertLocalConnectionFailure(repo)
-        assertSame(original, sessions.record)
-        assertTrue(sessions.writes.isEmpty())
-    }
-
-    @Test fun completedRetryCannotPublishSuccessOrRevocationAfterForegroundEpochChanges() = runTest {
-        for (revoked in listOf(false, true)) {
-            val original = stored()
-            val sessions = Sessions(original)
-            val api = Api().apply { sessionError = transientUnavailable() }
-            val repo = repository(sessions, Logins(), api)
-            repo.setAppForeground(true)
-            repo.start(); runCurrent()
-            api.sessionError = if (revoked) AuthFailure(AuthFailure.Kind.UNAUTHORIZED) else null
-            api.beforeSessionReturn = {
-                // Already queued when the retry child completes, so this runs before await resumes.
-                launch { repo.setAppForeground(false); repo.setAppForeground(true) }
-            }
-            advanceTimeBy(1_000); runCurrent()
-            assertEquals(2, api.sessionCalls)
-            assertLocalConnectionFailure(repo)
-            assertSame(original, sessions.record)
-            assertTrue(sessions.writes.isEmpty())
-        }
+        assertEquals(AuthState.SignedOut(AuthNotice.SESSION_EXPIRED), repo.state.value)
+        assertNull(sessions.record)
     }
 
     @Test fun cancellingRepositoryScopeRetiresPendingBackoffWithoutPublishingFailure() = runTest {
@@ -532,7 +491,6 @@ class SessionRepositoryTest {
         try {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val repo = SessionRepository(sessions, Logins(), AuthApiFactory { api }, CoroutineScope(owner + dispatcher), dispatcher)
-            repo.setAppForeground(true)
             repo.start(); runCurrent()
             owner.cancelAndJoin(); advanceUntilIdle()
             assertEquals(0L, currentTime)
@@ -550,7 +508,7 @@ class SessionRepositoryTest {
         val api = Api().apply { sessionError = transientUnavailable() }
         val repo = repository(sessions, Logins(), api, policy = Policy())
         repo.start(); runCurrent()
-        repo.setManualOffline(true); advanceUntilIdle()
+        repo.setManualOffline(true); repo.networkImproved(); advanceUntilIdle()
         assertEquals(0L, currentTime)
         assertEquals(1, api.sessionCalls)
         assertTrue(repo.state.value is AuthState.Authenticated)

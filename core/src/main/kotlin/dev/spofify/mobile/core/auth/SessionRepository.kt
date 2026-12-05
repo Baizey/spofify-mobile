@@ -1,6 +1,7 @@
 package dev.spofify.mobile.core.auth
 
 import dev.spofify.mobile.core.origin.ServerOrigin
+import dev.spofify.mobile.core.network.ReconnectBackoff
 import dev.spofify.mobile.core.http.parseSessionCookie
 import dev.spofify.mobile.core.http.FeatureResponse
 import dev.spofify.mobile.core.http.FeatureTransport
@@ -71,11 +72,7 @@ class SessionRepository(
     private var generation = 0L
     private var initialized = false
     private var operation: Job? = null
-    // Application startup may validate before the first Activity.onStart; only an actual stop disallows recovery.
-    private var appBackgrounded = false
-    private var foregroundEpoch = 0L
-    private var validationRetry: Job? = null
-    private var recoverable = false
+    private var validationBackoff: ReconnectBackoff? = null
     private var persistenceTail: Job? = null
     private var sessionSaveFailed = false
     private var profileSaveFailed = false
@@ -347,21 +344,15 @@ class SessionRepository(
             check(mutablePolicyLoaded.value) { "Session policy not loaded" }
             mutableOffline.value == enabled
         }
-        if (alreadySet) {
-            // Explicit Go online also starts a fresh batch after a terminal HTTP failure in auto mode.
-            if (!enabled) synchronized(lock) {
-                if (bootstrapAllowed && mutableGrant.value == null && mutableValidation.value != OnlineValidation.VALIDATING)
-                    validateLocalLocked() else null
-            }?.start()
-            return@withLock
-        }
+        if (alreadySet) return@withLock
         val store = checkNotNull(manualOfflineStore) { "No durable manual mode store" }
         // Admission closes both gates before queuing the potentially blocked preference write.
         val entry = if (enabled) synchronized(lock) {
             onInstallationNetworkAllowed(false)
             handingOff = true
             val grant = mutableGrant.value
-            val validating = mutableValidation.value == OnlineValidation.VALIDATING
+            val validating = validationBackoff != null || mutableValidation.value == OnlineValidation.VALIDATING
+            validationBackoff = null
             mutableGrant.value = null
             val token = ++generation
             (authJobs.toList() + featureJobs.toList()).forEach { it.cancel() }
@@ -494,39 +485,26 @@ class SessionRepository(
         identity = null
     }
 
-    /** Bootstrap permits one bounded sequence; after the first stop, recovery needs the foreground. */
-    fun setAppForeground(foreground: Boolean): Unit = synchronized(lock) {
-        appBackgrounded = !foreground
-        if (!foreground) {
-            foregroundEpoch++
-            validationRetry?.cancel(ValidationBackgrounded())
-        }
-    }
-
     /** Independent reachability probe after repeated player handshake failures. Only a
      * transient session transport failure retires the grant; a broken endpoint cannot. */
     suspend fun confirmServiceAfterSocketFailures(grant: OnlineGrant) {
         try { withOnlineGrant(grant) { renew(grant.identity) } }
         catch (failure: AuthFailure) {
             if (!failure.canRetryValidation()) return
-            synchronized(lock) {
+            val job = synchronized(lock) {
                 val current = state.value as? AuthState.Authenticated ?: return
                 if (mutableGrant.value !== grant || !bootstrapAllowed) return
-                advance(current.copy(notice = AuthNotice.CONNECTION_FAILED))
-                recoverable = true
+                val record = requireNotNull(saved)
+                val token = advance(current.copy(notice = AuthNotice.CONNECTION_FAILED))
                 mutableValidation.value = OnlineValidation.UNAVAILABLE
+                operationLocked { validateInstalled(token, record, afterFailure = true) }
             }
+            job.start()
         }
     }
 
-    /** App-owned recovery timer or connectivity hint, never a screen-triggered retry. */
-    fun recoverUnavailable() {
-        val job = synchronized(lock) {
-            if (!bootstrapAllowed || appBackgrounded || !recoverable || mutableValidation.value != OnlineValidation.UNAVAILABLE) return
-            validateLocalLocked()
-        }
-        job?.start()
-    }
+    /** A positive device-network change can skip the current wait, but never opens the network gate. */
+    fun networkImproved(): Unit = synchronized(lock) { validationBackoff?.networkImproved() }
 
     /** Main-safe foreground revalidation of a live grant. */
     fun refresh() {
@@ -573,10 +551,13 @@ class SessionRepository(
         job.start()
     }
 
-    private suspend fun validateInstalled(token: Long, record: StoredSession) {
-        var retryEpoch: Long? = null
+    private suspend fun validateInstalled(token: Long, record: StoredSession, afterFailure: Boolean = false) {
+        val backoff = ReconnectBackoff()
+        synchronized(lock) {
+            if (token != generation || !bootstrapAllowed) return
+            validationBackoff = backoff
+        }
         try {
-            synchronized(lock) { if (token != generation || !bootstrapAllowed) return }
             val origin = ServerOrigin.parse(record.server)
             val client = apis.create(origin)
             synchronized(lock) {
@@ -585,93 +566,63 @@ class SessionRepository(
             }
             require(client.origin == origin)
             client.validateCookie(record.cookie)
-            val validation = validateStoredSession(token, client, record.cookie)
-            retryEpoch = validation.retryEpoch
-            val response = validation.result.getOrThrow()
-            if (response.session.accountId != record.session.accountId) throw AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
-            val updated = StoredSession(origin.value, response.cookie ?: record.cookie, response.session, response.mode ?: record.sessionMode)
-            currentCoroutineContext().ensureActive()
-            val write = synchronized(lock) {
-                if (token != generation || !bootstrapAllowed) return
-                if (retryEpoch != null && retryEpoch != foregroundEpoch) throw AuthFailure(AuthFailure.Kind.UNAVAILABLE)
-                promote(updated, requireNotNull(identity).incarnation)
-                persistLocked(updated)
+            var waiting = afterFailure
+            while (true) {
+                if (waiting) backoff.waitAfterFailure()
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) { if (token != generation || !bootstrapAllowed) return }
+                val response = try { client.session(record.cookie) } catch (failure: AuthFailure) {
+                    if (!failure.canRetryValidation()) throw failure
+                    currentCoroutineContext().ensureActive()
+                    synchronized(lock) {
+                        if (token != generation || !bootstrapAllowed) return
+                        markUnavailableLocked()
+                    }
+                    waiting = true
+                    continue
+                }
+                if (response.session.accountId != record.session.accountId) throw AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
+                val updated = StoredSession(origin.value, response.cookie ?: record.cookie, response.session, response.mode ?: record.sessionMode)
+                currentCoroutineContext().ensureActive()
+                val write = synchronized(lock) {
+                    if (token != generation || !bootstrapAllowed) return
+                    promote(updated, requireNotNull(identity).incarnation)
+                    persistLocked(updated)
+                }
+                write.start()
+                return
             }
-            write.start()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
             val clear = synchronized(lock) {
                 if (token != generation || !bootstrapAllowed) return
-                // A child can finish before onStop yet have its result dispatched afterward.
-                val retiredRetry = retryEpoch != null && retryEpoch != foregroundEpoch
-                if (!retiredRetry && error is AuthFailure && error.kind == AuthFailure.Kind.UNAUTHORIZED) {
+                if (error is AuthFailure && error.kind == AuthFailure.Kind.UNAUTHORIZED) {
                     advance(AuthState.SignedOut(AuthNotice.SESSION_EXPIRED))
                     saved = null
                     identity = null
                     persistLocked(null)
                 } else {
-                    // Even invalid/mismatched server responses do not invalidate installed local authority.
-                    // Never expose a network grant for them, and do not overwrite the local record.
+                    // Invalid/mismatched responses do not invalidate installed local authority.
                     api?.cancel()
                     api = null
-                    mutableState.value = AuthState.Authenticated(requireNotNull(identity), AuthNotice.CONNECTION_FAILED)
-                    recoverable = error is AuthFailure && error.canRetryValidation()
-                    mutableValidation.value = OnlineValidation.UNAVAILABLE
+                    markUnavailableLocked()
                     null
                 }
             }
             clear?.start()
+        } finally {
+            synchronized(lock) { if (validationBackoff === backoff) validationBackoff = null }
         }
     }
 
-    private class ValidationBackgrounded : CancellationException("App no longer foreground")
-    private class StoredValidation(val result: Result<AuthReply>, val retryEpoch: Long? = null)
+    private fun markUnavailableLocked() {
+        mutableState.value = AuthState.Authenticated(requireNotNull(identity), AuthNotice.CONNECTION_FAILED)
+        mutableValidation.value = OnlineValidation.UNAVAILABLE
+    }
 
     private fun AuthFailure.canRetryValidation(): Boolean = kind == AuthFailure.Kind.UNAVAILABLE && transient
-
-    private suspend fun validateStoredSession(token: Long, client: AuthApi, cookie: String): StoredValidation {
-        val initialFailure = try { return StoredValidation(Result.success(client.session(cookie))) } catch (failure: AuthFailure) {
-            if (!failure.canRetryValidation()) throw failure
-            failure
-        }
-        // One child owns both the delays and the retried calls. Backgrounding cancels just that
-        // child so restore can report failure; retiring auth authority cancels the whole operation.
-        return supervisorScope {
-            val (epoch, retry) = synchronized(lock) {
-                if (token != generation || !bootstrapAllowed || appBackgrounded) throw initialFailure
-                foregroundEpoch to async(start = CoroutineStart.LAZY) {
-                    var lastFailure = initialFailure
-                    repeat(3) { attempt ->
-                        delay(1_000L shl attempt)
-                        synchronized(lock) {
-                            ensureActive()
-                            if (token != generation || !bootstrapAllowed) throw lastFailure
-                        }
-                        try { return@async client.session(cookie) } catch (failure: AuthFailure) {
-                            if (!failure.canRetryValidation()) throw failure
-                            lastFailure = failure
-                        }
-                    }
-                    throw lastFailure
-                }.also { validationRetry = it }
-            }
-            val result = try {
-                Result.success(retry.await())
-            } catch (_: ValidationBackgrounded) {
-                ensureActive()
-                Result.failure(initialFailure)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                Result.failure(failure)
-            } finally {
-                synchronized(lock) { if (validationRetry === retry) validationRetry = null }
-            }
-            StoredValidation(result, epoch)
-        }
-    }
 
     private suspend fun readSession(): StoredSession? {
         val pending = synchronized(lock) { persistenceTail }
@@ -728,7 +679,7 @@ class SessionRepository(
         generation++
         mutableGrant.value = null
         mutableValidation.value = OnlineValidation.IDLE
-        recoverable = false
+        validationBackoff = null
         operation?.cancel()
         featureJobs.toList().forEach { it.cancel() }
         api?.cancel()

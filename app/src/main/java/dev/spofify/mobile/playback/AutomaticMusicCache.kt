@@ -53,6 +53,11 @@ internal fun PlaybackView.readyForMusicCache(facts: AudioFacts, authorized: Bool
 private fun PlaybackView.onlineLocalOutput() =
     localOutput && !offline && !isolatedOutput && !superseded && connection == PlaybackConnectionState.READY
 
+internal data class DefaultNetwork(val handle: Long, val hasInternet: Boolean, val validated: Boolean, val metered: Boolean) {
+    fun improvedOver(old: DefaultNetwork?) = old == null || handle != old.handle ||
+        hasInternet && !old.hasInternet || validated && !old.validated
+}
+
 internal fun network(app: Application) = callbackFlow {
     val cm = app.getSystemService(ConnectivityManager::class.java)
     val callback = object : ConnectivityManager.NetworkCallback() {
@@ -61,8 +66,10 @@ internal fun network(app: Application) = callbackFlow {
         private var active: Network? = null
         override fun onAvailable(network: Network) { active = network; trySend(null) }
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (active == network) trySend(if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
-                CacheNetwork(network.networkHandle, !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) else null)
+            if (active == network) trySend(DefaultNetwork(network.networkHandle,
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)))
         }
         override fun onLost(network: Network) { if (active == network) { active = null; trySend(null) } }
     }
@@ -105,7 +112,10 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
                             prefetchMusic(plan, owner, store, { sessions.onlineGrant.value === grant }, SystemClock::elapsedRealtime,
                                 api::prepareMedia) { media -> sessions.versionedAudio(identity, media) }
                         }
-                        network(app).collect { link.value = it; update() }
+                        network(app).collect { network ->
+                            link.value = network?.takeIf { it.hasInternet }?.let { CacheNetwork(it.handle, it.metered) }
+                            update()
+                        }
                     }
                 } finally { playing = false; link.value = null; update() }
             }

@@ -69,16 +69,13 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         if (started) return
         started = true
         scope.launch {
-            network(app).distinctUntilChanged().collect { hint ->
-                if (hint != null) sessions.recoverUnavailable()
-            }
-        }
-        scope.launch {
-            sessions.onlineValidation.collectLatest { validation ->
-                if (validation == OnlineValidation.UNAVAILABLE) while (isActive) {
-                    delay(30_000)
-                    sessions.recoverUnavailable()
+            var previous: DefaultNetwork? = null
+            network(app).collect { link ->
+                if (link?.improvedOver(previous) == true) {
+                    sessions.networkImproved()
+                    current?.networkImproved()
                 }
+                previous = link
             }
         }
         scope.launch {
@@ -108,8 +105,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     internal suspend fun switch(identity: AccountIdentity, enabled: Boolean) = withContext(Dispatchers.Main.immediate) {
         modeChanges.withLock {
             val player = current?.takeIf { it.identity == identity } ?: return@withLock
-            val isolated = player.view?.let { it.offline || it.superseded } == true
-            if (sessions.manualOffline.value == enabled && (enabled || !isolated)) return@withLock
+            if (sessions.manualOffline.value == enabled) return@withLock
             setMode(player, enabled)
         }
     }
@@ -127,7 +123,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         }
     }
 
-    fun foreground() { sessions.recoverUnavailable(); current?.foreground() }
+    fun foreground() { current?.foreground() }
 
     /** Installation can stop this process. Protect local output and in-flight starts, not remote playback. */
     internal fun blocksAppUpdate(): Boolean {

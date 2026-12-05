@@ -122,13 +122,10 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         scope.launch { audio.observations.collect { reconcile() } }
     }
 
-    private fun synchronizeReconnect(explicit: Boolean = false) {
+    private fun synchronizeReconnect() {
         val controller = target.value?.controller ?: return
         val exact = sessions.onlineGrant.value?.takeIf { it.identity == identity && !manual && !sessions.manualOffline.value }
-        if (reconnectGrant === exact) {
-            if (explicit) reconnect?.start(explicit = true)
-            return
-        }
+        if (reconnectGrant === exact) return
         reconnect?.close()
         reconnectGrant = exact
         reconnect = exact?.let { owner ->
@@ -137,23 +134,25 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
                 { reconnectDiagnostic = ReconnectDiagnostic(); controller.connect("Phone", deviceId, owner) }, { stillCurrent ->
                     if (stillCurrent()) {
                         val diagnostic = reconnectDiagnostic
-                        Log.w("SpofifyPlayer", "Playback connection attempts exhausted: phase=${diagnostic.phase.name} " +
+                        Log.w("SpofifyPlayer", "Repeated playback connection failures: phase=${diagnostic.phase.name} " +
                             "status=${diagnostic.failure?.name ?: "NOT_ESTABLISHED"}")
                         sessions.confirmServiceAfterSocketFailures(owner)
                     }
                 })
-                .also { it.start(explicit) }
+                .also { it.start() }
         }
     }
 
-    /** Call after a durable manual transition, or to request a fresh batch from auto-offline. */
+    fun networkImproved() { reconnect?.networkImproved() }
+
+    /** Call after a durable manual transition. */
     fun applyMode(manual: Boolean) {
         val controller = target.value?.controller ?: return
-        if (manual && this.manual) return
+        if (this.manual == manual) return
         this.manual = manual
         if (manual) audio.recheckSourceMode(isolated = true)
         controller.setOffline(manual)
-        synchronizeReconnect(explicit = !manual)
+        synchronizeReconnect()
     }
 
     private fun routed(player: androidx.media3.common.Player, selected: AppPlayback): RoutingPlayer = RoutingPlayer(player, selected) {
