@@ -31,7 +31,6 @@ import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.content.TrackContentClient
 import dev.spofify.mobile.core.library.*
-import dev.spofify.mobile.core.personal.PersonalLibraryClient
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon

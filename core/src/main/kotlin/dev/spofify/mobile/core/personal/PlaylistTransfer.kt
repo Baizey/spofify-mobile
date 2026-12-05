@@ -14,7 +14,8 @@ class PlaylistTransfer(val id: String, val version: Long) {
     /** Returns the validated ordered wire rows, or null if another part is needed. */
     fun accept(part: PlaylistPart): List<PersonalManualEntry>? {
         require(part.summary.id == id && validPlaylistSummary(part.summary) && token.matches(part.token))
-        require((part.definition != null) == (part.summary.kind == PersonalPlaylistKind.DERIVED))
+        require((part.definition != null) == (part.summary.kind == PersonalPlaylistKind.DERIVED && !part.summary.invalidRecipe))
+        if (part.summary.invalidRecipe) require(part.offset == 0 && part.rows.isEmpty() && !part.more)
         val previous = head
         if (part.offset == 0) {
             // Go sends the latest offset-zero state if the token changed while paging.
@@ -60,6 +61,8 @@ internal fun PersonalPlaylistSummary.projection(): PlaylistProjection? {
         return PlaylistProjection.CURRENT.takeIf { countState == PersonalCountState.EXACT && countsKnown }
     }
     val evaluation = evaluationState ?: return null
+    if (invalidRecipe && (evaluation != PersonalEvaluationState.ERROR || countState != PersonalCountState.PENDING ||
+            capabilities.play || capabilities.copyToManual || capabilities.editDefinition)) return null
     return when (countState) {
         PersonalCountState.EXACT -> PlaylistProjection.CURRENT.takeIf { evaluation == PersonalEvaluationState.READY && countsKnown }
         PersonalCountState.STALE -> PlaylistProjection.STORED.takeIf { evaluation != PersonalEvaluationState.READY && countsKnown }

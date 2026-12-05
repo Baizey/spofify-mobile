@@ -115,8 +115,5 @@ class PersonalViewModelsTest {
         override fun refreshAccount() { accountRefreshes++ }
         override fun command(intent: PersonalIntent) = commands.add(intent)
         override fun watch(id: String): AutoCloseable { watched = id; return AutoCloseable { watched = null } }
-        override suspend fun likes(limit: Int, offset: Int): PersonalLikesPage = error("Unexpected Likes access")
-        override suspend fun likeStatus(trackIds: List<String>): List<PersonalLikeStatus> = error("Unexpected Likes access")
-        override suspend fun setLike(trackId: String, liked: Boolean): PersonalLikeStatus = error("Unexpected Likes access")
     }
 }

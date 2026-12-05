@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 
-internal interface LivePersonal : PersonalLibraryApi {
+internal interface LivePersonal {
     val replica: AccountPersonalReplica
     fun command(intent: PersonalIntent): Boolean
     fun watch(id: String): AutoCloseable
@@ -22,7 +22,7 @@ internal interface LivePersonal : PersonalLibraryApi {
 /** The account scope serializes socket results and view changes on the player looper. */
 internal class AccountPersonalSource(
     root: File, private val identity: AccountIdentity, private val sessions: SessionRepository,
-    private val scope: CoroutineScope, private val client: PersonalLibraryApi = PersonalLibraryClient(sessions, identity),
+    private val scope: CoroutineScope,
     override val replica: AccountPersonalReplica = AccountPersonalReplica(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
@@ -237,13 +237,6 @@ internal class AccountPersonalSource(
     fun recordLocal(entry: PersonalHistoryEntry) = afterRestore {
         if (sessions.isCurrent(identity)) replica.recordLocal(entry)
     }
-
-    private suspend fun <T : Any> online(block: suspend () -> T): T = sessions.withOnlineGrant(
-        connectionGrant ?: throw CancellationException("Personal edits unavailable offline")
-    ) { block() }
-    override suspend fun likes(limit: Int, offset: Int) = online { client.likes(limit, offset) }
-    override suspend fun likeStatus(trackIds: List<String>) = online { client.likeStatus(trackIds) }
-    override suspend fun setLike(trackId: String, liked: Boolean) = online { client.setLike(trackId, liked) }
 }
 
 private const val READ_COOLDOWN_MS = 30_000L

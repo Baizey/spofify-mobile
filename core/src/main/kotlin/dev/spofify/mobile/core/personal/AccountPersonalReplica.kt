@@ -148,8 +148,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         confirmsPlaylist(summary.id) && summary.capabilities.play && (summary.kind == PersonalPlaylistKind.MANUAL ||
             summary.projection() == PlaylistProjection.CURRENT && detail?.revision == summary.revision && detail.hasContinuity)
 
-    /** Accept the summary independently of the rows. A non-ready evaluation invalidates
-     * freshness but never evicts last-good rows, including a previously accepted empty result. */
+    /** Temporary evaluation failures may retain continuity rows; invalid rules may not. */
     fun replaceDetail(version: Long, summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>) {
         val id = summary.id
         if (!confirmsPlaylist(id) || version != version(id)) return
@@ -165,7 +164,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             PlaylistProjection.UNMATERIALIZED -> old?.copy(invalidated = true)
         }
         publish(data.copy(playlists = replace(data.playlists, summary), details =
-            if (detail != null) data.details + (id to detail) else data.details))
+            if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
     }
 
     /** A manifest supplies offline rows, never overrides authoritative membership or accepted rows. */
@@ -173,7 +172,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val data = durable.value
         if (summary.id in data.details || summary.id in data.deletedPlaylists) return
         val current = data.playlists.firstOrNull { it.id == summary.id }
-        if (current == null && data.listsComplete) return
+        if (summary.invalidRecipe || current?.invalidRecipe == true || current == null && data.listsComplete) return
         publish(data.copy(playlists = if (current != null) data.playlists else replace(data.playlists, summary),
             details = data.details + (summary.id to ReplicaPlaylist(summary.revision, rows))))
     }
@@ -202,7 +201,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             playlists = snap.playlists,
             listsAt = now, recentAt = now, listsComplete = true,
             deletedPlaylists = data.deletedPlaylists + removed,
-            details = data.details.filterKeys { it !in removed }.mapValues { (id, detail) ->
+            details = data.details.filterKeys { it !in removed && ids[it]?.invalidRecipe != true }.mapValues { (id, detail) ->
                 if (id in invalidated) detail.copy(invalidated = true) else detail
             },
         ))
@@ -246,6 +245,10 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             confirmed += id
             changed(id)
             next = next.copy(playlists = replace(next.playlists, summary))
+            if (summary.invalidRecipe) {
+                next = next.copy(details = next.details - id)
+                return@let
+            }
             val old = next.details[id]
             val rows = old?.takeIf { !delta.rowsInvalid && summary.projection() == PlaylistProjection.CURRENT &&
                 it.hasContinuity && it.revision == summary.revision - 1 }

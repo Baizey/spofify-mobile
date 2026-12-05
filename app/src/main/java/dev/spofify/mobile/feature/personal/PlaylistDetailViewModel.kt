@@ -27,7 +27,7 @@ internal data class PlaylistDetailState(
             row.track.artists.any { it.name.contains(query, ignoreCase = true) } }
     }
     val noMatches: Boolean get() = loaded && filter.isNotBlank() && visibleRows.isEmpty()
-    val canEdit: Boolean get() = summary != null && loaded && !deleted
+    val canEdit: Boolean get() = summary != null && (loaded || summary.invalidRecipe) && !deleted
 }
 
 internal class PlaylistDetailViewModel(private val source: LivePersonal, private val id: String) : ViewModel() {
@@ -52,7 +52,11 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
                     canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
                     showEmpty = detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
-                    message = if (snapshot.ready && detail == null) "Not saved on this device." else null,
+                    message = when {
+                        summary.invalidRecipe -> "This playlist’s rules are no longer valid."
+                        snapshot.ready && detail == null -> "Not saved on this device."
+                        else -> null
+                    },
                     context = detail?.let { playlistContext(summary) })
             }
         }

@@ -164,6 +164,29 @@ class AccountPersonalReplicaTest {
         assertTrue(r.view.value.details.getValue("p").rows.none { it.track.hasAudio })
     }
 
+    @Test fun invalidRulesAreAnOwnedStatusNotAnEmptyOrPlayableSnapshot() {
+        val ready = summary.copy(kind = PersonalPlaylistKind.DERIVED, evaluationState = PersonalEvaluationState.READY,
+            trackCount = 1, availableCount = 1)
+        val r = replica()
+        r.availability(true, emptySet())
+        r.receiveSnapshot(PersonalSnapshot(listOf(ready), emptyList()))
+        val version = r.version("p")
+        r.replaceDetail(version, ready, listOf(one))
+        assertTrue(r.canPlaySharedPlaylist("p"))
+        val invalid = ready.copy(evaluationState = PersonalEvaluationState.ERROR, evaluationErrorCode = "INVALID_RECIPE",
+            countState = PersonalCountState.PENDING, trackCount = null, availableCount = null,
+            capabilities = ready.capabilities.copy(editDefinition = false, play = false, copyToManual = false))
+        val part = PlaylistPart(invalid, null, "b".repeat(64), 0, emptyList(), false)
+        assertThrows(IllegalArgumentException::class.java) {
+            PlaylistTransfer("p", version).accept(part.copy(definition = JsonObject(emptyMap())))
+        }
+        r.replaceDetail(version, invalid, requireNotNull(PlaylistTransfer("p", version).accept(part)))
+        assertTrue(r.view.value.playlists.single().invalidRecipe)
+        assertTrue(r.confirmsPlaylist("p"))
+        assertFalse(r.canPlaySharedPlaylist("p"))
+        assertFalse("p" in r.view.value.details)
+    }
+
     @Test fun transferChecksContinuationAndAllowsGoTokenResetWithoutCollapsingTrackDuplicates() {
         val derived = summary.copy(kind = PersonalPlaylistKind.DERIVED, evaluationState = PersonalEvaluationState.READY)
         val definition = JsonObject(emptyMap())

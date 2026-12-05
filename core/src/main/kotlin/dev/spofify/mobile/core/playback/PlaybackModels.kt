@@ -11,7 +11,11 @@ data class PlaybackContext(
     val id: String,
     val name: String,
     val revision: Long? = null,
-)
+) {
+    init {
+        require(kind == "album" || kind == "artist" || kind == "playlist" || kind == "derived")
+    }
+}
 
 /** Catalog row identity: entry/derived occurrence fields must be passed unchanged. */
 @Serializable

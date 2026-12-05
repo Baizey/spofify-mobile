@@ -76,24 +76,9 @@ data class PersonalPlaylistSummary(
     val updatedAt: String,
     val evaluationState: PersonalEvaluationState? = null,
     val evaluationErrorCode: String? = null,
-)
-
-@Serializable
-data class PersonalLike(val track: PersonalTrack, val likedAt: String)
-
-@Serializable
-data class PersonalLikesPage(
-    val items: List<PersonalLike>,
-    val total: Long,
-    val availableTotal: Long,
-    val limit: Int,
-    val offset: Int,
 ) {
-    val hasMore: Boolean get() = offset.toLong() + items.size < total
+    val invalidRecipe: Boolean get() = evaluationErrorCode == "INVALID_RECIPE"
 }
-
-@Serializable
-data class PersonalLikeStatus(val trackId: String, val liked: Boolean)
 
 /** id is the server's entry identity; position is a stored slot, never a page index. */
 @Serializable
@@ -108,22 +93,3 @@ data class PersonalHistoryEntry(
     val receivedAt: String? = null,
     val metadataMissing: Boolean = false,
 )
-
-enum class PersonalLibraryErrorCode {
-    HTTP_ERROR, CONNECTION_FAILED, INVALID_RESPONSE,
-    INVALID_REQUEST, INVALID_CURSOR, PLAYLIST_NOT_FOUND, REFERENCE_NOT_FOUND, COLLECTION_NOT_FOUND,
-    REVISION_CONFLICT, STALE_EVALUATION, PLAYLIST_KIND_MISMATCH, SOURCE_REFERENCED, SOURCE_UNAVAILABLE,
-    RECIPE_CYCLE, RECIPE_LIMIT_EXCEEDED, COPY_LIMIT_EXCEEDED, PLAYLIST_STORAGE_EXCEEDED,
-    PLAYLIST_QUOTA_EXCEEDED, EVALUATION_BUSY, EVALUATION_TIMEOUT, EVALUATION_FAILED, PUBLICATION_LIMIT,
-}
-
-/** status=0 denotes a transport failure. No raw response body, URL, or diagnostic cause escapes. */
-class PersonalLibraryException(val status: Int, val code: PersonalLibraryErrorCode) :
-    Exception("Personal library request failed ($status, ${code.name})")
-
-interface PersonalLibraryApi {
-    suspend fun likes(limit: Int = 40, offset: Int = 0): PersonalLikesPage
-    /** Preserves request order and repeated IDs; never return a map. */
-    suspend fun likeStatus(trackIds: List<String>): List<PersonalLikeStatus>
-    suspend fun setLike(trackId: String, liked: Boolean): PersonalLikeStatus
-}
