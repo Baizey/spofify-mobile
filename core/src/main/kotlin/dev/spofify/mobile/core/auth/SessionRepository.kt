@@ -6,6 +6,8 @@ import dev.spofify.mobile.core.http.parseSessionCookie
 import dev.spofify.mobile.core.http.FeatureResponse
 import dev.spofify.mobile.core.http.FeatureTransport
 import dev.spofify.mobile.core.http.AudioStream
+import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.offline.retryOfflineBackpressure
 import dev.spofify.mobile.core.playback.PlaybackTransport
 import dev.spofify.mobile.core.playback.isValidDeviceName
 import kotlinx.serialization.Serializable
@@ -118,9 +120,13 @@ class SessionRepository(
         featureTransport(client).audio(trackId, position, length, record.cookie, authority, headers)
     }
 
-    suspend fun versionedAudio(expected: AccountIdentity, media: dev.spofify.mobile.core.offline.OfflineMediaDescriptor): AudioStream =
-        featureExchange(expected) { client, record, headers, authority ->
-            featureTransport(client).versionedAudio(media, record.cookie, authority, headers)
+    suspend fun versionedAudio(expected: AccountIdentity, media: OfflineMediaDescriptor): AudioStream =
+        onlineWork(expected, null) { grant ->
+            retryOfflineBackpressure {
+                featureExchange(expected, grant) { client, record, headers, authority ->
+                    featureTransport(client).versionedAudio(media, record.cookie, authority, headers)
+                }
+            }
         }
 
     internal fun isAdministrator(expected: AccountIdentity): Boolean = synchronized(lock) {
@@ -134,7 +140,8 @@ class SessionRepository(
         query: List<Pair<String, String>> = emptyList(),
         artwork: Boolean = false,
         preserveUnavailableBody: Boolean = false,
-    ): FeatureResponse = featureExchange(expected) { client, record, headers, _ ->
+        requiredGrant: OnlineGrant? = null,
+    ): FeatureResponse = featureExchange(expected, requiredGrant) { client, record, headers, _ ->
         featureTransport(client).get(segments, query, record.cookie, artwork, preserveUnavailableBody, headers)
     }
 
@@ -189,8 +196,9 @@ class SessionRepository(
     /** Credentials stay here; every header, returned value and long-lived resource has the same owner. */
     private suspend fun <T : Any> featureExchange(
         expected: AccountIdentity,
+        requiredGrant: OnlineGrant? = null,
         exchange: suspend (AuthApi, StoredSession, (Int, String?) -> Unit, FeatureAuthority) -> T,
-    ): T = onlineWork(expected, null) { grant ->
+    ): T = onlineWork(expected, requiredGrant) { grant ->
         val authority = FeatureAuthority(lock) { mutableGrant.value === grant }
         val (record, client) = synchronized(lock) {
             if (!authority.isCurrent) throw CancellationException("Session retired")

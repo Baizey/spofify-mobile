@@ -69,7 +69,7 @@ internal class OkHttpAuthApi(
                     if (it.code == 503 && chain.request().header("Accept") == "application/json" &&
                         chain.request().tag(UnavailableBodyPolicy::class.java) == UnavailableBodyPolicy.BOUNDED_JSON)
                         featureErrorResponse(it, artwork = false)
-                    else FeatureResponse(it.code, byteArrayOf(), null, it.header("Retry-After") != null)
+                    else FeatureResponse(it.code, byteArrayOf(), null, it.headers.retryAfterMs())
                 }
                 throw ReadStatus(rejected)
             }
@@ -163,8 +163,8 @@ internal class OkHttpAuthApi(
         val body = response.body
         val mime = body.contentType()
         val bound = 8L * 1024
-        val retryAfter = response.header("Retry-After") != null
-        fun statusOnly() = FeatureResponse(response.code, byteArrayOf(), null, retryAfter)
+        val retryAfterMs = response.headers.retryAfterMs()
+        fun statusOnly() = FeatureResponse(response.code, byteArrayOf(), null, retryAfterMs)
         if (artwork || mime?.type != "application" || mime.subtype != "json" || body.contentLength() > bound)
             return statusOnly()
         // A broken error body must not turn a permanent or throttled status into a transport retry.
@@ -184,7 +184,7 @@ internal class OkHttpAuthApi(
             source.use {
                 it.request(bound + 1)
                 if (it.buffer.size > bound) statusOnly()
-                else FeatureResponse(response.code, it.readByteArray(), mime.toString(), retryAfter)
+                else FeatureResponse(response.code, it.readByteArray(), mime.toString(), retryAfterMs)
             }
         } catch (_: IOException) {
             statusOnly()

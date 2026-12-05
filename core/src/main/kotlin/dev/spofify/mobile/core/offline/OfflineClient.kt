@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.offline
 
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.AuthFailure
+import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.http.FeatureResponse
 import dev.spofify.mobile.core.personal.PersonalTrack
@@ -25,7 +26,7 @@ class OfflineClient(
 
     init { require(pageSize in 1..100) }
 
-    override suspend fun manifest(collection: OfflineCollectionRef): OfflineManifest = perform {
+    override suspend fun manifest(collection: OfflineCollectionRef): OfflineManifest = performRead { grant ->
         request(OfflineParser.validReference(collection))
         val path = root + listOf(collection.kind.path, collection.id, "manifest")
         val rows = mutableListOf<OfflineOccurrence>()
@@ -38,8 +39,7 @@ class OfflineClient(
         do {
             checkCurrent()
             val query = listOf("limit" to pageSize.toString()) + cursor?.let { listOf("cursor" to it) }.orEmpty()
-            val response = sessions.get(identity, path, query)
-            expect(response)
+            val response = get(grant, path, query)
             if (response.bytes.size.toLong() > limits.maxManifestBytes - usedBytes)
                 throw OfflineException(OfflineFailure.LIMIT_EXCEEDED)
             usedBytes += response.bytes.size
@@ -64,11 +64,21 @@ class OfflineClient(
         OfflineManifest(captured.collection, captured.fence, rows.toList(), captured.total, captured.recordedAudioTotal)
     }
 
-    override suspend fun prepareMedia(trackId: String): OfflineMediaDescriptor = perform {
+    override suspend fun prepareMedia(trackId: String): OfflineMediaDescriptor = performRead { grant ->
         request(OfflineParser.validSegment(trackId))
-        val response = sessions.get(identity, root + listOf("tracks", trackId, "media"))
-        expect(response)
+        val response = get(grant, root + listOf("tracks", trackId, "media"))
         OfflineParser.media(response.bytes, trackId)
+    }
+
+    private suspend fun get(grant: OnlineGrant, path: List<String>, query: List<Pair<String, String>> = emptyList()) =
+        retryOfflineBackpressure {
+            sessions.get(identity, path, query, requiredGrant = grant).also { expect(it) }
+        }
+
+    private suspend fun <T : Any> performRead(action: suspend (OnlineGrant) -> T): T = perform {
+        val grant = sessions.onlineGrant.value?.takeIf { it.identity == identity }
+            ?: throw CancellationException("No online grant")
+        sessions.withOnlineGrant(grant) { action(grant) }
     }
 
     override suspend fun submitReceipt(receipt: OfflinePlayReceipt): OfflineReceiptAck = perform {
@@ -144,6 +154,6 @@ class OfflineClient(
             503 -> if (code in setOf("EVALUATION_TIMEOUT", "MEDIA_TIMEOUT")) OfflineFailure.TIMEOUT else OfflineFailure.UNAVAILABLE
             else -> OfflineFailure.UNAVAILABLE
         }
-        throw OfflineException(failure, response.status)
+        throw OfflineException(failure, response.status, response.retryAfterMs)
     }
 }

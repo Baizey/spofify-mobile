@@ -61,34 +61,6 @@ class PlaylistOfflinePreferenceTest {
         assertFalse(lines.any { "private" in it })
     }
 
-    @Test fun versionedAudioBusyRetriesAfterServerDelayWithoutClearingSaveIntent() = runTest {
-        val disk = Disk().apply { wanted = setOf("small") }
-        val lines = mutableListOf<String>()
-        val worker = disk.owner(backgroundScope, OfflineDiagnostics(lines::add))
-        var attempts = 0
-        backgroundScope.launch {
-            worker.download { id, current, trace ->
-                assertTrue(current())
-                trace?.step(OfflineDiagnosticStage.MEDIA_OPEN)
-                if (++attempts == 1) throw OfflineException(OfflineFailure.BUSY, 429, retryAfterMs = 7_000L)
-                disk.save(id)
-            }
-        }
-        runCurrent()
-        assertEquals(1, attempts)
-        assertEquals(setOf("small"), worker.wanted.value)
-        assertTrue(worker.failed.value.isEmpty())
-        assertTrue(worker.complete().isEmpty())
-        assertTrue(lines.any { "stage=MEDIA_OPEN" in it && "failure=BUSY http=429" in it })
-        advanceTimeBy(6_999); runCurrent()
-        assertEquals(1, attempts)
-        advanceTimeBy(1); runCurrent()
-        assertEquals(2, attempts)
-        assertTrue(worker.failed.value.isEmpty())
-        assertEquals(setOf("small"), disk.wanted)
-        assertEquals(disk.manifests.values.toList(), worker.complete())
-    }
-
     @Test fun permanentFailureIsTerminalEvenIfNetworkPolicyRestartsAndTransientIoIsBounded() = runTest {
         val disk = Disk().apply { wanted = setOf("gone", "io") }
         val worker = disk.owner(backgroundScope)
@@ -111,6 +83,29 @@ class PlaylistOfflinePreferenceTest {
         advanceTimeBy(86_400_000); runCurrent()
         assertEquals(mapOf("gone" to 1, "io" to 3), attempts)
         assertEquals(PlaylistOfflineStatus.Failed, playlistOfflineStatuses(disk.wanted, emptySet(), emptyMap(), worker.failed.value)["gone"])
+    }
+
+    @Test fun exhaustedReadBackpressureDoesNotRestartThePlaylist() = runTest {
+        val disk = Disk().apply { wanted = setOf("busy") }
+        val lines = mutableListOf<String>()
+        val worker = disk.owner(backgroundScope, OfflineDiagnostics(lines::add))
+        var attempts = 0
+        backgroundScope.launch {
+            worker.download { _, _, trace ->
+                attempts++
+                trace?.step(OfflineDiagnosticStage.MEDIA_OPEN)
+                throw OfflineException(OfflineFailure.BUSY, 429, 7_000)
+            }
+        }
+        runCurrent()
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(1, attempts)
+        assertEquals(setOf("busy"), worker.wanted.value)
+        assertEquals(setOf("busy"), disk.wanted)
+        assertTrue(worker.complete().isEmpty())
+        assertTrue(lines.any { "stage=MEDIA_OPEN" in it && "failure=BUSY http=429" in it })
+        assertEquals(PlaylistOfflineStatus.Failed,
+            playlistOfflineStatuses(worker.wanted.value, emptySet(), emptyMap(), worker.failed.value)["busy"])
     }
 
     @Test fun cancellingBackoffDoesNotRetryAndDiagnosticSinkCannotCancelWorker() = runTest {

@@ -1,6 +1,8 @@
 package dev.spofify.mobile.core.cache
 
 import dev.spofify.mobile.core.http.AudioStream
+import dev.spofify.mobile.core.offline.OfflineException
+import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.playback.PlaybackQueueState
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import java.io.IOException
@@ -11,6 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -63,6 +67,29 @@ class MusicPrefetchTest {
             assertTrue(w.plan(opt, CacheNetwork(2, false), true, clears).songs.isNotEmpty())
             assertTrue(w.plan(opt, CacheNetwork(2, false), false, clears).songs.isEmpty())
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun replacingThePrefetchPlanDoesNotShortenTheServerCooldown() = runTest {
+        val store = MusicBlobStore(root.root)
+        val plan = queue("one").cacheWindow().plan(CacheOptions(), CacheNetwork(1, false), true, ClearSuppression())
+        val plans = MutableStateFlow(plan)
+        var now = 100L
+        var attempts = 0
+        backgroundScope.launch {
+            prefetchMusic(plans, owner, store, { true }, { now }, {
+                attempts++
+                throw OfflineException(OfflineFailure.BUSY, 429, 120_000L)
+            }) { error("No download while busy") }
+        }
+        runCurrent()
+        assertEquals(1, attempts)
+        now += 60_000
+        plans.value = plan.copy(generation = 1); runCurrent()
+        assertEquals(1, attempts)
+        now += 60_000
+        plans.value = plan.copy(generation = 2); runCurrent()
+        assertEquals(2, attempts)
     }
 
     @Test fun meteringCancelsBlockedReadBeforeReplacementAndNeverPublishesOldStage() = runBlocking {

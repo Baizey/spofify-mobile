@@ -115,7 +115,7 @@ class OfflinePlaylistRepository(
         val waitMs = 250L
         checkCurrent()
         try { return read() } catch (e: OfflineException) {
-            if (e.failure !in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)) throw e
+            if (e.isBackpressure || e.failure !in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)) throw e
             trace?.metadataRetry(e, waitMs)
         }
         delay(waitMs)

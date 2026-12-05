@@ -1,6 +1,7 @@
 package dev.spofify.mobile.core.cache
 
 import dev.spofify.mobile.core.http.AudioStream
+import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import java.io.InputStream
 import kotlinx.coroutines.*
@@ -42,7 +43,11 @@ suspend fun prefetchMusic(plans: StateFlow<PrefetchPlan>, owner: MusicOwner, sto
                     open(media).consumeUntilCancelled(consume)
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { failed[song.id] = nowMs() + 60_000 }
+            catch (e: Exception) {
+                val cooldown = maxOf(60_000L, (e as? OfflineException)?.retryAfterMs ?: 0L)
+                val now = nowMs()
+                failed[song.id] = if (now > Long.MAX_VALUE - cooldown) Long.MAX_VALUE else now + cooldown
+            }
         }
     }
 }

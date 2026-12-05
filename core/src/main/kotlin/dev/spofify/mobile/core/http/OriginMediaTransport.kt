@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.FeatureAuthority
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineFailure
+import dev.spofify.mobile.core.offline.isRetryableOfflineRejection
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.PlaybackConnection
 import java.io.IOException
@@ -127,13 +128,16 @@ internal class OriginMediaTransport(
                 override fun onFailure(call: Call, e: IOException) {
                     audioCalls.remove(call)
                     if (!continuation.isActive) return
-                    val interrupted = when (e) {
-                        is OkHttpAuthApi.ReadStatus -> e.response.status.isTransientAudioStatus()
-                        else -> e.isAudioInterruption()
-                    }
-                    val retryable = media == null && interrupted && !call.isCanceled() && authority.isCurrent
-                    continuation.resumeWithException(if (retryable) TransientAudioLoadFailure(e)
-                        else AuthFailure(AuthFailure.Kind.UNAVAILABLE))
+                    val status = (e as? OkHttpAuthApi.ReadStatus)?.response
+                    val live = !call.isCanceled() && authority.isCurrent
+                    val backpressure = if (media != null && live && status != null)
+                        offlineAudioBackpressure(status.status, status.retryAfterMs) else null
+                    val interrupted = status?.status?.isTransientAudioStatus() ?: e.isAudioInterruption()
+                    continuation.resumeWithException(when {
+                        backpressure != null -> backpressure
+                        media == null && interrupted && live -> TransientAudioLoadFailure(e)
+                        else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
+                    })
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -144,15 +148,12 @@ internal class OriginMediaTransport(
                     }
                     try {
                         onHeaders(response.code, renewedCookie(response))
-                        if (media != null && response.code == 429 && authority.isCurrent && !call.isCanceled()) {
-                            // Go's MEDIA_BUSY response advertises Retry-After in delta seconds.
-                            val retryAfterMs = response.header("Retry-After")
-                                ?.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
-                                ?.let { (it.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(Long.MAX_VALUE / 1_000) * 1_000 }
-                            throw OfflineException(OfflineFailure.BUSY, response.code, retryAfterMs)
-                        }
-                        if (media == null && response.code.isTransientAudioStatus() && authority.isCurrent && !call.isCanceled()) {
-                            throw TransientAudioLoadFailure()
+                        if (authority.isCurrent && !call.isCanceled()) {
+                            if (media != null && !response.isSuccessful) {
+                                offlineAudioBackpressure(response.code, response.headers.retryAfterMs())?.let { throw it }
+                            } else if (media == null && response.code.isTransientAudioStatus()) {
+                                throw TransientAudioLoadFailure()
+                            }
                         }
                         require(response.code == if (ranged) 206 else 200)
                         val body = response.body
@@ -214,6 +215,11 @@ internal class OriginMediaTransport(
         return Request.Builder().url(url).get().header("Origin", origin.value)
             .header("Cookie", cookieHeader(cookie)).header("Cache-Control", "no-store")
     }
+
+    private fun offlineAudioBackpressure(status: Int, waitMs: Long?): OfflineException? =
+        if (isRetryableOfflineRejection(status, waitMs))
+            OfflineException(if (status == 429) OfflineFailure.BUSY else OfflineFailure.UNAVAILABLE, status, waitMs)
+        else null
 
     private fun closeAudio(call: Call, response: Response) {
         call.cancel()

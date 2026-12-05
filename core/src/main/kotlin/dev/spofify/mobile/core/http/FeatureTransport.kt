@@ -50,7 +50,9 @@ internal interface FeatureTransport {
     ): FeatureResponse
 }
 
-internal class FeatureResponse(val status: Int, val bytes: ByteArray, val mediaType: String?, val retryAfter: Boolean = false)
+internal class FeatureResponse(val status: Int, val bytes: ByteArray, val mediaType: String?, val retryAfterMs: Long? = null) {
+    val retryAfter: Boolean get() = retryAfterMs != null
+}
 
 /** Only known temporary HTTP failures are candidates; never race a server's Retry-After. */
 internal fun isTransientReadStatus(status: Int, retryAfter: Boolean = false): Boolean =

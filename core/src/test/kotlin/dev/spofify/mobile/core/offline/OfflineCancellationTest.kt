@@ -69,6 +69,42 @@ class OfflineCancellationTest {
         }
     }
 
+    @Test fun versionedAudioWaitsForServerCooldownThenReopensTheSameVersion() = runTest {
+        val f = fixture()
+        val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+        f.transport.openAudio = { requested ->
+            assertSame(media, requested)
+            if (f.transport.audioReads == 1) throw OfflineException(OfflineFailure.BUSY, 429, 7_000)
+            AudioStream(byteArrayOf(42).inputStream(), 1, permitted = { true }) {}
+        }
+        val pending = async { f.sessions.versionedAudio(f.identity, media).use { it.input.read() } }
+        runCurrent()
+        assertEquals(1, f.transport.audioReads)
+        advanceTimeBy(6_999); runCurrent()
+        assertEquals(1, f.transport.audioReads)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(2, f.transport.audioReads)
+        assertEquals(42, pending.await())
+    }
+
+    @Test fun callerCancellationAndGrantRetirementBothStopVersionedAudioBackoff() = runTest {
+        for (retireGrant in listOf(false, true)) {
+            val f = fixture()
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val pending = async { f.sessions.versionedAudio(f.identity, media) }
+            runCurrent()
+            assertEquals(1, f.transport.audioReads)
+            assertTrue(pending.isActive) // Suspended in Retry-After, not in the transport.
+            if (retireGrant) {
+                f.sessions.useManualLogin()
+                f.sessions.signIn(f.transport.origin.value, "fixture-user", "fixture-password")
+            } else pending.cancel()
+            advanceTimeBy(10_000); runCurrent()
+            assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
+            assertEquals(1, f.transport.audioReads)
+        }
+    }
+
     private fun failures(): List<Exception> = listOf(
         OfflineException(OfflineFailure.LIMIT_EXCEEDED),
         AuthFailure(AuthFailure.Kind.INVALID_RESPONSE),
@@ -102,6 +138,8 @@ class OfflineCancellationTest {
         override val origin = ServerOrigin.parse("http://offline.test:6030")
         val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")
         val reads = AtomicInteger()
+        var audioReads = 0
+        var openAudio: (OfflineMediaDescriptor) -> AudioStream = { throw OfflineException(OfflineFailure.BUSY, 429, 1_000) }
         var exchange: suspend () -> FeatureResponse = { error("Unexpected request") }
         override suspend fun login(username: String, password: String) = AuthReply(summary, "spofify_session=fixture-cookie; Path=/; HttpOnly", null)
         override suspend fun session(cookie: String) = AuthReply(summary, null, null)
@@ -120,5 +158,10 @@ class OfflineCancellationTest {
             onHeaders: (Int, String?) -> Unit): PlaybackConnection = error("No playback expected")
         override suspend fun audio(trackId: String, position: Long, length: Long?, cookie: String,
             authority: FeatureAuthority, onHeaders: (Int, String?) -> Unit): AudioStream = error("No audio expected")
+        override suspend fun versionedAudio(media: OfflineMediaDescriptor, cookie: String,
+            authority: FeatureAuthority, onHeaders: (Int, String?) -> Unit): AudioStream {
+            audioReads++
+            return openAudio(media)
+        }
     }
 }

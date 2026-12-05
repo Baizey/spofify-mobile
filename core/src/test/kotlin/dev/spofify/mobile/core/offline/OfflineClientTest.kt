@@ -116,18 +116,17 @@ class OfflineClientTest {
         }
     }
 
-    @Test fun versionedAudioPreservesBusyAndRetryAfterWithoutReplayingTheRequest() = runBlocking {
+    @Test fun versionedAudioPreservesBusyWhenRetryAfterExceedsTheBudget() = runBlocking {
         fixture { server, sessions, identity ->
             val id = "fixture-track"
             server.enqueue(json(OfflineTestData.media(id)))
             val descriptor = OfflineClient(sessions, identity).prepareMedia(id)
             server.takeRequest()
-            server.enqueue(json("""{"error":{"code":"MEDIA_BUSY","message":"Busy"}}""", 429)
-                .setHeader("Retry-After", "7"))
+            server.enqueue(busy("MEDIA_BUSY", "301"))
             val failure = runCatching { sessions.versionedAudio(identity, descriptor).close() }.exceptionOrNull() as OfflineException
             assertEquals(OfflineFailure.BUSY, failure.failure)
             assertEquals(429, failure.status)
-            assertEquals(7_000L, failure.retryAfterMs)
+            assertEquals(301_000L, failure.retryAfterMs)
             val request = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals(listOf("api", "me", "offline", "v1", "tracks", id, "audio"), request.requestUrl!!.pathSegments)
             assertEquals(descriptor.mediaVersion, request.requestUrl!!.queryParameter("version"))
@@ -160,6 +159,65 @@ class OfflineClientTest {
             }
         }
     }
+
+    @Test fun busyManifestContinuationRetriesExactlyTheSameCursor() = runBlocking {
+        fixture { server, sessions, identity ->
+            val first = OfflineTestData.page(ids = listOf("one", "two"), total = 3, next = "of1_next")
+            val second = OfflineTestData.page(start = 2, ids = listOf("three"), total = 3)
+            server.enqueue(json(first))
+            server.enqueue(busy("EVALUATION_BUSY"))
+            server.enqueue(json(second))
+            val list = OfflineClient(sessions, identity, pageSize = 2).manifest(OfflineTestData.playlist)
+            assertEquals(listOf("one", "two", "three"), list.items.map { it.track.id })
+            assertEquals(listOf(null, "of1_next", "of1_next"), List(3) {
+                val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals("GET", request.method)
+                request.requestUrl!!.queryParameter("cursor")
+            })
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun mediaPreparationAndVersionedAudioEachRecoverFromAdmissionBackpressure() = runBlocking {
+        fixture { server, sessions, identity ->
+            server.enqueue(busy("MEDIA_BUSY"))
+            server.enqueue(json(OfflineTestData.media("one")))
+            val media = OfflineClient(sessions, identity).prepareMedia("one")
+            // OkHttp can follow up a 503 with Retry-After: 0 on its own; the interceptor must let our policy own it.
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"").setBody("x".repeat(123)))
+            assertEquals(123, sessions.versionedAudio(identity, media).use { it.input.readBytes().size })
+            val paths = List(4) {
+                val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals("GET", request.method)
+                assertNull(request.getHeader("Range"))
+                assertEquals(if (it < 2) null else media.mediaVersion, request.requestUrl!!.queryParameter("version"))
+                request.requestUrl!!.pathSegments.last()
+            }
+            assertEquals(listOf("media", "media", "audio", "audio"), paths)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun aLongRetryAfterDoesNotReplayMediaAndReceiptsNeverReplay429() = runBlocking {
+        fixture { server, sessions, identity ->
+            val api = OfflineClient(sessions, identity)
+            server.enqueue(busy("MEDIA_BUSY", "301"))
+            val failure = runCatching { api.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.BUSY, failure.failure)
+            assertEquals(301_000L, failure.retryAfterMs)
+            assertEquals(2, server.requestCount)
+            assertEquals("GET", server.takeRequest(2, TimeUnit.SECONDS)!!.method)
+
+            server.enqueue(busy("MEDIA_BUSY"))
+            fails(OfflineFailure.BUSY) { api.submitReceipt(OfflineTestData.receipt) }
+            assertEquals("POST", server.takeRequest(2, TimeUnit.SECONDS)!!.method)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    private fun busy(code: String, retryAfter: String = "1") =
+        json("""{"error":{"code":"$code","message":"private diagnostic"}}""", 429).setHeader("Retry-After", retryAfter)
 
     @Test fun changedFenceCountsOrMetadataDiscardTheEntireStagedSnapshot() = runBlocking {
         for (change in listOf("fence", "count", "revision")) fixture { server, sessions, identity ->

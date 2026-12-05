@@ -113,10 +113,8 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
             catch (e: Exception) {
                 trace?.outcome(OfflineDiagnosticEvent.FAILED, e)
                 if (attempt == 2 || !e.transientPlaylistFailure()) return false
-                val delayMs = maxOf(wait, (e as? OfflineException)?.retryAfterMs ?: 0L)
-                if (delayMs > 300_000L) return false // Never retry earlier than requested or wait indefinitely.
-                trace?.backoff(delayMs)
-                delay(delayMs)
+                trace?.backoff(wait)
+                delay(wait)
                 wait *= 2
             }
         }
@@ -128,7 +126,7 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
 }
 
 private fun Exception.transientPlaylistFailure(): Boolean = when (this) {
-    is OfflineException -> failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)
+    is OfflineException -> !isBackpressure && failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)
     is IOException -> true // Includes interrupted streaming, bounded even if disk IO never recovers.
     else -> false
 }
