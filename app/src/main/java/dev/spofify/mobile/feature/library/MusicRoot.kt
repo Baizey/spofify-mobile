@@ -37,7 +37,6 @@ import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
 import dev.spofify.mobile.feature.personal.RecentScreen
-import dev.spofify.mobile.feature.personal.DownloadsScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
@@ -132,11 +131,9 @@ internal fun MusicRoot(
                     onMore = { openActions(it, null) })
             }
             composable("playlists") {
-                PlaylistsScreen(currentSource.personal, currentLoader, currentController.value, currentPlayer.value.music,
-                    { id -> navigation.navigate("playlist/${Uri.encode(id)}") }, navigate, { navigation.navigate("downloads") })
-            }
-            composable("downloads") {
-                DownloadsScreen(currentPlayer.value.music, currentLoader, currentController.value) { navigation.popBackStack() }
+                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
+                    navigation.navigate("playlist/${Uri.encode(id)}")
+                }
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,

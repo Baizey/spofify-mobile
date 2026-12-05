@@ -40,7 +40,7 @@ Offline Mode v2 replaces the previous client offline mode. Clients do not import
 - Prefer a valid download whenever playback belongs to the local client, even online. If the file is missing or unreadable, correct the recorded availability. A saved index entry alone does not make a track playable.
 - When streaming stops because the service is lost or manual mode is enabled, continue at the current position from a valid local copy if possible. Otherwise, drain the existing buffer of that occurrence without fetching more audio. Readmit the source for each new occurrence, including Repeat One. Pause with a brief reason if the track cannot continue.
 - When the user explicitly selects an unavailable track, show why it cannot play. Do not substitute a different track. During automatic queue advance, skip unavailable entries in queue order and stop if none can play. Repeat must not spin through an unavailable queue indefinitely.
-- Keep Downloads easy to reach. Indicate unavailable tracks in saved views without obscuring their metadata.
+- On mobile, keep download actions on playlists and tracks. Do not add a standalone Downloads entry to the Playlists tab. Indicate unavailable tracks in saved views without obscuring their metadata.
 
 ## 4. Account isolation
 

@@ -63,9 +63,6 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val mutableSources = MutableStateFlow(localSources)
     val sources = mutableSources.asStateFlow()
     private val metadataVersion = MutableStateFlow(0L)
-    val downloads = combine(ids, metadataVersion) { _, _ -> Unit }.mapLatest {
-        catalog.availableTracks().filter { it.id in ids.value }.sortedBy { it.name.lowercase() }
-    }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val canManageDownloads = onlinePlayback.asStateFlow()
     val directDownloads: StateFlow<Set<String>> = flow {
         storage.initialized.await()?.let { store -> emitAll(store.songs.map { songs ->

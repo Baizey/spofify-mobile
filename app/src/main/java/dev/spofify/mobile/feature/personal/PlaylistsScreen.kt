@@ -21,11 +21,11 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
+import dev.spofify.mobile.playback.AccountMusic
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
 import dev.spofify.mobile.designsystem.*
@@ -35,12 +35,9 @@ import dev.spofify.mobile.feature.library.MusicRowGeometry
 @Composable
 internal fun PlaylistsScreen(
     api: LivePersonal,
-    loader: ImageLoader,
     playback: AppPlayback?,
-    music: dev.spofify.mobile.playback.AccountMusic?,
+    music: AccountMusic?,
     onOpenPlaylist: (String) -> Unit,
-    onNavigate: (MusicKind, String) -> Unit,
-    onDownloads: () -> Unit,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: PlaylistsViewModel = viewModel(owner, key = "playlists-${System.identityHashCode(api)}",
@@ -65,7 +62,6 @@ internal fun PlaylistsScreen(
                 SpofifyIcon(SpofifyGlyph.Plus, "Create playlist", Modifier.size(24.dp))
             }
         }
-        TextButton(onDownloads, Modifier.padding(start = 12.dp)) { Text("Downloads") }
         state.message?.let { message -> Box(Modifier.padding(horizontal = 20.dp)) { PersonalStatus(false, message) } }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.loaded && state.items.isEmpty() && state.message == null) {
