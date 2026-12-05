@@ -70,7 +70,11 @@ enum class OfflineFailure {
 }
 
 /** No raw transport/provider errors, operational diagnostics, cookies, or response bodies escape. */
-class OfflineException(val failure: OfflineFailure, val status: Int = 0) : Exception("Offline request failed")
+class OfflineException(
+    val failure: OfflineFailure,
+    val status: Int = 0,
+    val retryAfterMs: Long? = null,
+) : Exception("Offline request failed")
 
 /** One authenticated account/session incarnation. No downloader, storage, polling, or automatic retry. */
 interface OfflineApi {

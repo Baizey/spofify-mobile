@@ -113,9 +113,11 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
             catch (e: Exception) {
                 trace?.outcome(OfflineDiagnosticEvent.FAILED, e)
                 if (attempt == 2 || !e.transientPlaylistFailure()) return false
-                trace?.backoff(wait)
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(300_000L)
+                val delayMs = maxOf(wait, (e as? OfflineException)?.retryAfterMs ?: 0L)
+                if (delayMs > 300_000L) return false // Never retry earlier than requested or wait indefinitely.
+                trace?.backoff(delayMs)
+                delay(delayMs)
+                wait *= 2
             }
         }
     } catch (e: CancellationException) {

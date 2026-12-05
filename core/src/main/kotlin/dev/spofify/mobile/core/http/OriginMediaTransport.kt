@@ -2,6 +2,8 @@ package dev.spofify.mobile.core.http
 
 import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.FeatureAuthority
+import dev.spofify.mobile.core.offline.OfflineException
+import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.PlaybackConnection
 import java.io.IOException
@@ -142,6 +144,13 @@ internal class OriginMediaTransport(
                     }
                     try {
                         onHeaders(response.code, renewedCookie(response))
+                        if (media != null && response.code == 429 && authority.isCurrent && !call.isCanceled()) {
+                            // Go's MEDIA_BUSY response advertises Retry-After in delta seconds.
+                            val retryAfterMs = response.header("Retry-After")
+                                ?.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+                                ?.let { (it.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(Long.MAX_VALUE / 1_000) * 1_000 }
+                            throw OfflineException(OfflineFailure.BUSY, response.code, retryAfterMs)
+                        }
                         if (media == null && response.code.isTransientAudioStatus() && authority.isCurrent && !call.isCanceled()) {
                             throw TransientAudioLoadFailure()
                         }
@@ -179,8 +188,10 @@ internal class OriginMediaTransport(
                         continuation.resume(stream, onCancellation = { _, value, _ -> value.close() })
                     } catch (failure: Exception) {
                         closeAudio(call, response)
-                        if (continuation.isActive) continuation.resumeWithException(
-                            if (failure is TransientAudioLoadFailure) failure else AuthFailure(AuthFailure.Kind.UNAVAILABLE))
+                        if (continuation.isActive) continuation.resumeWithException(when (failure) {
+                            is TransientAudioLoadFailure, is OfflineException -> failure
+                            else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
+                        })
                     }
                 }
             }

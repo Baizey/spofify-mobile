@@ -116,6 +116,30 @@ class OfflineClientTest {
         }
     }
 
+    @Test fun versionedAudioPreservesBusyAndRetryAfterWithoutReplayingTheRequest() = runBlocking {
+        fixture { server, sessions, identity ->
+            val id = "fixture-track"
+            server.enqueue(json(OfflineTestData.media(id)))
+            val descriptor = OfflineClient(sessions, identity).prepareMedia(id)
+            server.takeRequest()
+            server.enqueue(json("""{"error":{"code":"MEDIA_BUSY","message":"Busy"}}""", 429)
+                .setHeader("Retry-After", "7"))
+            val failure = runCatching { sessions.versionedAudio(identity, descriptor).close() }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.BUSY, failure.failure)
+            assertEquals(429, failure.status)
+            assertEquals(7_000L, failure.retryAfterMs)
+            val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(listOf("api", "me", "offline", "v1", "tracks", id, "audio"), request.requestUrl!!.pathSegments)
+            assertEquals(descriptor.mediaVersion, request.requestUrl!!.queryParameter("version"))
+            assertNull(request.getHeader("Range"))
+            assertEquals(3, server.requestCount) // Session, descriptor and one versioned audio GET.
+
+            server.enqueue(json("""{"error":{"code":"MEDIA_UNAVAILABLE","message":"Missing"}}""", 404))
+            val missing = runCatching { sessions.versionedAudio(identity, descriptor).close() }.exceptionOrNull()
+            assertTrue(missing is AuthFailure && missing.kind == AuthFailure.Kind.UNAVAILABLE)
+        }
+    }
+
     @Test fun cacheFillUsesOnlyAuthenticatedVersionedWholeBodyWithExactStrongEtagAndLength() = runBlocking {
         fixture { server, sessions, identity ->
             val id = "a+日本:%"
