@@ -40,7 +40,8 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 val summary = snapshot.playlists.firstOrNull { it.id == id }
                 if (summary == null) {
                     if (snapshot.ready) mutable.value = PlaylistDetailState(filter = mutable.value.filter,
-                        deleted = id in snapshot.deletedPlaylists, message = "Not saved on this device.")
+                        deleted = id in snapshot.deletedPlaylists,
+                        message = if (snapshot.personalUnavailable) "Account library unavailable." else "Not saved on this device.")
                     return@collect
                 }
                 val detail = snapshot.details[id]
@@ -54,6 +55,7 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                     showEmpty = detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
                     message = when {
                         summary.invalidRecipe -> "This playlist’s rules are no longer valid."
+                        snapshot.personalUnavailable -> "Account library unavailable."
                         snapshot.ready && detail == null -> "Not saved on this device."
                         else -> null
                     },

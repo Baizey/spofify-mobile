@@ -24,8 +24,14 @@ data class PersonalIntent(
 data class PersonalUpdate(
     val snapshot: PersonalSnapshot? = null, val change: PersonalChange? = null, val part: PlaylistPart? = null,
     val missing: PlaylistMissing? = null,
+    val unavailable: PersonalUnavailable? = null,
 ) {
-    init { require(listOf(snapshot, change, part, missing).count { it != null } == 1) }
+    init { require(listOf(snapshot, change, part, missing, unavailable).count { it != null } == 1) }
+}
+
+@Serializable
+data class PersonalUnavailable(val code: String) {
+    init { require(code == "PERSONAL_UNAVAILABLE") }
 }
 
 @Serializable
@@ -99,6 +105,7 @@ data class PersonalReplicaView(
     val listsComplete: Boolean = false,
     val deletedPlaylists: Set<String> = emptySet(),
     val sharedPlayablePlaylistIds: Set<String> = emptySet(),
+    val personalUnavailable: Boolean = false,
 )
 
 /** Player-looper reducer. Only complete scoped reads replace accepted rows; versions fence
@@ -109,6 +116,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     private val durable = MutableStateFlow(PersonalCacheSnapshot())
     val snapshots = durable.asStateFlow()
     private var connected = false
+    private var unavailable = false
     private var confirmed = emptySet<String>()
     private var online = false
     private var ready = false
@@ -127,8 +135,14 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         publish(durable.value)
     }
 
-    fun disconnected() {
+    fun disconnected() = withdrawPersonalAuthority(unavailable = false)
+
+    /** Keep saved rows for local reading, but retire all live commands and pulls. */
+    fun receiveUnavailable() = withdrawPersonalAuthority(unavailable = true)
+
+    private fun withdrawPersonalAuthority(unavailable: Boolean) {
         connected = false
+        this.unavailable = unavailable
         confirmed = emptySet()
         publish(durable.value)
     }
@@ -196,6 +210,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         invalidated.forEach(::changed)
         confirmed = ids.keys
         connected = true
+        unavailable = false
         val now = clock.millis()
         publish(mergeServerHistory(data, snap.recent).copy(
             playlists = snap.playlists,
@@ -282,7 +297,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         }
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || data.playlists.isNotEmpty(),
-            data.listsComplete, data.deletedPlaylists, shared)
+            data.listsComplete, data.deletedPlaylists, shared, personalUnavailable = unavailable)
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {

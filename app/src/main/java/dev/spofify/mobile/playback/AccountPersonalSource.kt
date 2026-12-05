@@ -94,8 +94,7 @@ internal class AccountPersonalSource(
         connectionGrant = null
         connectionEpoch++
         waitingForAccount = false
-        // Unexpected scoped read failures may close the socket; bound repeat attempts.
-        // Exact missing responses are handled separately and keep the binding open.
+        // Preserve the cooldown for interrupted scoped reads on a later binding.
         val until = monotonicMs() + READ_COOLDOWN_MS
         transfers.keys.forEach { failedUntil[it] = until }
         transfers.clear()
@@ -108,7 +107,14 @@ internal class AccountPersonalSource(
             if (epoch != connectionEpoch) return@afterRestore
             sessions.publishIfCurrent(owner) {
                 val snapshot = update.snapshot
-                if (snapshot != null) {
+                if (update.unavailable != null) {
+                    // A terminal personal status, not a playback disconnect and
+                    // not an empty snapshot. No writes or reads are replayed.
+                    connectionGrant = null
+                    waitingForAccount = false
+                    transfers.clear()
+                    replica.receiveUnavailable()
+                } else if (snapshot != null) {
                     waitingForAccount = false
                     val watchedVersions = watching.keys.associateWith(replica::version)
                     try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) { return@publishIfCurrent }

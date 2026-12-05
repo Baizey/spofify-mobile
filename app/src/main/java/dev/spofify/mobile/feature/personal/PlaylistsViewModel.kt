@@ -27,6 +27,7 @@ internal class PlaylistsViewModel(private val source: LivePersonal, private val 
                 mutable.value = mutable.value.copy(items = naturalPlaylistOrder(rows), loaded = snapshot.ready,
                     canCreate = snapshot.connected, message = when {
                         !snapshot.ready -> null
+                        snapshot.personalUnavailable -> "Account library unavailable."
                         !snapshot.listsKnown -> "Playlists not saved on this device."
                         !snapshot.listsComplete && manualOnly && rows.isEmpty() -> "No manual playlists in the available list."
                         else -> null

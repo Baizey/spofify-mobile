@@ -22,6 +22,29 @@ class AccountPersonalReplicaTest {
         AccountPersonalReplica(Clock.fixed(now, ZoneOffset.UTC)).apply { restore(saved) }
     private val identity = AccountIdentity("https://example.invalid", "account", "fixture", 1)
 
+    @Test fun unavailableRetainsSavedRowsWithoutPersonalAuthorityUntilFreshSnapshot() {
+        val r = replica()
+        val snapshot = PersonalSnapshot(listOf(summary), emptyList())
+        r.availability(true, emptySet())
+        r.receiveSnapshot(snapshot)
+        r.replaceDetail(r.version("p"), summary, listOf(one, two))
+        assertTrue(r.canPlaySharedPlaylist("p"))
+        val cached = r.snapshots.value
+        r.receiveUnavailable()
+        assertTrue(r.view.value.personalUnavailable)
+        assertFalse(r.view.value.connected)
+        assertFalse(r.confirmsPlaylist("p"))
+        assertFalse(r.canPlaySharedPlaylist("p"))
+        assertEquals(cached, r.snapshots.value)
+        r.receiveChange(PersonalChange(deleted = "p"))
+        assertEquals(cached, r.snapshots.value)
+        r.receiveSnapshot(snapshot)
+        assertFalse(r.view.value.personalUnavailable)
+        assertTrue(r.canPlaySharedPlaylist("p"))
+        r.disconnected()
+        assertFalse(r.canPlaySharedPlaylist("p"))
+    }
+
     @Test fun exactlyQuotaSnapshotIsCompleteAndDiskAloneNeverGrantsPlaylistAuthority() {
         val r = replica(PersonalCacheSnapshot(listOf(summary), details = mapOf("p" to ReplicaPlaylist(1, listOf(one, two)))))
         assertFalse(r.confirmsPlaylist("p"))

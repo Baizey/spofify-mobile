@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import dev.spofify.mobile.core.personal.PersonalUpdate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -108,6 +109,25 @@ class AccountChannelTest {
             test.runCurrent()
         }
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
+    }
+
+    @Test fun personalUnavailableDoesNotDisconnectOrStopCatalogCommands() = runTest {
+        var unavailable = false
+        val f = Fixture(this, confirmedPlaylist = { !unavailable })
+        f.channel.onPersonal { value, _ ->
+            value?.let { unavailable = playbackJson.decodeFromJsonElement<PersonalUpdate>(it).unavailable != null }
+        }
+        f.connect(); f.snapshot(owner = "other")
+        val update = playbackJson.parseToJsonElement("""{"unavailable":{"code":"PERSONAL_UNAVAILABLE"}}""")
+        f.socket.frame("type" to "personal", "update" to update)
+        runCurrent()
+        assertTrue(unavailable)
+        assertTrue(f.socket.open)
+        assertEquals(1, f.opens)
+        assertFalse(f.channel.playCollection(PlaybackContext("playlist", "cached", "Cached")))
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("catalog-track")))
+        assertEquals("play", f.socket.commands().single().action.kind)
+        assertEquals(1, f.opens)
     }
 
     @Test fun followerProjectsRapidRepeatAcrossWatermarkedResultsWithoutNativeCommands() = runTest {
