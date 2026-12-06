@@ -27,7 +27,8 @@ class OfflinePlaylistRepository(
     suspend fun complete(): List<OfflineManifest> = withContext(Dispatchers.IO) { store.complete(owner) }
     suspend fun select(id: String): OfflineManifest? = withContext(Dispatchers.IO) { store.select(owner, id) }
     fun completeIds() = store.completePlaylistIds(owner)
-    fun observeComplete() = store.observeComplete(owner).flowOn(Dispatchers.IO)
+    /** Durable order survives loss of audio; [completeIds] tracks current playback completeness. */
+    fun observeCommitted() = store.observeCommitted(owner).flowOn(Dispatchers.IO)
     suspend fun retainedIds(): Set<String> = withContext(Dispatchers.IO) { store.retainedPlaylistIds(owner) }
 
     suspend fun refresh(id: String, cap: Int, onProgress: (OfflinePlaylistProgress) -> Unit = {},

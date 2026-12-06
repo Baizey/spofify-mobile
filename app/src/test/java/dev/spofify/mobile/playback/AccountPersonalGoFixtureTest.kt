@@ -188,7 +188,7 @@ class AccountPersonalGoFixtureTest {
                         opened.add(descriptor.trackId)
                         sessions.versionedAudio(identity, descriptor)
                     }
-                    val observation = scope.launch { repository.observeComplete().collect(source::offlineMembership) }
+                    val observation = scope.launch { repository.observeCommitted().collect(source::offlineMembership) }
                     val progress = mutableListOf<OfflinePlaylistProgress>()
                     val saved = sessions.withOnlineGrant(grant) {
                         repository.refresh(complete, 3, progress::add, commit = { sessions.publishIfCurrent(grant, it) }) {
@@ -303,7 +303,7 @@ class AccountPersonalGoFixtureTest {
                     val reopenedPlaylistStore = MusicBlobStore(playlistDir)
                     val reopenedPlaylistRepo = OfflinePlaylistRepository(reopenedPlaylistStore, key.owner, media::manifest,
                         media::prepareMedia) { sessions.versionedAudio(identity, it) }
-                    val reopenedMembership = reopenedPlaylistRepo.observeComplete().first()
+                    val reopenedMembership = reopenedPlaylistRepo.observeCommitted().first()
                     assertEquals(saved, reopenedMembership.single())
                     assertEquals(saved, reopenedPlaylistRepo.select(complete))
                     assertEquals(2, playlistDir.listFiles()!!.count { it.extension == "blob" })
@@ -321,7 +321,7 @@ class AccountPersonalGoFixtureTest {
                     val reopenedStore = MusicBlobStore(blobDir)
                     val firstPinOnDisk = OfflinePlaylistRepository(reopenedStore, key.owner, media::manifest, media::prepareMedia) {
                         sessions.versionedAudio(identity, it)
-                    }.observeComplete().first()
+                    }.observeCommitted().first()
                     assertTrue(firstPinOnDisk.isEmpty())
                     reopenedStore.pin(key, downloadOnly = true) { true }!!.use { pin ->
                         pin.open(0).use { assertTrue(it.input.readBytes().isNotEmpty()) }
@@ -374,6 +374,31 @@ class AccountPersonalGoFixtureTest {
                         assertEquals(accepted.rows.map { it.track.id }, rows.map { it.track.id })
                         assertEquals(accepted.rows.map { it.id to it.position }, rows.map { it.id to it.position })
                         assertEquals(rows.count { it.track.id in completeIds }, rows.count { it.track.hasAudio })
+                    }
+
+                    // Lose B after a valid commit. Current audio completeness is not membership.
+                    val b = prepared.single { it.trackId == displayOnly }
+                    val missingBlob = playlistDir.listFiles()!!.filter { it.extension == "blob" }.single { file ->
+                        MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) } == b.sha256
+                    }
+                    Files.delete(missingBlob.toPath())
+                    reopenedPlaylistStore.verifyDownloads(key.owner) { true }
+                    assertNull(reopenedPlaylistStore.pin(SongKey(key.owner, displayOnly), downloadOnly = true) { true })
+                    assertNull(reopenedPlaylistRepo.select(complete))
+                    assertTrue(reopenedPlaylistRepo.completeIds().first().isEmpty()) // Not Saved while B is missing.
+                    val degraded = reopenedPlaylistRepo.observeCommitted().first()
+                    assertEquals(listOf(saved), degraded)
+                    val survivingIds = reopenedPlaylistStore.songs.value.filter { it.offline }.map { it.key.id }.toSet()
+                    assertEquals(setOf(duplicate), survivingIds)
+                    withContext(looper) {
+                        reopenedSource.offlineMembership(degraded)
+                        reopenedSource.availability(false, survivingIds)
+                        val retained = reopenedSource.replica.view.value.details.getValue(complete).rows
+                        assertEquals(completeRows.map { it.id }, retained.map { it.id })
+                        assertEquals(listOf(true, true, false), retained.map { it.track.hasAudio })
+                        val second = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, survivingIds))
+                        assertEquals(1, second.selectedIndex)
+                        assertEquals(chosen.id, second.tracks[second.selectedIndex].entryId)
                     }
                 }
                 verified = true

@@ -301,7 +301,7 @@ class OfflinePlaylistRepositoryTest {
         val repository = repo(store, manifest = { manifest })
         repository.save()
         val updates = kotlinx.coroutines.channels.Channel<List<OfflineManifest>>(3)
-        val observer = launch { repository.observeComplete().collect { updates.send(it) } }
+        val observer = launch { repository.observeCommitted().collect { updates.send(it) } }
         try {
             assertEquals(listOf(manifest), withTimeout(5_000) { updates.receive() })
             val blobs = blobCount(root.root)
@@ -309,6 +309,12 @@ class OfflinePlaylistRepositoryTest {
             repository.save()
             assertEquals(listOf(manifest), withTimeout(5_000) { updates.receive() })
             assertEquals(blobs, blobCount(root.root))
+            assertTrue(root.root.listFiles()!!.first { it.extension == "blob" }.delete())
+            store.verifyDownloads(owner) { true }
+            assertTrue(repository.completeIds().first().isEmpty())
+            assertNull(repository.select("p"))
+            assertEquals(listOf(manifest), repository.observeCommitted().first())
+            assertEquals(1, store.songs.value.count { it.offline })
             repository.remove("p", 3) { true }
             assertTrue(withTimeout(5_000) { updates.receive() }.isEmpty())
         } finally { observer.cancelAndJoin() }

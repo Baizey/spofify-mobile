@@ -40,9 +40,9 @@ internal class PlaylistFiles(private val dir: File, private val forceDirectory: 
     val required: Set<SongKey> get() = counts.keys
     fun committedIds(): Set<Pair<MusicOwner, String>> = saved.keys.toSet()
     // A replacement may change order/occurrences without changing the playlist or track IDs.
-    fun readyTokens(available: Set<SongKey>): Map<Pair<MusicOwner, String>, Any> = buildMap {
-        saved.forEach { (id, playlist) -> if (available.containsAll(playlist.tracks)) put(id, playlist.token) }
-    }
+    fun committedTokens(): Map<Pair<MusicOwner, String>, Any> = saved.mapValues { it.value.token }
+    fun readyIds(available: Set<SongKey>): Set<Pair<MusicOwner, String>> =
+        saved.entries.mapNotNullTo(hashSetOf()) { (id, playlist) -> id.takeIf { available.containsAll(playlist.tracks) } }
 
     // No superseded bytes can be removed until the manifest directory is durable.
     private var flushNeeded = true

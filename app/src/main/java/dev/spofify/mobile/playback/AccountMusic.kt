@@ -52,11 +52,11 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         readRetainedIds = { repository.await()?.retainedIds().orEmpty() },
         diagnostics = playlistDownloadDiagnostics,
     )
-    private val committedPlaylistIds: Flow<Set<String>> = flow {
+    private val completePlaylistIds: Flow<Set<String>> = flow {
         emitAll(repository.await()?.completeIds() ?: flowOf(emptySet()))
     }
     private val playlistProgress = MutableStateFlow<Map<String, OfflinePlaylistProgress>>(emptyMap())
-    val offlinePlaylistStatuses = combine(offlinePlaylists.wanted, committedPlaylistIds, playlistProgress, offlinePlaylists.failed, ::playlistOfflineStatuses)
+    val offlinePlaylistStatuses = combine(offlinePlaylists.wanted, completePlaylistIds, playlistProgress, offlinePlaylists.failed, ::playlistOfflineStatuses)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     // The KTX edit helper discards commit's result; don't publish an unpersisted choice.
@@ -201,7 +201,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                 personal.replica.offlineMembershipUnavailable()
                 return@launch
             }
-            combine(repo.observeComplete(), offlinePlaylists.wanted.filterNotNull()) { manifests, wanted ->
+            combine(repo.observeCommitted(), offlinePlaylists.wanted.filterNotNull()) { manifests, wanted ->
                 // A durable opt-out can precede on-disk removal, including across restart.
                 manifests.filter { it.collection.reference.id in wanted }
             }.catch { failure ->

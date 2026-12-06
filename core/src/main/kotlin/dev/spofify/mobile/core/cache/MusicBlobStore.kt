@@ -90,18 +90,15 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
     private val committedPlaylists = MutableStateFlow<Map<Pair<MusicOwner, String>, Any>>(emptyMap())
-    private fun playlistChanges(owner: MusicOwner) = committedPlaylists.map { playlists ->
-        playlists.filterKeys { it.first == owner }
+    private val completePlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
+    internal fun completePlaylistIds(owner: MusicOwner) = completePlaylists.map { ids ->
+        ids.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
     }.distinctUntilChanged()
-    internal fun completePlaylistIds(owner: MusicOwner) = playlistChanges(owner).map { playlists ->
-        playlists.keys.mapTo(hashSetOf()) { it.second }
-    }.distinctUntilChanged()
-    internal fun observeComplete(owner: MusicOwner): Flow<List<OfflineManifest>> = playlistChanges(owner).map {
-        lock.withLock {
-            // Read the latest ready index and its manifests under the same lock.
-            committedPlaylists.value.keys.filter { it.first == owner }.mapNotNull { playlists.select(owner, it.second) }
-        }
-    }.distinctUntilChanged()
+    internal fun observeCommitted(owner: MusicOwner): Flow<List<OfflineManifest>> = committedPlaylists
+        .map { tokens -> tokens.filterKeys { it.first == owner } }.distinctUntilChanged().map {
+            // While the index changes only on publication/removal, readiness can change on audio loss.
+            lock.withLock { playlists.complete(owner) }
+        }.distinctUntilChanged()
     private val usageByOwner = mutableMapOf<MusicOwner, Usage>()
     private val mutableUsage = MutableStateFlow<Map<MusicOwner, MusicStorageUsage>>(emptyMap())
     fun storageUsage(owner: MusicOwner): Flow<MusicStorageUsage> =
@@ -169,9 +166,9 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
 
     private fun refresh() {
         entries.values.forEach { it.downloaded = offline(it.row) }
-        val complete = playlists.readyTokens(entries.keys)
+        val complete = playlists.readyIds(entries.keys)
         usageByOwner.clear()
-        for ((owner, _) in complete.keys) usageByOwner.getOrPut(owner, ::Usage).playlists++
+        for ((owner, _) in complete) usageByOwner.getOrPut(owner, ::Usage).playlists++
         mutable.value = entries.values.mapNotNull { entry ->
             val row = entry.row
             val offline = offline(row)
@@ -181,7 +178,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs)
         }
         mutableUsage.value = usageByOwner.mapValues { it.value.snapshot() }
-        committedPlaylists.value = complete
+        completePlaylists.value = complete
+        committedPlaylists.value = playlists.committedTokens()
     }
 
     // A playlist can stage many verified tracks without changing the playable inventory.
