@@ -19,6 +19,7 @@ internal data class PlaylistDetailState(
     val filter: String = "",
     val message: String? = null,
     val deleted: Boolean = false,
+    val canRevalidateOnlineRow: Boolean = false,
 ) {
     val visibleRows: List<PlaylistSong> get() {
         val query = filter.trim()
@@ -52,6 +53,7 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 }
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
                     canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
+                    canRevalidateOnlineRow = id in snapshot.revalidatableManualPlaylistIds,
                     showEmpty = detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
                     message = when {
                         summary.invalidRecipe -> "This playlist’s rules are no longer valid."

@@ -63,7 +63,7 @@ internal fun PlaylistDetailScreen(
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
     // A refusal only describes the playlist, connection, and local inventory seen at that tap.
-    var actionError by remember(model, state.context, state.rows, state.message, summary?.capabilities?.play,
+    var actionError by remember(model, state.context, state.rows, state.message, summary?.capabilities?.play, state.canRevalidateOnlineRow,
         player?.view?.connectionId, player?.view?.offline, ready, downloaded) { mutableStateOf<String?>(null) }
     val send: (() -> Boolean?) -> Unit = { action ->
         actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
@@ -75,7 +75,10 @@ internal fun PlaylistDetailScreen(
             openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) })
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
-        if (playable && row in state.rows) row.reference(context)?.let { reference -> send { playback?.queueTrack(reference, context) } }
+        send {
+            canQueuePlaylistRow(state, row, playback?.presentation, music?.hasDownloadedTrack(row.track.id)) &&
+                row.reference(context)?.let { playback?.queueTrack(it, context) } == true
+        }
     }
     DisposableEffect(model) {
         val watch = model.watch()
@@ -101,7 +104,9 @@ internal fun PlaylistDetailScreen(
                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary?.name ?: "playlist"}", Modifier.size(24.dp))
             }
         }
-        val failure = playlistPlaybackNotice(state, actionError, player?.error)
+        val refusal = player?.view?.error in setOf("unavailable", "failed")
+        val failure = playlistPlaybackNotice(state, actionError,
+            if (refusal) PLAYBACK_ACTION_UNAVAILABLE else player?.error)
         if (failure != null) Box(Modifier.padding(horizontal = 20.dp)) { PersonalStatus(false, failure) }
         if (state.rows.isNotEmpty() || state.filter.isNotBlank()) PersonalSongFilter(state.filter, model::filter)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -116,7 +121,8 @@ internal fun PlaylistDetailScreen(
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(visibleRows.asReversed(), key = { it.identity }) { row ->
                     PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
-                        onQueue = if (playable && row.reference(context) != null) ({ queueRow(row) }) else null,
+                        onQueue = if (canQueuePlaylistRow(state, row, player, music?.let { row.track.id in downloaded }))
+                            ({ queueRow(row) }) else null,
                         gestureBinding = playback to personalGestureBinding(row, context, player?.view),
                         downloaded = row.track.id in downloaded, downloading = row.track.id in downloading,
                         currentTrack = currentTrack)
@@ -150,8 +156,10 @@ internal fun PlaylistDetailScreen(
             canDownload && state.canSaveOnline && row.track.hasAudio && row.track.id !in downloaded -> "Download" to { music.download(row.track, id, row.identity) { actionError = "Couldn’t download this song." } }
             else -> null
         }
-        PersonalSongActions(api, row.track, loader, playable && row in state.rows && row.reference(context) != null,
+        val rowDownloaded = music?.let { row.track.id in downloaded }
+        PersonalSongActions(api, row.track, loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
             onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onNavigate = onNavigate,
+            queueable = canQueuePlaylistRow(state, row, player, rowDownloaded),
             onRemove = if (state.canEdit && summary?.capabilities?.editEntries == true && row.entryId != null) ({
                 removing = row
             }) else null, onDismiss = { songMenu = null }, downloadAction = downloadAction, downloading = row.track.id in downloading)

@@ -168,6 +168,7 @@ internal fun PersonalSongActions(
     onDismiss: () -> Unit,
     downloadAction: Pair<String, () -> Unit>? = null,
     downloading: Boolean = false,
+    queueable: Boolean = playable,
 ) {
     var adding by remember(track.id) { mutableStateOf(false) }
     val personal by api.replica.view.collectAsState()
@@ -195,7 +196,7 @@ internal fun PersonalSongActions(
                 onDismiss()
                 onPlay()
             } }
-            item("queue") { SheetAction("Queue", SpofifyGlyph.Queue, playable) {
+            item("queue") { SheetAction("Queue", SpofifyGlyph.Queue, queueable) {
                 onDismiss()
                 onQueue()
             } }

@@ -106,6 +106,7 @@ data class PersonalReplicaView(
     val deletedPlaylists: Set<String> = emptySet(),
     val sharedPlayablePlaylistIds: Set<String> = emptySet(),
     val personalUnavailable: Boolean = false,
+    val revalidatableManualPlaylistIds: Set<String> = emptySet(),
 )
 
 /** Player-looper reducer. Only complete scoped reads replace accepted rows; versions fence
@@ -163,6 +164,22 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val summary = data.playlists.firstOrNull { it.id == id } ?: return false
         return sharedPlayable(summary, data.details[id])
     }
+
+    /** Before the first personal snapshot, Go can resolve an exact cached manual entry
+     * on the authenticated playback socket. This is not authority for collection actions. */
+    fun canRevalidateManualOccurrence(id: String, entryId: String?, trackId: String): Boolean {
+        if (entryId == null) return false
+        val data = durable.value
+        val summary = data.playlists.firstOrNull { it.id == id } ?: return false
+        val detail = data.details[id] ?: return false
+        return canRevalidateManualRows(data, summary) && detail.rows.any {
+            it.id == entryId && it.track.id == trackId && it.track.hasAudio
+        }
+    }
+
+    private fun canRevalidateManualRows(data: PersonalCacheSnapshot, summary: PersonalPlaylistSummary) =
+        online && ready && !connected && !unavailable && summary.kind == PersonalPlaylistKind.MANUAL &&
+            summary.capabilities.play && summary.id !in data.deletedPlaylists && summary.id in data.details
 
     private fun sharedPlayable(summary: PersonalPlaylistSummary, detail: ReplicaPlaylist?): Boolean =
         confirmsPlaylist(summary.id) && summary.capabilities.play && (summary.kind == PersonalPlaylistKind.MANUAL ||
@@ -309,10 +326,12 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val recent = (data.recent + data.localPlays).distinctBy(::key).sortedWith(historyOrder).take(RECENT_LIMIT)
         fun PersonalTrack.visible(remote: Boolean) = copy(hasAudio = remote && hasAudio || id in available)
         val shared = data.playlists.filter { sharedPlayable(it, data.details[it.id]) }.mapTo(hashSetOf()) { it.id }
+        val revalidatable = data.playlists.filter { canRevalidateManualRows(data, it) }.mapTo(hashSetOf()) { it.id }
         val saved = if (online || !ready) emptyMap() else
             (offlineMembership as? OfflineMembership.Ready)?.playlists.orEmpty().filterKeys { allowsOfflinePlaylist(data, it) }
         val details = (data.details + saved.mapValues { it.value.second }).mapValues { (id, detail) ->
-            detail.copy(rows = detail.rows.map { it.copy(track = it.track.visible(online && id in shared)) })
+            if (id in revalidatable) detail // Only recorded audio is a candidate for live revalidation.
+            else detail.copy(rows = detail.rows.map { it.copy(track = it.track.visible(online && id in shared)) })
         }
         val lists = (data.playlists.map { saved[it.id]?.first ?: it } +
             saved.values.map { it.first }.filter { summary -> data.playlists.none { it.id == summary.id } }).map { summary ->
@@ -324,7 +343,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         }
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
-            data.listsComplete, data.deletedPlaylists, shared - saved.keys, personalUnavailable = unavailable)
+            data.listsComplete, data.deletedPlaylists, shared - saved.keys, personalUnavailable = unavailable,
+            revalidatableManualPlaylistIds = revalidatable)
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {

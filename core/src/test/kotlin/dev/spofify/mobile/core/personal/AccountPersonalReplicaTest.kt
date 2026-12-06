@@ -45,6 +45,32 @@ class AccountPersonalReplicaTest {
         assertFalse(r.canPlaySharedPlaylist("p"))
     }
 
+    @Test fun cachedManualRowCanBeRevalidatedOnlyWhileAwaitingTheOnlinePersonalSnapshot() {
+        val missing = PersonalManualEntry("silent", 9, track.copy(id = "other", hasAudio = false))
+        val r = replica(PersonalCacheSnapshot(listOf(summary),
+            details = mapOf("p" to ReplicaPlaylist(1, listOf(one, two, missing)))))
+        r.availability(true, emptySet())
+        assertEquals(setOf("p"), r.view.value.revalidatableManualPlaylistIds)
+        assertEquals(listOf(true, true, false), r.view.value.details.getValue("p").rows.map { it.track.hasAudio })
+        assertFalse(r.view.value.playlists.single().capabilities.play)
+        assertFalse(r.canPlaySharedPlaylist("p"))
+        assertTrue(r.canRevalidateManualOccurrence("p", two.id, track.id))
+        assertFalse(r.canRevalidateManualOccurrence("p", null, track.id))
+        assertFalse(r.canRevalidateManualOccurrence("p", "unknown-entry", track.id))
+        assertFalse(r.canRevalidateManualOccurrence("p", one.id, missing.track.id))
+        assertFalse(r.canRevalidateManualOccurrence("p", missing.id, missing.track.id))
+        r.receiveUnavailable()
+        assertFalse(r.canRevalidateManualOccurrence("p", two.id, track.id))
+        r.disconnected()
+        r.availability(false, emptySet())
+        assertFalse(r.canRevalidateManualOccurrence("p", two.id, track.id))
+        assertTrue(r.view.value.details.getValue("p").rows.none { it.track.hasAudio })
+        r.availability(true, emptySet())
+        r.receiveSnapshot(PersonalSnapshot(emptyList(), emptyList()))
+        assertFalse(r.canRevalidateManualOccurrence("p", two.id, track.id))
+        assertNull(r.view.value.details["p"])
+    }
+
     @Test fun exactlyQuotaSnapshotIsCompleteAndDiskAloneNeverGrantsPlaylistAuthority() {
         val r = replica(PersonalCacheSnapshot(listOf(summary), details = mapOf("p" to ReplicaPlaylist(1, listOf(one, two)))))
         assertFalse(r.confirmsPlaylist("p"))
