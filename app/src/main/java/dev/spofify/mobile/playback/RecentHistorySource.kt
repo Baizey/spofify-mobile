@@ -37,16 +37,16 @@ internal class RecentHistorySource(
     private val refreshes = MutableStateFlow(0L)
     private val clears = MutableStateFlow(0L)
     private val availability = MutableStateFlow(false to emptySet<String>())
-    private data class LegacyStatus(val ready: Boolean, val connected: Boolean, val unavailable: Boolean)
+    private data class LegacyStatus(val ready: Boolean, val unavailable: Boolean)
     private data class ReadScope(val grant: OnlineGrant, val clearGeneration: Long)
 
     private val legacy = replica.snapshots.distinctUntilChanged { a, b ->
         a.recent == b.recent && a.localPlays == b.localPlays && (a.recentAt == null) == (b.recentAt == null)
     }
     val view = combine(saved, legacy,
-        replica.view.map { LegacyStatus(it.ready, it.connected, it.personalUnavailable) }.distinctUntilChanged(),
+        replica.view.map { LegacyStatus(it.ready, it.personalUnavailable) }.distinctUntilChanged(),
         availability) { full, legacy, status, (online, ids) ->
-        RecentHistoryView(recentHistoryRows(full?.snapshot, legacy, status.connected, online, ids),
+        RecentHistoryView(recentHistoryRows(full?.snapshot, legacy, online, ids),
             full != null && status.ready, status.unavailable)
     }.distinctUntilChanged()
 

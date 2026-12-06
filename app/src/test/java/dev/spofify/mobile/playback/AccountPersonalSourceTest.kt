@@ -441,16 +441,29 @@ class AccountPersonalSourceTest {
         advanceTimeBy(3_000)
         assertEquals(4, calls) // One bounded retry, never a polling loop.
         assertEquals(full, f.recentDisk.read())
-        assertEquals(listOf(newest.id, "new-feed-only"), state.value.items?.map { it.id })
+        assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Tail signals refresh, never overlays the feed.
         reply = { null }
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
         advanceTimeBy(600)
         assertEquals(5, calls)
         assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Empty legacy isn't a clear.
+        val empty = RecentHistorySnapshot(emptyList())
+        reply = { empty }
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(newest))))
+        advanceTimeBy(600)
+        assertEquals(6, calls)
+        assertEquals(listOf(newest), f.saved.read().recent) // Simulate a tail from before an unobserved remote clear.
+        assertEquals(empty, f.recentDisk.read())
+        assertEquals(empty.items, state.value.items)
+        reply = { full }
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(newest))))
+        advanceTimeBy(600)
+        assertEquals(7, calls)
+        assertEquals(full.items, state.value.items)
         watch.close()
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
         advanceTimeBy(60_000)
-        assertEquals(5, calls)
+        assertEquals(7, calls)
 
         f.sessions.setManualOffline(true)
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -463,7 +476,7 @@ class AccountPersonalSourceTest {
             advanceTimeBy(60_000)
             assertEquals(full.items.map { it.id }, offline.value.items?.map { it.id })
             assertEquals(listOf(false, true), offline.value.items?.map { it.track.hasAudio })
-            assertEquals(5, calls)
+            assertEquals(7, calls)
         }
     }
 

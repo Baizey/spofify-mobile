@@ -29,11 +29,9 @@ class RecentHistoryTest {
         val newerServer = row("shared-event", "track-100", 200)
         val metadataMissing = row("gone", "missing", 198).copy(metadataMissing = true)
         val unplayable = row("no-audio", "no-audio", 197, audio = false)
-        val projected = recentHistoryRows(RecentHistorySnapshot(first100), PersonalCacheSnapshot(
-            recent = listOf(newerServer, offlineSameId, metadataMissing, unplayable),
-            localPlays = listOf(newerServer.copy(playedAt = at.plusNanos(300).toString()),
-                row("repeat", "track-100", 190)), recentAt = 1,
-        ), liveLegacy = true, online = true, verifiedLocalIds = emptySet())!!
+        val projected = recentHistoryRows(RecentHistorySnapshot(listOf(newerServer, metadataMissing, unplayable) + first100.drop(1).take(97)),
+            PersonalCacheSnapshot(localPlays = listOf(newerServer.copy(playedAt = at.plusNanos(300).toString()),
+                offlineSameId, row("repeat", "track-100", 190))), online = true, verifiedLocalIds = emptySet())!!
         assertEquals(listOf("track-100", "offline-event-track", "missing", "no-audio") + (99 downTo 4).map { "track-$it" },
             projected.map { it.track.id })
         assertEquals(newerServer, projected.first())
@@ -44,17 +42,27 @@ class RecentHistoryTest {
         assertEquals(setOf("Same title"), projected.map { it.track.name }.toSet())
     }
 
-    @Test fun liveServerRowWinsAnExactTieAndOfflineRequiresVerifiedAudio() {
+    @Test fun fullSnapshotSupersedesAnOlderRemoteTailIncludingWhenEmpty() {
+        val first = row("event-z", "track", 1)
+        val second = row("event-a", "second", 1)
+        val cached = PersonalCacheSnapshot(recent = listOf(row("old-only", "previously-cleared", 3),
+            first.copy(playedAt = at.plusNanos(2).toString())), recentAt = 1)
+        val full = RecentHistorySnapshot(listOf(first, second))
+        assertEquals(full.items, recentHistoryRows(full, cached, true, emptySet()))
+        val empty = RecentHistorySnapshot(emptyList())
+        assertEquals(emptyList<PersonalHistoryEntry>(), recentHistoryRows(empty, cached, true, emptySet()))
+        val local = row("local-only", "local", 4, "offline")
+        assertEquals(listOf(local), recentHistoryRows(empty, cached.copy(localPlays = listOf(local)), true, emptySet()))
+        assertEquals(cached.recent, recentHistoryRows(null, cached, true, emptySet()))
+    }
+
+    @Test fun offlineRequiresVerifiedAudio() {
         val old = row("event", "track", 1).copy(metadataMissing = true)
-        val live = old.copy(metadataMissing = false, track = old.track.copy(name = "Resolved"))
         val full = RecentHistorySnapshot(listOf(old))
-        val legacy = PersonalCacheSnapshot(recent = listOf(live), recentAt = 1)
-        assertEquals(live, recentHistoryRows(full, legacy, true, true, emptySet())!!.single())
-        assertFalse(recentHistoryRows(full, legacy, false, false, emptySet())!!.single().track.hasAudio)
-        assertEquals(old, recentHistoryRows(full, legacy, false, false, setOf("track"))!!.single())
-        assertNull(recentHistoryRows(null, PersonalCacheSnapshot(), false, false, emptySet()))
-        assertEquals(emptyList<PersonalHistoryEntry>(), recentHistoryRows(RecentHistorySnapshot(emptyList()),
-            PersonalCacheSnapshot(), false, false, emptySet()))
+        val legacy = PersonalCacheSnapshot()
+        assertFalse(recentHistoryRows(full, legacy, false, emptySet())!!.single().track.hasAudio)
+        assertEquals(old, recentHistoryRows(full, legacy, false, setOf("track"))!!.single())
+        assertNull(recentHistoryRows(null, legacy, false, emptySet()))
     }
 
     @Test fun diskScopeIsExactOriginAndImmutableAccountAndClearRemovesTheSnapshot() {

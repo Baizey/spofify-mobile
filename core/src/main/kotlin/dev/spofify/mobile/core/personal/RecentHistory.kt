@@ -51,21 +51,23 @@ class RecentHistoryUnavailable(val retryAfterMs: Long?) : java.io.IOException("R
 
 /** This projection never acknowledges local plays or changes the live occurrence window. */
 fun recentHistoryRows(
-    full: RecentHistorySnapshot?, legacy: PersonalCacheSnapshot, liveLegacy: Boolean,
+    full: RecentHistorySnapshot?, legacy: PersonalCacheSnapshot,
     online: Boolean, verifiedLocalIds: Set<String>,
 ): List<PersonalHistoryEntry>? {
     if (full == null && legacy.recentAt == null && legacy.localPlays.isEmpty()) return null
     val events = linkedMapOf<RecentKey, PersonalHistoryEntry>()
-    full?.items?.forEach { events[key(it)] = it }
-    for (row in legacy.recent) {
+    // A complete response, including an empty one, supersedes the raw remote tail.
+    // The tail can be older than a clear and only serves as a remote fallback.
+    for (row in full?.items ?: legacy.recent) {
         val event = key(row)
         val prior = events[event]
-        if (prior == null || Instant.parse(row.playedAt).compareTo(Instant.parse(prior.playedAt)).let {
-                it > 0 || it == 0 && liveLegacy
-            }) events[event] = row
+        if (prior == null || Instant.parse(row.playedAt) > Instant.parse(prior.playedAt)) events[event] = row
     }
     for (row in legacy.localPlays) events.putIfAbsent(key(row), row)
-    return events.values.map { it to Instant.parse(it.playedAt) }.sortedWith(order).asSequence().map { it.first }
+    val timed = events.values.map { it to Instant.parse(it.playedAt) }
+    // Preserve the server's exact ordering for ties while placing unsynced plays by time.
+    val sorted = if (full != null) timed.sortedByDescending { it.second } else timed.sortedWith(order)
+    return sorted.asSequence().map { it.first }
         .distinctBy { it.track.id }.take(LIMIT).map { row ->
             row.copy(track = row.track.copy(hasAudio = online && !row.metadataMissing && row.track.hasAudio ||
                 row.track.id in verifiedLocalIds))
