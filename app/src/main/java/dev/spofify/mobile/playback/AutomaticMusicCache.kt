@@ -88,9 +88,7 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
     val options = MutableStateFlow(CacheOptions(
         prefs.getInt(prefix + "cap", 10).takeIf { it in CacheOptions.caps } ?: 10,
         prefs.getBoolean(prefix + "metered", false)))
-    val usage: StateFlow<MusicStorageUsage?> = flow {
-        storage.initialized.await()?.let { emitAll(it.storageUsage(owner)) }
-    }.stateIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
+    val usage = observeMusicStorage(scope) { storage.initialized.await()?.storageUsage(owner) }
     private val api = OfflineClient(sessions, identity)
     private var lastQueue: dev.spofify.mobile.core.playback.PlaybackQueueState? = null
     private var window: CacheWindow? = null

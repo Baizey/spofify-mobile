@@ -45,7 +45,7 @@ mkdir -p "$outputs"
 status=0
 "$adb" -s "$serial" shell am instrument -w -r dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner \
     | tee "$outputs/instrumentation.txt" || status=$?
-for name in track-credit-rows.png track-credit-rows-large-text.png; do
+for name in track-credit-rows.png track-credit-rows-large-text.png music-storage-loading.png music-storage-ready.png; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
     fi
