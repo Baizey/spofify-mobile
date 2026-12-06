@@ -93,7 +93,9 @@ internal object OfflineParser {
         val artists = root["artists"]?.let { root.array("artists").map { value ->
             val artist = value as? JsonObject ?: error("Invalid artist")
             artist.fields("id", "name")
-            PersonalArtist(artist.string("id").also { require(OfflineValidation.id(it)) }, artist.display("name"))
+            // Go can send a display-only credit without a linked catalog artist.
+            val artistId = artist.string("id").also { require(it.isEmpty() || OfflineValidation.id(it)) }
+            PersonalArtist(artistId, artist.display("name"))
         } }.orEmpty()
         val genres = root["genres"]?.let { root.array("genres").map { value -> displayText(value.stringValue()) } }.orEmpty()
         val albumId = root.optionalDisplay("albumId").also { require(it.isEmpty() || OfflineValidation.id(it)) }
