@@ -27,14 +27,14 @@ class HistoryCalendarGoFixtureTest {
     @Test(timeout = 90_000)
     fun exactGoCalendarContract() = runBlocking {
         val binary = System.getenv("SPOFIFY_GO_HISTORY_CALENDAR_FIXTURE_BIN")
-        assumeTrue("Set SPOFIFY_GO_HISTORY_CALENDAR_FIXTURE_BIN for the pinned Go fixture", !binary.isNullOrEmpty())
+        assumeTrue("Set SPOFIFY_GO_HISTORY_CALENDAR_FIXTURE_BIN for the pinned Go --history-device-top fixture", !binary.isNullOrEmpty())
         val revision = requireNotNull(System.getenv("SPOFIFY_GO_HISTORY_CALENDAR_FIXTURE_REVISION"))
         require(revision.matches(Regex("[0-9a-f]{40}")))
         val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
         val root = Files.createDirectory(folder.root.toPath().resolve("go"),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath()
         val errors = File(folder.root, "go-stderr")
-        val process = ProcessBuilder(binary!!, "--history-calendar", "--root", root.toString(), "--listen", "127.0.0.1:$port")
+        val process = ProcessBuilder(binary!!, "--history-device-top", "--root", root.toString(), "--listen", "127.0.0.1:$port")
             .redirectError(errors).start()
         var verified = false
         try {
@@ -48,9 +48,9 @@ class HistoryCalendarGoFixtureTest {
                 require(scheme == "http" && host == "127.0.0.1" && this.port in 1..65535 &&
                     userInfo == null && path.isEmpty() && query == null && fragment == null)
             }
-            val expected = ready.getValue("historyCalendar").jsonObject
-            val deviceZone = expected.string("timeZone")
-            assertEquals("America/New_York", deviceZone)
+            val expected = ready.getValue("historyDeviceTop").jsonObject
+            assertEquals("/api/me/history/v2/top", expected.string("topPath"))
+            val deviceZone = "America/New_York"
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
@@ -62,9 +62,9 @@ class HistoryCalendarGoFixtureTest {
                     val recentBefore = checkNotNull(primaryRecent.read(primary.grant))
                     assertTrue(recentBefore.items.isNotEmpty())
                     val march = HistoryPeriod(2024, 3)
-                    val underUtc = primary.api.top(primary.grant, HistoryTopKey(march, HistoryTopKind.TRACKS, "UTC"))
+                    val underUtc = assertBucket(primary, expected, "utcMonth", march, "UTC", 7L)
                     assertEquals(Instant.parse("2024-03-01T00:00:00Z"), underUtc.startAt)
-                    val offset = primary.api.top(primary.grant, HistoryTopKey(march, HistoryTopKind.TRACKS, "+05:30"))
+                    val offset = assertBucket(primary, expected, "fixedOffsetMonth", march, "+05:30", 7L)
                     assertEquals(Instant.parse("2024-02-29T18:30:00Z"), offset.startAt)
                     val month = assertBucket(primary, expected, "month", march, deviceZone, 6L)
                     assertEquals(Instant.parse("2024-03-01T05:00:00Z"), month.startAt)
@@ -73,11 +73,8 @@ class HistoryCalendarGoFixtureTest {
                     assertBucket(primary, expected, "year", HistoryPeriod(2024), deviceZone, 11L)
                     assertBucket(other, expected, "otherMonth", march, "UTC", 2L)
                     assertBucket(other, expected, "otherYear", HistoryPeriod(2024), "UTC", 2L)
-                    val all = primary.api.top(primary.grant, HistoryTopKey(null, HistoryTopKind.TRACKS, deviceZone))
-                    assertEquals("all", all.key.wirePeriod)
-                    assertNull(all.startAt)
-                    assertNull(all.endAt)
-                    assertTrue(all.totalPlays > 11L)
+                    assertBucket(primary, expected, "all", null, deviceZone, 15L)
+                    assertBucket(other, expected, "otherAll", null, "UTC", 2L)
                     val titled = month.items.filter { it.item != null }.groupBy { it.name }.values.single { it.size == 2 }
                     assertEquals(2, titled.map { it.id }.distinct().size)
                     assertEquals(setOf(true, false), titled.map { it.item!!.hasAudio }.toSet())
@@ -85,7 +82,8 @@ class HistoryCalendarGoFixtureTest {
                     assertEquals(recentBefore, primaryRecent.read(primary.grant))
 
                     val instant = Instant.parse("2026-01-01T04:30:00Z") // UTC January, still December on this device
-                    val source = CalendarHistorySource(primary.grant.identity, primary.sessions, clock = { instant }, deviceZone = { ZoneId.of(deviceZone) })
+                    val zone = MutableStateFlow(ZoneId.of(deviceZone))
+                    val source = CalendarHistorySource(primary.grant.identity, primary.sessions, clock = { instant }, deviceZone = { zone.value })
                     val selection = MutableStateFlow(TopSelection(tab = HistoryTab.MONTH))
                     assertNull(source.snapshot(selection.value).result)
                     val watch = scope.launch { source.watch(selection) }
@@ -97,12 +95,19 @@ class HistoryCalendarGoFixtureTest {
                         selection.value = TopSelection(tab = HistoryTab.MONTH, fixedPeriod = march)
                         val online = source.view(selection).first { it.result?.key?.period == march }
                         assertEquals(march, online.period)
-                        assertEquals(month.items.map { it.id to it.plays }, online.result!!.items.map { it.id to it.plays })
+                        val rows = online.result!!.items.map { it.id to it.plays }
+                        assertEquals(month.items.map { it.id to it.plays }, rows)
+                        zone.value = ZoneId.of("UTC")
+                        source.clockChanged()
+                        val changed = source.view(selection).first { it.result?.key?.timeZone == "UTC" }
+                        assertEquals(HistoryPeriod(2026, 1), changed.currentMonth)
+                        assertEquals(march, changed.period)
+                        assertEquals(underUtc.items.map { it.id to it.plays }, changed.result!!.items.map { it.id to it.plays })
                         primary.sessions.setManualOffline(true)
                         assertNull(primary.sessions.onlineGrant.value)
                         val offline = source.snapshot(selection.value)
                         assertEquals(TopStatus.OFFLINE, offline.status)
-                        assertEquals(online.result, offline.result)
+                        assertEquals(changed.result, offline.result)
                         assertNull(source.snapshot(TopSelection(kind = HistoryTopKind.GENRES)).result)
                     } finally { watch.cancelAndJoin() }
                 }
@@ -132,15 +137,16 @@ class HistoryCalendarGoFixtureTest {
     }
 
     private suspend fun assertBucket(account: SignedIn, expected: JsonObject, bucket: String,
-        period: HistoryPeriod, zone: String, total: Long): HistoryTopResult {
+        period: HistoryPeriod?, zone: String, total: Long): HistoryTopResult {
         val info = expected.getValue(bucket).jsonObject
-        assertEquals(period.wire, info.string("period"))
+        assertEquals(period?.wire ?: "all", info.string("period"))
+        assertEquals(zone, info.string("timeZone"))
         assertEquals(total, info.number("totalPlays"))
         val rankings = info.getValue("rankings").jsonObject
         val results = HistoryTopKind.entries.associateWith { kind ->
             val result = account.api.top(account.grant, HistoryTopKey(period, kind, zone))
-            assertEquals(Instant.parse(info.string("startAt")), result.startAt)
-            assertEquals(Instant.parse(info.string("endAt")), result.endAt)
+            assertEquals(info["startAt"]?.jsonPrimitive?.content?.let(Instant::parse), result.startAt)
+            assertEquals(info["endAt"]?.jsonPrimitive?.content?.let(Instant::parse), result.endAt)
             assertEquals(total, result.totalPlays)
             assertEquals(rankings.getValue(kind.wire).jsonArray.map { it.jsonObject.string("id") to it.jsonObject.number("plays") },
                 result.items.map { it.id to it.plays })
