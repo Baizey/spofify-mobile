@@ -6,12 +6,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.icu.text.DateTimePatternGenerator
 import android.icu.text.SimpleDateFormat
+import android.icu.util.GregorianCalendar
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -20,7 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,21 +63,29 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 
 private val gutter get() = MusicRowGeometry.EDGE_GUTTER.dp
-private val selectionSaver = listSaver<MutableStateFlow<TopSelection>, Any>(
-    save = { state -> state.value.let { listOf(it.tab.name, it.unit.name, it.kind.name, it.fixedPeriod?.year ?: 0, it.fixedPeriod?.month ?: 0) } },
-    restore = {
-        val year = it[3] as Int
-        val month = (it[4] as Int).takeUnless { value -> value == 0 }
-        MutableStateFlow(TopSelection(HistoryTab.valueOf(it[0] as String), HistoryUnit.valueOf(it[1] as String),
-            if (year == 0) null else HistoryPeriod(year, month), HistoryTopKind.valueOf(it[2] as String)))
-    },
+internal val historySelectionSaver = Saver<MutableStateFlow<TopSelection>, Any>(
+    save = { state -> state.value.let { arrayListOf(it.tab.name, it.unit.name, it.kind.name, it.fixedPeriod?.year ?: 0, it.fixedPeriod?.month ?: 0) } },
+    restore = { value -> restoreTopSelection(value)?.let { MutableStateFlow(it) } },
 )
+
+private fun restoreTopSelection(value: Any): TopSelection? {
+    val fields = (value as? List<*>)?.takeIf { it.size == 5 } ?: return null
+    val tab = HistoryTab.entries.firstOrNull { it.name == fields[0] } ?: return null
+    val unit = HistoryUnit.entries.firstOrNull { it.name == fields[1] } ?: return null
+    val kind = HistoryTopKind.entries.firstOrNull { it.name == fields[2] } ?: return null
+    val year = fields[3] as? Int ?: return null
+    val month = fields[4] as? Int ?: return null
+    if (year == 0 && month != 0) return null
+    return runCatching {
+        TopSelection(tab, unit, if (year == 0) null else HistoryPeriod(year, month.takeUnless { it == 0 }), kind)
+    }.getOrNull()
+}
 
 @Composable
 internal fun HistoryScreen(
     music: AccountMusic, loader: ImageLoader, playback: AppPlayback?, workOffline: Boolean, visible: Boolean, navigate: NavigateMusic,
 ) {
-    val selection = rememberSaveable(saver = selectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
+    val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
     val selected by selection.collectAsStateWithLifecycle()
     val verified = key(music) { music.historyDownloads.collectAsStateWithLifecycle(initialValue = null).value }
     val access = HistoryTrackAccess(workOffline, verified)
@@ -148,6 +158,7 @@ internal fun CalendarTopContent(
     val locale = LocalConfiguration.current.locales[0]
     val result = view.result
     val selected = view.selection
+    val listState = key(selected.tab, view.period, selected.kind, view.timeZone) { rememberLazyListState() }
     val player = playback?.observe()
     var actionError by remember(result, playback, access) { mutableStateOf<String?>(null) }
     var rankSheet by remember(selected.tab) { mutableStateOf(false) }
@@ -159,7 +170,7 @@ internal fun CalendarTopContent(
         TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
             openDate = { dateSheet = true }, openRank = { rankSheet = true })
         actionError?.let { HistoryStatus(it) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(bottom = 8.dp)) {
             when (view.status) {
                 TopStatus.LOADING -> item("loading") {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 10.dp))
@@ -355,11 +366,14 @@ private fun HistoryFact(name: String, plays: String, kind: MusicKind?) {
     ListRowDivider()
 }
 
-private fun HistoryPeriod.label(locale: Locale, skeleton: String = if (month == null) "y" else "yMMMM"): String {
+internal fun HistoryPeriod.label(locale: Locale, skeleton: String = if (month == null) "y" else "yMMMM"): String {
     val calendarLocale = ULocale.forLocale(locale).setKeywordValue("calendar", "gregorian")
     val pattern = DateTimePatternGenerator.getInstance(calendarLocale).getBestPattern(skeleton)
-    // These are civil labels, not event timestamps; don't shift the already-resolved period again.
-    return SimpleDateFormat(pattern, calendarLocale).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    // Periods are proleptic civil dates. Do not shift them by a zone or apply ICU's historical Julian cutover.
+    val civilCalendar = GregorianCalendar(TimeZone.getTimeZone("UTC"), calendarLocale).apply {
+        gregorianChange = Date(Long.MIN_VALUE)
+    }
+    return SimpleDateFormat(pattern, calendarLocale).apply { calendar = civilCalendar }
         .format(Date.from(firstDay.atStartOfDay(ZoneOffset.UTC).toInstant()))
 }
 

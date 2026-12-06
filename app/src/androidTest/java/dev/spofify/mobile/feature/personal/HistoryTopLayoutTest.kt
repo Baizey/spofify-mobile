@@ -97,6 +97,33 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText("Synthetic genre 1").assertIsDisplayed()
     }
 
+    @Test fun cachedScopeChangesResetScrollButSameBucketRefreshKeepsPosition() {
+        val refresh = mutableIntStateOf(0)
+        val zone = mutableStateOf("UTC")
+        showTop(short = false, refresh = refresh, zone = zone)
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(14)
+        compose.onNodeWithText("Synthetic track 1").assertDoesNotExist()
+        compose.runOnIdle { refresh.intValue++ }
+        compose.onNodeWithText("Synthetic track 1").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Previous month").performClick()
+        compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
+        list.performScrollToIndex(14)
+        openRank("Tracks")
+        compose.onNodeWithText("Artists").performClick()
+        compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed()
+        list.performScrollToIndex(14)
+        compose.onNodeWithText("Top").performClick()
+        compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed()
+        list.performScrollToIndex(14)
+        compose.runOnIdle { zone.value = "+05:30" }
+        compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed()
+    }
+
+    @Test fun earlyMonthLabelsUseProlepticGregorianDates() {
+        assertEquals("January 1500", HistoryPeriod(1500, 1).label(Locale.US))
+    }
+
     @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
         val available = setOf("tracks-1", "tracks-3", "tracks-4")
         val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
@@ -146,7 +173,8 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText(choice).assertIsDisplayed().performClick()
     }
 
-    private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess()) {
+    private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
+        refresh: IntState? = null, zone: State<String>? = null) {
         val loader = ImageLoader.Builder(compose.activity).build()
         compose.setContent {
             SpofifyTheme {
@@ -159,8 +187,12 @@ class HistoryTopLayoutTest {
                         HistoryTabs(selection.tab, onSelect = { selection = selection.changeTab(it, current) }) {
                             if (selection.tab != HistoryTab.RECENT) {
                                 val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
-                                val result = remember(period, selection.kind) { result(period, selection.kind) }
-                                CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY), loader,
+                                val timeZone = zone?.value ?: "UTC"
+                                val version = refresh?.intValue ?: 0
+                                val result = remember(period, selection.kind, timeZone, version) {
+                                    result(period, selection.kind).let { it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong())) }
+                                }
+                                CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone), loader,
                                     choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
                             }
                         }

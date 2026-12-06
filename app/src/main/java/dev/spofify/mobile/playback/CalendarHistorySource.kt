@@ -69,6 +69,7 @@ internal data class CalendarHistoryView(
     val period: HistoryPeriod? = null,
     val result: HistoryTopResult? = null,
     val status: TopStatus = TopStatus.LOADING,
+    val timeZone: String? = null,
 ) {
     val canGoEarlier: Boolean get() = (period?.earlierPeriods ?: 0) > 0
     val canGoLater: Boolean get() = period != null && currentMonth?.let { period != selection.currentPeriod(it) } == true
@@ -116,7 +117,7 @@ internal class CalendarHistorySource(
             else -> TopStatus.LOADING
         }
         val period = if (selected.tab.calendarUnit != null) current?.let(selected::period) else null
-        return CalendarHistoryView(selected, current, period, result, status)
+        return CalendarHistoryView(selected, current, period, result, status, reading.wireZone)
     }
 
     fun clear() { state.update { it.copy(results = emptyMap(), generation = it.generation + 1, failed = null) } }
