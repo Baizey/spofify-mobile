@@ -74,9 +74,10 @@ class OfflineException(
     val failure: OfflineFailure,
     val status: Int = 0,
     val retryAfterMs: Long? = null,
+    internal val versionedAudioTimeout: Boolean = false,
 ) : Exception("Offline request failed") {
-    /** Outer workers must not replay a read that owns its own backpressure budget. */
-    val isBackpressure: Boolean get() = status == 429 || retryAfterMs != null
+    /** Outer workers must not replay a read that owns its own retry budget. */
+    val isBackpressure: Boolean get() = status == 429 || retryAfterMs != null || versionedAudioTimeout
 }
 
 /** One authenticated account/session incarnation. Reads may retry admission failures; writes are one-shot. */

@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.offline
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApi
+import dev.spofify.mobile.core.http.TransientAudioLoadFailure
 import dev.spofify.mobile.core.origin.ServerOrigin
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -198,6 +199,56 @@ class OfflineClientTest {
             assertEquals(5, server.requestCount)
         }
     }
+
+    @Test fun versionedAudioRecoversFromExactGoMediaTimeoutBeforeDeliveringBytes() = runBlocking {
+        fixture { server, sessions, identity ->
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val audio = "x".repeat(123)
+            server.enqueue(json(goMediaTimeout, 503).setHeader("Cache-Control", "no-store"))
+            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"").setBody(audio))
+
+            assertEquals(audio, sessions.versionedAudio(identity, media).use { it.input.readBytes().decodeToString() })
+            val requests = List(2) { server.takeRequest(2, TimeUnit.SECONDS)!! }
+            for (request in requests) {
+                assertEquals("GET", request.method)
+                assertEquals("/api/me/offline/v1/tracks/one/audio", request.requestUrl!!.encodedPath)
+                assertEquals(media.mediaVersion, request.requestUrl!!.queryParameter("version"))
+                assertNull(request.getHeader("Range"))
+            }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun genericAndOversize503MissingAndChangedVersionedAudioDoNotReplay() = runBlocking {
+        fixture { server, sessions, identity ->
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val rejections = listOf(
+                MockResponse().setResponseCode(503).setBody("Service unavailable"),
+                json(goMediaTimeout.replace("MEDIA_TIMEOUT", "EVALUATION_TIMEOUT"), 503),
+                json("", 503).setChunkedBody(goMediaTimeout + " ".repeat(8192), 1024),
+                json(goMediaTimeout.replace("MEDIA_TIMEOUT", "MEDIA_UNAVAILABLE"), 404),
+                json(goMediaTimeout.replace("MEDIA_TIMEOUT", "MEDIA_CHANGED"), 409),
+            )
+            for ((i, response) in rejections.withIndex()) {
+                server.enqueue(response)
+                val failure = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull()
+                assertTrue(failure is AuthFailure && failure.kind == AuthFailure.Kind.UNAVAILABLE)
+                assertEquals(i + 2, server.requestCount) // Session plus one call per rejection.
+            }
+        }
+    }
+
+    @Test fun ordinaryAudioDoesNotInternallyReplayEvenWithGoMediaTimeoutBody() = runBlocking {
+        fixture { server, sessions, identity ->
+            server.enqueue(json(goMediaTimeout, 503))
+            val failure = runCatching { sessions.audio(identity, "one", 0, null).close() }.exceptionOrNull()
+            assertTrue(failure is TransientAudioLoadFailure) // Existing playback policy is unchanged.
+            assertEquals(2, server.requestCount)
+            assertEquals("/api/library/tracks/one/audio", server.takeRequest(2, TimeUnit.SECONDS)!!.requestUrl!!.encodedPath)
+        }
+    }
+
+    private val goMediaTimeout = """{"error":{"code":"MEDIA_TIMEOUT","message":"The offline media request could not be completed."}}""" + "\n"
 
     @Test fun aLongRetryAfterDoesNotReplayMediaAndReceiptsNeverReplay429() = runBlocking {
         fixture { server, sessions, identity ->

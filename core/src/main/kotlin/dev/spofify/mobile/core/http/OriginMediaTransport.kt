@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.FeatureAuthority
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineFailure
+import dev.spofify.mobile.core.offline.OfflineParser
 import dev.spofify.mobile.core.offline.isRetryableOfflineRejection
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.PlaybackConnection
@@ -24,6 +25,8 @@ internal class OriginMediaTransport(
     private val cookieHeader: (String) -> String,
     private val renewedCookie: (Response) -> String?,
 ) {
+    internal object VersionedAudioRead
+
     private val socketClient = client.newBuilder().retryOnConnectionFailure(false).build()
     // Media3 owns the bounded retry budget; don't replay a failed audio GET underneath it.
     private val fillClient = client.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -111,13 +114,14 @@ internal class OriginMediaTransport(
         val end = length?.let { Math.addExact(position, it - 1) }
         val ranged = position > 0 || length != null
         if (media != null) {
-            require(!ranged && dev.spofify.mobile.core.offline.OfflineParser.validSegment(trackId))
+            require(!ranged && OfflineParser.validSegment(trackId))
             require(media.byteLength > 0 && media.mediaVersion == "sha256:${media.sha256}" && SHA.matches(media.sha256))
         }
         val path = if (media == null) listOf("api", "library", "tracks", trackId, "audio")
             else listOf("api", "me", "offline", "v1", "tracks", trackId, "audio")
         val request = request(path, cookie, media?.mediaVersion)
             .header("Accept-Encoding", "identity").apply {
+            if (media != null) tag(VersionedAudioRead::class.java, VersionedAudioRead)
             if (ranged) header("Range", "bytes=$position-${end ?: ""}")
         }.build()
         val call = (if (media == null) audioClient else fillClient).newCall(request)
@@ -130,11 +134,15 @@ internal class OriginMediaTransport(
                     if (!continuation.isActive) return
                     val status = (e as? OkHttpAuthApi.ReadStatus)?.response
                     val live = !call.isCanceled() && authority.isCurrent
-                    val backpressure = if (media != null && live && status != null)
-                        offlineAudioBackpressure(status.status, status.retryAfterMs) else null
+                    val rejection = if (media != null && live && status != null) {
+                        if (status.status == 503 && status.retryAfterMs == null &&
+                            OfflineParser.errorCode(status.bytes) == "MEDIA_TIMEOUT")
+                            OfflineException(OfflineFailure.TIMEOUT, 503, versionedAudioTimeout = true)
+                        else offlineAudioBackpressure(status.status, status.retryAfterMs)
+                    } else null
                     val interrupted = status?.status?.isTransientAudioStatus() ?: e.isAudioInterruption()
                     continuation.resumeWithException(when {
-                        backpressure != null -> backpressure
+                        rejection != null -> rejection
                         media == null && interrupted && live -> TransientAudioLoadFailure(e)
                         else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
                     })

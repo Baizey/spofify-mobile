@@ -63,13 +63,17 @@ internal class OkHttpAuthApi(
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
             if (response.code in NO_FOLLOW_UP) {
-                // JSON services use bounded 503 codes (for example search index readiness).
-                // Throw before OkHttp's status follow-up logic, without losing that safe body.
+                // Throw before OkHttp's status follow-up logic. Only opted-in JSON reads and
+                // versioned audio without a cooldown need the bounded 503 error envelope.
+                val request = chain.request()
+                val boundedJson = request.header("Accept") == "application/json" &&
+                    request.tag(UnavailableBodyPolicy::class.java) == UnavailableBodyPolicy.BOUNDED_JSON
+                val versionedAudio = request.tag(OriginMediaTransport.VersionedAudioRead::class.java) != null
                 val rejected = response.use {
-                    if (it.code == 503 && chain.request().header("Accept") == "application/json" &&
-                        chain.request().tag(UnavailableBodyPolicy::class.java) == UnavailableBodyPolicy.BOUNDED_JSON)
+                    val retryAfterMs = it.headers.retryAfterMs()
+                    if (it.code == 503 && (boundedJson || versionedAudio && retryAfterMs == null))
                         featureErrorResponse(it, artwork = false)
-                    else FeatureResponse(it.code, byteArrayOf(), null, it.headers.retryAfterMs())
+                    else FeatureResponse(it.code, byteArrayOf(), null, retryAfterMs)
                 }
                 throw ReadStatus(rejected)
             }
