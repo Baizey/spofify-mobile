@@ -42,6 +42,10 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }
     private val ownerActive = sessions.state.map { (it as? AuthState.Authenticated)?.identity == identity }
         .stateIn(scope, SharingStarted.Eagerly, sessions.isCurrent(identity))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val historyDownloads: Flow<Set<String>?> = combine(ownerActive, storage.ready.flatMapLatest { store ->
+        store?.songs?.map(::storedIds) ?: flowOf(null)
+    }) { active, verified -> verified.takeIf { active && sessions.isCurrent(identity) } }.distinctUntilChanged()
     private val preferences = app.getSharedPreferences("offline-v2-playlists", 0)
     private val preferenceKey = "${identity.origin.length}:${identity.origin}:${identity.accountId}"
     val offlinePlaylists = PlaylistOfflinePreference(scope,

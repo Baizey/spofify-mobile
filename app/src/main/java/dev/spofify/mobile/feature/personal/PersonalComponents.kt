@@ -51,9 +51,10 @@ internal fun PersonalSongRow(
     onQueue: (() -> Unit)? = null,
     gestureBinding: Any = track,
     currentTrack: CurrentTrackCue? = null,
+    availability: String? = "Unavailable".takeUnless { track.hasAudio },
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = "Unavailable".takeUnless { track.hasAudio }, currentTrack = currentTrack, onOpen = onPlay)
+        availability = availability, currentTrack = currentTrack, onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */
@@ -162,6 +163,7 @@ internal fun PersonalSongActions(
     downloadAction: Pair<String, () -> Unit>? = null,
     downloading: Boolean = false,
     queueable: Boolean = playable,
+    onPlayNext: (() -> Unit)? = null,
 ) {
     var adding by remember(track.id) { mutableStateOf(false) }
     val personal by api.replica.view.collectAsState()
@@ -193,6 +195,10 @@ internal fun PersonalSongActions(
                 onDismiss()
                 onQueue()
             } }
+            onPlayNext?.let { next -> item("play-next") { SheetAction("Play next", SpofifyGlyph.Next, queueable) {
+                onDismiss()
+                next()
+            } } }
             item("library") { SheetGroup("Library") }
             if (downloading) item("downloading") { PersonalStatus(true, "Downloading…") }
             downloadAction?.let { (label, action) -> item("download") {

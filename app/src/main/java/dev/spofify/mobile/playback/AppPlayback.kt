@@ -43,6 +43,8 @@ internal class AppPlayback(val controller: AccountChannel,
     fun moveUpcoming(key: Long, after: Long?) { dispatch { moveUpcoming(key, after) } }
     fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null): Boolean =
         presentation.canLoadTrack && dispatch { playTrack(track, context) } == true
+    fun playOrderedTrack(trackId: String, orderedTrackIds: List<String>): Boolean =
+        presentation.canLoadTrack && dispatch { playOrderedTrack(trackId, orderedTrackIds) } == true
     fun playCollection(context: PlaybackContext): Boolean = presentation.canLoadTrack && dispatch { playCollection(context) } == true
     fun queueCollection(context: PlaybackContext, next: Boolean = false): Boolean =
         presentation.canLoadTrack && dispatch { queueCollection(context, next) } == true

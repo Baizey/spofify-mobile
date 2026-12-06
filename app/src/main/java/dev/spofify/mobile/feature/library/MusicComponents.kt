@@ -102,11 +102,15 @@ internal fun MusicRow(
     availability: String? = null,
     currentTrack: CurrentTrackCue? = null,
     onNavigate: NavigateMusic,
+    onMenuPlay: (() -> Unit)? = null,
+    menuBinding: Any? = null,
+    availabilityNote: String? = null,
+    stackAvailability: Boolean = false,
     onOpen: () -> Unit,
 ) {
-    var menu by remember(item.key) { mutableStateOf(false) }
+    var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
     val geometry = MusicRowGeometry(numbered = trackNumber != null)
-    val hasMore = onMore != null || onQueue != null || onPlayNext != null
+    val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null
     val cue = if (item.kind == MusicKind.TRACK) currentTrack?.catalogRow(item.id) ?: TrackRowCue.NONE else TrackRowCue.NONE
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
         excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
@@ -129,7 +133,8 @@ internal fun MusicRow(
                         cue = if (trackNumber == null) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.name.ifBlank { "Unknown title" }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
+                        Text(item.name.ifBlank { "Unknown title" }, maxLines = if (stackAvailability) 2 else 1,
+                            overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
                         val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
@@ -140,14 +145,20 @@ internal fun MusicRow(
                         }
                         MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
                             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, suffix = suffix)
+                        if (stackAvailability && availability != null) {
+                            Text(availability, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        availabilityNote?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    availability?.let {
+                    if (!stackAvailability) availability?.let {
                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (reservePopularity) Spacer(Modifier.width(MusicRowGeometry.POPULARITY_SLOT.dp)
                         .height(MusicRowGeometry.ACTION_SLOT.dp))
-                    Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
+                    if (hasMore || !stackAvailability) Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
                         if (hasMore) {
                             IconButton({ if (onMore != null) onMore() else menu = true }, Modifier.fillMaxSize()) {
                                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${item.name}")
@@ -156,6 +167,7 @@ internal fun MusicRow(
                             DropdownMenu(menu, onDismissRequest = { menu = false },
                                 shape = SpofifySurfaces.panel, containerColor = colors.surface, tonalElevation = 0.dp,
                                 border = BorderStroke(1.dp, colors.outlineVariant)) {
+                                onMenuPlay?.let { play -> DropdownMenuItem(text = { Text("Play now") }, onClick = { menu = false; play() }) }
                                 onQueue?.let { queue -> DropdownMenuItem(text = { Text("Queue") }, onClick = { menu = false; queue() }) }
                                 onPlayNext?.let { next -> DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; next() }) }
                             }

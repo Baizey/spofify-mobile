@@ -1,0 +1,34 @@
+package dev.spofify.mobile.feature.personal
+
+import dev.spofify.mobile.core.playback.PlaybackConnectionState
+import dev.spofify.mobile.core.playback.PlaybackView
+import dev.spofify.mobile.playback.PlayerPresentation
+import org.junit.Assert.*
+import org.junit.Test
+
+class HistoryTrackActionsTest {
+    private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY))
+    private val local = PlayerPresentation(PlaybackView(offline = true, localOutput = true))
+
+    @Test fun explicitOfflineRequiresVerifiedInventoryAndNeverUsesTheOnlinePlayer() {
+        val unknown = HistoryTrackAccess(workOffline = true)
+        assertFalse(unknown.canPlay("track", hasAudio = true, local))
+        assertNull(unknown.badge("track"))
+        val loaded = HistoryTrackAccess(workOffline = true, verifiedDownloads = setOf("downloaded"))
+        assertTrue(loaded.canPlay("downloaded", hasAudio = false, local))
+        assertFalse(loaded.canPlay("downloaded", hasAudio = true, online))
+        assertFalse(loaded.canPlay("not-saved", hasAudio = true, local))
+        assertEquals("Not downloaded", loaded.badge("not-saved"))
+        assertNull(loaded.badge("downloaded"))
+        assertNull(loaded.badge("unresolved", metadataKnown = false))
+    }
+
+    @Test fun onlineUsesItsOwnAudioFactsAndImplicitDisconnectDoesNotInventABadge() {
+        val access = HistoryTrackAccess(verifiedDownloads = setOf("downloaded"))
+        assertTrue(access.canPlay("online-only", hasAudio = true, online))
+        assertFalse(access.canPlay("downloaded", hasAudio = false, online))
+        assertTrue(access.canPlay("downloaded", hasAudio = false, local))
+        assertFalse(access.canPlay("online-only", hasAudio = true, local))
+        assertNull(access.badge("online-only"))
+    }
+}

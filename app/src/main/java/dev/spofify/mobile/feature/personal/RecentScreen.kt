@@ -20,9 +20,9 @@ import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.library.MusicRowGeometry
-import dev.spofify.mobile.feature.library.activateTrackRow
 
 /** History's Recent list: latest occurrence of each recording. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -32,35 +32,32 @@ internal fun RecentScreen(
     loader: ImageLoader,
     playback: AppPlayback?,
     onNavigate: NavigateMusic,
+    access: HistoryTrackAccess = HistoryTrackAccess(),
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: RecentViewModel = viewModel(owner, key = "recent-${System.identityHashCode(api)}",
         factory = viewModelFactory { initializer { RecentViewModel(api) } })
     val state by model.state.collectAsStateWithLifecycle()
     val player = playback?.observe()
-    val ready = player?.canLoadTrack == true
     val currentTrack = player?.currentTrackCue
-    var menu by remember(model) { mutableStateOf<PersonalHistoryEntry?>(null) }
+    var menu by remember(model, state.items) { mutableStateOf<PersonalHistoryEntry?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
-    val send: (() -> Boolean?) -> Unit = { action -> action(); actionError = null }
-    val play: (PersonalHistoryEntry) -> Unit = play@{ entry ->
-        if (!entry.track.hasAudio && player?.view?.offline == true) {
-            actionError = "This song isn’t downloaded."
-            return@play
-        }
-        activateTrackRow(entry.track.id, entry.track.hasAudio && playback?.presentation?.canLoadTrack == true,
-            play = { playback?.playTrack(it) },
+    val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
+    val play: (PersonalHistoryEntry) -> Unit = { entry ->
+        playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
-            notice = { actionError = it })
+            notice = { actionError = it }, access = access)
     }
-    val queue: (PersonalHistoryEntry) -> Unit = { entry ->
-        if (ready && entry.track.hasAudio) send { playback?.queueTrack(PlaybackTrackReference(entry.track.id)) }
+    fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
+        if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation)) {
+            actionError = if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next) == true) null
+                else PLAYBACK_ACTION_UNAVAILABLE
+        }
     }
     LifecycleResumeEffect(model) {
         val watch = model.watch()
         onPauseOrDispose { watch.close() }
     }
-    LaunchedEffect(state.items) { menu = null }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
             val error = state.error ?: actionError ?: player?.error
@@ -74,14 +71,16 @@ internal fun RecentScreen(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(state.items.orEmpty(), key = { it.track.id }) { entry ->
                     PersonalSongRow(entry.track, loader, onNavigate = onNavigate, onPlay = { play(entry) }, onMore = { menu = entry },
-                        onQueue = if (ready && entry.track.hasAudio) ({ queue(entry) }) else null,
-                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack)
+                        onQueue = if (access.canPlay(entry.track.id, entry.track.hasAudio, player)) ({ queue(entry) }) else null,
+                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack,
+                        availability = access.badge(entry.track.id, metadataKnown = !entry.metadataMissing))
                 }
             }
         }
     }
     menu?.let { entry ->
-        PersonalSongActions(api, entry.track, loader, ready && entry.track.hasAudio, metadataMissing = entry.metadataMissing,
-            onPlay = { play(entry) }, onQueue = { queue(entry) }, onNavigate = onNavigate, onDismiss = { menu = null })
+        PersonalSongActions(api, entry.track, loader, access.canPlay(entry.track.id, entry.track.hasAudio, player),
+            metadataMissing = entry.metadataMissing, onPlay = { play(entry) }, onQueue = { queue(entry) },
+            onNavigate = onNavigate, onDismiss = { menu = null }, onPlayNext = { queue(entry, next = true) })
     }
 }

@@ -24,6 +24,7 @@ class AccountChannel(
     private val view = MutableStateFlow(PlaybackView(localOutput = true, offline = true))
     val state = view.asStateFlow()
     private var socket: PlaybackConnection? = null
+    private var orderedTrackPlay = false
     var socketGrant: OnlineGrant? = null
         private set
     private var worker: Job? = null
@@ -182,6 +183,7 @@ class AccountChannel(
         worker?.cancel()
         socket?.close()
         socket = null
+        orderedTrackPlay = false
         if (online) detach(false)
         this.deviceId = deviceId
         connection = PlaybackConnectionState.CONNECTING
@@ -255,6 +257,7 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
+        orderedTrackPlay = false
         socketGrant = null
         personalSync = false
         val fallback = if (!replaced && !retainedLocal && online && !isOwner()) {
@@ -305,6 +308,8 @@ class AccountChannel(
         val routineSync = personalSync && !desynced && previouslyOnline && !generationChanged &&
             nextRevision == revision && next == old && nextOwner == owner && bindingId == connectionId
         personalSync = false
+        orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
+        if (initial) engine.cancelOrderedPlay()
         if (routineSync) {
             // A personal freshness check also echoes the canonical player. The unchanged echo
             // does not reject a local EOF or conditional action still waiting to be reflected.
@@ -768,6 +773,19 @@ class AccountChannel(
     }
     fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null) =
         issue(fields("type" to "play", "selection" to selection(track, context)), context, track) { engine.playTrack(track, context) }
+    /** Play an exact catalog row from an ordered list, with no collection identity. */
+    fun playOrderedTrack(trackId: String, orderedTrackIds: List<String>): Boolean {
+        val ids = orderedTrackIds.toList()
+        if (ids.size !in 1..100 || ids.any(String::isEmpty) || trackId !in ids || ids.toSet().size != ids.size) return false
+        val track = PlaybackTrackReference(trackId)
+        // The usual single-track preview identifies the requested row. Only the server
+        // hydrates the online queue, and its canonical echo need not repeat these IDs.
+        val selected = selection(track, null)
+        val wireSelection = if (online && orderedTrackPlay && socket?.let { it.isOpen && !it.superseded } == true)
+            JsonObject(selected + ("orderedTrackIds" to JsonArray(ids.map(::JsonPrimitive)))) else selected
+        return issue(fields("type" to "play", "selection" to wireSelection)) { engine.playOrderedTrack(trackId, ids) }
+    }
+
     fun playCollection(context: PlaybackContext, shuffle: Boolean = false) = issue(buildJsonObject {
         put("type", "play"); put("selection", selection(null, context)); put("shuffle", shuffle)
         if (shuffle) put("seed", kotlin.random.Random.nextLong(1L shl 32))
@@ -786,6 +804,7 @@ class AccountChannel(
         worker?.cancel()
         socket?.close()
         socket = null
+        orderedTrackPlay = false
         engine.retire()
         nativeView.cancel()
         ticker.cancel()

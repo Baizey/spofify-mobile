@@ -63,7 +63,9 @@ class AccountChannelTest {
     }
 
     private class Fixture(val test: TestScope, confirmedPlaylist: (String) -> Boolean = { true },
-        revalidate: (String, String?, String) -> Boolean = { _, _, _ -> false }) {
+        revalidate: (String, String?, String) -> Boolean = { _, _, _ -> false },
+        localRows: (PlaybackTrackReference?, PlaybackContext?) -> LocalPlaybackRows? = { _, _ -> LocalPlaybackRows(rows) },
+        checkAudio: suspend (PlaybackTrack, () -> Boolean) -> Boolean = { _, allowed -> allowed() }) {
         val audio = Audio()
         var socket = Socket()
         var opens = 0
@@ -78,18 +80,22 @@ class AccountChannelTest {
             delay(upgradeDelay)
             socket
         }, audio, test.backgroundScope, clock, library = object : LocalPlaybackLibrary {
-            override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = isAuthorized()
-            override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = LocalPlaybackRows(rows)
+            override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = checkAudio(track, isAuthorized)
+            override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = localRows(track, context)
         }, canPlaySharedPlaylist = confirmedPlaylist, canRevalidateManualOccurrence = revalidate)
         val view get() = channel.state.value
         fun connect() { channel.connect("Phone", "self"); test.runCurrent() }
         fun snapshot(owner: String? = "self", generation: Long = 1, revision: Long = 1,
-            cursor: AccountCursor = first, observation: AccountObservation? = null, connection: String = "socket-1") {
-            snapshot(AccountState(rows, cursor, "off", false), owner, generation, revision, observation, connection)
+            cursor: AccountCursor = first, observation: AccountObservation? = null, connection: String = "socket-1",
+            orderedTrackPlay: JsonElement? = null) {
+            snapshot(AccountState(rows, cursor, "off", false), owner, generation, revision, observation, connection, orderedTrackPlay)
         }
         fun snapshot(player: AccountState, owner: String? = "self", generation: Long = 1, revision: Long = 1,
-            observation: AccountObservation? = null, connection: String = "socket-1") {
-            val optional = observation?.let { arrayOf("observation" to encode(it)) } ?: emptyArray()
+            observation: AccountObservation? = null, connection: String = "socket-1", orderedTrackPlay: JsonElement? = null) {
+            val optional = buildList {
+                observation?.let { add("observation" to encode(it)) }
+                orderedTrackPlay?.let { add("orderedTrackPlay" to it) }
+            }.toTypedArray()
             socket.frame("type" to "snapshot", "sessionId" to "room", "connectionId" to connection,
                 "revision" to revision, "owner" to encode(AccountOwner(generation, owner)),
                 "devices" to encode(listOf(AccountDevice("self", "Phone", true), AccountDevice("other", "Other", true))),
@@ -110,6 +116,252 @@ class AccountChannelTest {
             test.runCurrent()
         }
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
+    }
+
+    @Test fun orderedTrackPlayNegotiatesExactWireAndNeverLeaksIntoOrdinaryCommands() = runTest {
+        val f = Fixture(this)
+        val ids = listOf("A", " b ", "B") // Exact strings; no case-folding or trimming.
+        val selected = fields("kind" to "track", "track" to fields("id" to " b "))
+        fun latest() = f.socket.commands().last().action.getValue("selection").jsonObject
+        f.connect(); f.snapshot(owner = "other", orderedTrackPlay = JsonPrimitive("true"))
+        assertTrue(f.channel.playOrderedTrack(" b ", ids))
+        assertEquals(selected, latest())
+        f.snapshot(owner = "other", orderedTrackPlay = JsonPrimitive(true))
+        assertTrue(f.channel.playOrderedTrack(" b ", ids))
+        assertEquals(JsonObject(selected + fields("orderedTrackIds" to encode(ids))), latest())
+        assertEquals(setOf("type", "selection"), f.socket.commands().last().action.keys)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference(" b ")))
+        assertEquals(selected, latest())
+        for (next in listOf(false, true)) {
+            assertTrue(f.channel.queueTrack(PlaybackTrackReference(" b "), next = next))
+            assertEquals(selected, latest())
+            assertEquals(if (next) "next" else "low", f.socket.commands().last().action.string("placement"))
+        }
+        assertTrue(f.channel.playCollection(PlaybackContext("playlist", "P", "Playlist")))
+        assertFalse("orderedTrackIds" in latest())
+        for (invalid in listOf(emptyList(), listOf("A", "B"), listOf(" b ", " b "), listOf(" b ", ""),
+            listOf(" b ") + List(100) { "id-$it" })) {
+            val sent = f.socket.commands().size
+            assertFalse(f.channel.playOrderedTrack(" b ", invalid))
+            assertEquals(sent, f.socket.commands().size)
+        }
+        assertTrue(f.channel.syncPersonal())
+        f.snapshot(owner = "other") // Routine snapshot without the flag revokes it on this binding.
+        assertTrue(f.channel.playOrderedTrack(" b ", ids))
+        assertEquals(selected, latest())
+        f.snapshot(owner = "other", orderedTrackPlay = JsonPrimitive(true))
+        f.socket.replaced = true
+        f.disconnect()
+        assertFalse(f.channel.playOrderedTrack(" b ", ids))
+        f.channel.setOffline(false)
+        f.connect(); f.snapshot(owner = "other", connection = "socket-2")
+        assertTrue(f.channel.playOrderedTrack(" b ", ids))
+        assertEquals(selected, latest())
+    }
+
+    @Test fun canonicalTrackEchoReflectsOrderedPlayByIdAndLateNextCannotAdvanceItsNewVisit() = runTest {
+        val owner = Fixture(this)
+        val controller = Fixture(this)
+        owner.connect(); owner.snapshot()
+        controller.connect(); controller.snapshot(owner = "remote-output", connection = "controller", orderedTrackPlay = JsonPrimitive(true))
+        assertTrue(controller.channel.next())
+        val lateNext = controller.socket.commands().last()
+        assertTrue(controller.channel.playOrderedTrack("B", listOf("A", "B", "C")))
+        val submitted = controller.socket.commands().last()
+        assertEquals(AccountBasis("room", 1, 1, "first", 1), submitted.basis)
+        assertEquals("B", controller.view.current?.id)
+        assertFalse(controller.channel.next()) // The speculative visit cannot address the outgoing row.
+
+        // The server echoed the exact track choice and ID, not its inbound-only ordered input.
+        val echo = submitted.copy(action = fields("type" to "play", "selection" to
+            fields("kind" to "track", "track" to fields("id" to "B"))))
+        val playable = listOf(rows.first().copy(id = "B", key = 21), rows.last().copy(id = "A", key = 22))
+        val replacement = AccountDelta(AccountQueueEdit("replace", playable), AccountCursor(21, "B-visit", 0, true))
+        for (reader in listOf(owner, controller)) {
+            reader.delta(2, replacement, echo)
+            assertEquals(listOf("B", "A"), reader.view.queue.map { it.id })
+            assertEquals(21L, reader.view.current?.key)
+            assertNull(reader.view.snapshot?.state?.context)
+            assertTrue(reader.socket.open)
+        }
+        owner.execute(lateNext, revision = 2)
+        assertEquals(listOf("duplicate", "B"), owner.audio.starts.map { it.trackId })
+        assertTrue(controller.audio.starts.isEmpty())
+        assertEquals("stale", owner.socket.report().getValue("settlements").jsonArray.single().jsonObject.string("status"))
+        assertEquals("B", owner.view.current?.id)
+        assertTrue(controller.channel.next())
+        assertEquals(AccountBasis("room", 1, 2, "B-visit", 21, 22), controller.socket.commands().last().basis)
+    }
+
+    @Test fun rejectedOrderedPlayRestoresTheUnchangedConfirmedQueue() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(orderedTrackPlay = JsonPrimitive(true))
+        val old = f.view.queue
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C")))
+        f.result(f.socket.commands().last(), "unavailable", 1)
+        assertEquals(old, f.view.queue)
+        assertEquals(1L, f.view.current?.key)
+        assertEquals(listOf("duplicate"), f.audio.starts.map { it.trackId })
+    }
+
+    @Test fun manualOfflineOrderedPlayUsesPlaylistRotationAndKeepsQueueWhenSelectedIsMissing() = runTest {
+        val ids = listOf("A", "B", "C")
+        val indexed = ids.toMutableSet()
+        val available = indexed.toMutableSet()
+        fun row(id: String) = rows.first().copy(id = id, key = 0, order = 0)
+        val scans = mutableListOf<String>()
+        val f = Fixture(this, localRows = { track, context ->
+            when {
+                context?.id == "playlist" -> LocalPlaybackRows(ids.map(::row), 1)
+                track?.id in indexed -> LocalPlaybackRows(listOf(row(requireNotNull(track).id)))
+                else -> null
+            }
+        }, checkAudio = { track, allowed -> scans += track.id; allowed() && track.id in available })
+        f.channel.setOffline(true)
+        f.channel.setRepeat("all")
+        val playlist = PlaybackContext("playlist", "playlist", "Synthetic playlist")
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("B"), playlist)); runCurrent()
+        val playlistOrder = f.view.queue.map { it.id }
+        assertTrue(f.channel.setShuffle(true))
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        fun order() = f.view.queue.map { it.id }
+        assertEquals(listOf("B", "C", "A"), order())
+        assertEquals(playlistOrder, order())
+        assertFalse(f.view.snapshot!!.state.shuffle)
+        assertEquals("all", f.view.snapshot!!.state.repeat)
+        assertTrue(f.view.queue.all { it.playbackContext == null })
+        available.remove("C") // Indexed, but the file is absent before admission.
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        assertEquals(listOf("B", "A"), order())
+        available.add("C")
+        indexed.remove("C")
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        assertEquals(listOf("B", "A"), order())
+        val prior = f.view.snapshot?.state
+        val starts = f.audio.starts.toList()
+        assertFalse(f.channel.playOrderedTrack("C", ids))
+        available.remove("B") // Still indexed: the per-file rescan, not the index, catches this.
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        assertEquals(prior, f.view.snapshot?.state)
+        assertEquals(starts, f.audio.starts)
+        assertEquals("B", scans.last())
+
+        indexed.add("C")
+        available.add("B")
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        available.remove("C") // A file can disappear after the queue is admitted.
+        f.audio.eof(48.0); runCurrent()
+        assertEquals(listOf("C", "A"), scans.takeLast(2))
+        assertEquals(listOf("B", "A"), f.audio.starts.takeLast(2).map { it.trackId })
+        assertEquals(0, f.opens)
+        assertTrue(f.socket.sent.isEmpty())
+    }
+
+    @Test fun selectedDownloadThatDisappearsDuringNeighborScanKeepsThePlayingQueue() = runTest {
+        val available = mutableSetOf("old", "A", "B", "C")
+        val neighborStarted = CompletableDeferred<Unit>()
+        val scanNeighbor = CompletableDeferred<Unit>()
+        val f = Fixture(this, localRows = { ref, _ ->
+            ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+        }, checkAudio = { track, allowed ->
+            if (track.id == "C") {
+                neighborStarted.complete(Unit)
+                scanNeighbor.await()
+            }
+            allowed() && track.id in available
+        })
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+        val prior = f.view.snapshot?.state
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        assertTrue(neighborStarted.isCompleted)
+        available.remove("B")
+        scanNeighbor.complete(Unit); runCurrent()
+        assertEquals(prior, f.view.snapshot?.state)
+        assertEquals(listOf("old"), f.audio.starts.map { it.trackId })
+        assertEquals(0, f.opens)
+    }
+
+    @Test fun bothOfflineEnqueuePlacementsRefuseWhileOrderedAdmissionIsPending() = runTest {
+        val neighborStarted = CompletableDeferred<Unit>()
+        val scanNeighbor = CompletableDeferred<Unit>()
+        val f = Fixture(this, localRows = { ref, _ ->
+            ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+        }, checkAudio = { track, allowed ->
+            if (track.id == "C") { neighborStarted.complete(Unit); scanNeighbor.await() }
+            allowed()
+        })
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        assertTrue(neighborStarted.isCompleted)
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("append")))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("next"), next = true))
+        assertEquals(listOf("old"), f.view.queue.map { it.id })
+        assertTrue(f.channel.setRepeat("all")) // A later repeat change follows the replacement.
+        scanNeighbor.complete(Unit); runCurrent()
+        assertEquals(listOf("B", "C", "A"), f.view.queue.map { it.id })
+        assertEquals("all", f.view.snapshot?.state?.repeat)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("append")))
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("next"), next = true))
+        runCurrent()
+        assertEquals(listOf("B", "next", "C", "A", "append"), f.view.queue.map { it.id })
+        assertEquals(0, f.opens)
+    }
+
+    @Test fun explicitEditsToVisibleOfflineQueueSupersedePendingOrderedPlay() = runTest {
+        for (command in listOf("remove", "move", "clear", "shuffle")) {
+            val neighborStarted = CompletableDeferred<Unit>()
+            val scanNeighbor = CompletableDeferred<Unit>()
+            val f = Fixture(this, localRows = { ref, _ ->
+                ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+            }, checkAudio = { track, allowed ->
+                if (track.id == "C") { neighborStarted.complete(Unit); scanNeighbor.await() }
+                allowed()
+            })
+            f.channel.setOffline(true)
+            assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+            assertTrue(f.channel.queueTrack(PlaybackTrackReference("first")))
+            assertTrue(f.channel.queueTrack(PlaybackTrackReference("second"))); runCurrent()
+            val queue = f.view.queue
+            assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+            assertTrue(neighborStarted.isCompleted)
+            assertTrue(when (command) {
+                "remove" -> f.channel.remove(queue[1].key)
+                "move" -> f.channel.moveUpcoming(queue[2].key, after = null)
+                "clear" -> f.channel.clearUpcoming()
+                else -> f.channel.setShuffle(true)
+            })
+            runCurrent()
+            val edited = f.view.snapshot?.state
+            val expected = when (command) {
+                "remove" -> listOf("old", "second")
+                "move" -> listOf("old", "second", "first")
+                "clear" -> listOf("old")
+                else -> null
+            }
+            if (expected != null) assertEquals(expected, f.view.queue.map { it.id })
+            else assertTrue(edited?.shuffle == true)
+            scanNeighbor.complete(Unit); runCurrent()
+            assertEquals(command, edited, f.view.snapshot?.state)
+            assertEquals(listOf("old"), f.audio.starts.map { it.trackId })
+            assertEquals(0, f.opens)
+            f.channel.close()
+        }
+    }
+
+    @Test fun suspendedOfflineAdmissionCannotReplaceAnOnlineOrNewerVisit() = runTest {
+        val scan = CompletableDeferred<Unit>()
+        val f = Fixture(this, localRows = { ref, _ -> ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) } },
+            checkAudio = { track, allowed -> if (track.id == "B") scan.await(); allowed() })
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("newer"))); runCurrent()
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        f.connect(); f.snapshot()
+        scan.complete(Unit); runCurrent()
+        assertEquals(listOf("newer"), f.audio.starts.map { it.trackId })
+        assertEquals("newer", f.view.current?.id) // Recovered socket preserves only the existing local visit.
+        assertTrue(f.view.isolatedOutput)
     }
 
     @Test fun personalUnavailableDoesNotDisconnectOrStopCatalogCommands() = runTest {

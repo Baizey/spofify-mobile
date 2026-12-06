@@ -3,8 +3,8 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.personal.*
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -12,87 +12,65 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CalendarHistorySourceTest {
-    @Test fun onlyVisibleOnlineRequestsAndExactBucketLastGoodIncludingSuccessfulEmpty() = runTest {
+    @Test fun onlyVisibleRankTabsReadAndExactBucketRetainsLastGoodUntilSuccessfulEmpty() = runTest {
         val f = Fixture(this)
-        assertEquals(0, f.reads)
-        assertNull(f.snapshot().result)
+        f.selection.value = TopSelection(tab = HistoryTab.RECENT)
         val watch = f.watch()
-        assertEquals(1, f.reads)
+        assertTrue(f.requested.isEmpty())
+        f.tab(HistoryTab.TOP)
+        assertEquals(HistoryTopKey(null, HistoryTopKind.TRACKS, "UTC"), f.requested.single())
         assertEquals(9L, f.snapshot().result?.totalPlays)
         watch.cancelAndJoin()
         f.result = CompletableDeferred()
         f.watch()
         assertEquals(9L, f.snapshot().result?.totalPlays)
-        f.selection.value = TopSelection(kind = HistoryTopKind.ARTISTS)
+        f.selection.value = f.selection.value.copy(kind = HistoryTopKind.ARTISTS)
         runCurrent()
         assertNull(f.snapshot().result)
-        f.selection.value = TopSelection()
+        f.selection.value = f.selection.value.copy(kind = HistoryTopKind.TRACKS)
         runCurrent()
         assertEquals(9L, f.snapshot().result?.totalPlays)
         f.result!!.complete(0)
         runCurrent()
         assertEquals(0L, f.snapshot().result?.totalPlays)
-        sessionsOffline(f)
-        val requestCount = f.requested.size
-        assertEquals(TopStatus.OFFLINE, f.snapshot().status)
-        assertEquals(0L, f.snapshot().result?.totalPlays)
-        f.selection.value = TopSelection(fixedPeriod = HistoryPeriod(2026, 1))
-        runCurrent()
-        assertNull(f.snapshot().result)
-        assertEquals(requestCount, f.requested.size)
-        assertEquals(2, f.reads)
+        f.tab(HistoryTab.RECENT)
+        assertEquals(4, f.requested.size)
     }
 
-    @Test fun periodControlsReachArbitraryMonthsAndYearsAndStopAtAccountPresent() = runTest {
-        val f = Fixture(this, Instant.parse("2026-01-01T04:30:00Z"))
-        f.serverPrefs = HistoryPreferences("America/New_York", 1)
+    @Test fun calendarNavigationPreservesRankAndCalendarAcrossTopAndRecent() = runTest {
+        val f = Fixture(this, Instant.parse("2026-01-01T04:30:00Z"), ZoneId.of("America/New_York"))
+        f.selection.value = TopSelection(tab = HistoryTab.MONTH, kind = HistoryTopKind.GENRES)
         f.watch()
-        fun step(earlier: Boolean) {
-            val view = f.snapshot()
-            f.selection.value = view.selection.move(earlier, requireNotNull(view.currentMonth))
-            runCurrent()
-        }
-        fun unit(target: HistoryUnit) {
-            val view = f.snapshot()
-            f.selection.value = view.selection.changeUnit(target, view.currentMonth)
-            runCurrent()
-        }
         assertEquals(HistoryPeriod(2025, 12), f.snapshot().period)
         assertFalse(f.snapshot().canGoLater)
-        step(earlier = false)
+        f.step(earlier = false)
         assertEquals(1, f.requested.size)
-        repeat(2) { step(earlier = true) }
+        repeat(2) { f.step(earlier = true) }
         assertEquals(HistoryPeriod(2025, 10), f.requested.last().period)
-        assertTrue(f.snapshot().canGoLater)
-        unit(HistoryUnit.YEAR)
-        assertEquals(HistoryPeriod(2025), f.requested.last().period)
-        repeat(2) { step(earlier = true) }
-        assertEquals(HistoryPeriod(2023), f.requested.last().period)
-        unit(HistoryUnit.MONTH)
-        assertEquals(HistoryPeriod(2023, 12), f.requested.last().period)
-        repeat(9) { step(earlier = true) }
-        assertEquals(HistoryPeriod(2023, 3), f.requested.last().period)
-        unit(HistoryUnit.YEAR)
-        assertEquals(HistoryPeriod(2023), f.requested.last().period)
-        repeat(3) { step(earlier = false) }
-        assertEquals(HistoryPeriod(2025), f.snapshot().period)
+        f.tab(HistoryTab.TOP)
+        assertNull(f.snapshot().period)
+        assertEquals("all", f.requested.last().wirePeriod)
+        f.tab(HistoryTab.RECENT)
+        f.tab(HistoryTab.MONTH)
+        assertEquals(HistoryPeriod(2025, 10), f.snapshot().period)
+        f.tab(HistoryTab.YEAR)
         assertNull(f.selection.value.fixedPeriod)
-        assertFalse(f.snapshot().canGoLater)
-        unit(HistoryUnit.MONTH)
-        assertEquals(HistoryPeriod(2025, 12), f.snapshot().period)
+        assertEquals(HistoryPeriod(2025), f.requested.last().period)
+        repeat(2) { f.step(earlier = true) }
+        assertEquals(HistoryPeriod(2023), f.requested.last().period)
+        f.tab(HistoryTab.MONTH)
+        assertEquals(HistoryPeriod(2023, 12), f.requested.last().period)
+        assertEquals(HistoryTopKind.GENRES, f.requested.last().kind)
+        val future = f.selection.value.choosePeriod(HistoryPeriod(2026, 1), requireNotNull(f.snapshot().currentMonth))
+        assertEquals(f.selection.value, future)
     }
 
-    @Test fun monthToPresentYearKeepsFollowingNewYearInTheAccountZone() = runTest {
-        val f = Fixture(this, Instant.parse("2026-01-01T04:59:00Z"))
-        f.serverPrefs = HistoryPreferences("America/New_York", 1)
-        f.selection.value = TopSelection(fixedPeriod = HistoryPeriod(2025, 11))
+    @Test fun monthToPresentYearKeepsFollowingNewYearInTheDeviceZone() = runTest {
+        val f = Fixture(this, Instant.parse("2026-01-01T04:59:00Z"), ZoneId.of("America/New_York"))
+        f.selection.value = TopSelection(tab = HistoryTab.MONTH, fixedPeriod = HistoryPeriod(2025, 11))
         f.watch()
-        val currentMonth = requireNotNull(f.snapshot().currentMonth)
-        assertEquals(HistoryPeriod(2025, 12), currentMonth)
-        assertEquals(HistoryPeriod(2024), TopSelection(fixedPeriod = HistoryPeriod(2024, 11))
-            .changeUnit(HistoryUnit.YEAR, currentMonth).fixedPeriod)
-        f.selection.value = f.selection.value.changeUnit(HistoryUnit.YEAR, currentMonth)
-        runCurrent()
+        assertEquals(HistoryPeriod(2025, 12), f.snapshot().currentMonth)
+        f.tab(HistoryTab.YEAR)
         assertNull(f.selection.value.fixedPeriod)
         assertEquals(HistoryPeriod(2025), f.requested.last().period)
         f.instant = Instant.parse("2026-01-01T05:00:00Z")
@@ -101,27 +79,42 @@ class CalendarHistorySourceTest {
         assertEquals(HistoryPeriod(2026), f.snapshot().period)
         assertEquals(HistoryPeriod(2026), f.requested.last().period)
         assertFalse(f.snapshot().canGoLater)
+        f.tab(HistoryTab.MONTH)
+        assertEquals(HistoryPeriod(2026, 1), f.snapshot().period)
     }
 
-    @Test fun historicalSelectionStaysPinnedAtRolloverAndWhenAccountZoneChanges() = runTest {
-        val f = Fixture(this, Instant.parse("2026-03-01T04:30:00Z"))
+    @Test fun zoneChangesCancelOldReadsAndInvalidateCacheWithoutMovingThePinnedPeriod() = runTest {
+        val f = Fixture(this, Instant.parse("2026-04-01T03:59:59Z"), ZoneId.of("America/New_York"))
         val fixed = HistoryPeriod(2024, 3)
-        f.serverPrefs = HistoryPreferences("America/New_York", 1)
-        f.selection.value = TopSelection(fixedPeriod = fixed)
-        f.watch()
-        assertEquals(HistoryPeriod(2026, 2), f.snapshot().currentMonth)
-        assertEquals(fixed, f.requested.single().period)
-        f.instant = Instant.parse("2026-04-01T03:59:59Z")
-        advanceTimeBy(60_000)
-        runCurrent()
+        f.selection.value = TopSelection(tab = HistoryTab.MONTH, fixedPeriod = fixed)
+        val firstWatch = f.watch()
         assertEquals(HistoryPeriod(2026, 3), f.snapshot().currentMonth)
-        assertEquals(fixed, f.snapshot().period)
-        assertEquals(1, f.requested.size)
-        f.edits.emit(HistoryZoneEdit("UTC", f.serverPrefs))
+        assertEquals(fixed, f.requested.single().period)
+        assertNotNull(f.snapshot().result)
+        firstWatch.cancelAndJoin()
+        val oldFetch = CompletableDeferred<Long>()
+        f.result = oldFetch
+        f.watch()
+        assertNotNull(f.snapshot().result)
+        f.zone = ZoneId.of("GMT+05:30")
+        f.result = CompletableDeferred()
+        f.source.clockChanged()
         runCurrent()
+        assertEquals(1, f.cancelledReads)
+        oldFetch.complete(99L)
+        runCurrent()
+        assertNull(f.snapshot().result)
         assertEquals(HistoryPeriod(2026, 4), f.snapshot().currentMonth)
+        assertEquals(HistoryTopKey(fixed, HistoryTopKind.TRACKS, "+05:30"), f.requested.last())
         assertEquals(fixed, f.snapshot().period)
-        assertEquals(HistoryTopKey(fixed, HistoryTopKind.TRACKS, "UTC"), f.requested.last())
+        f.result!!.complete(6L)
+        runCurrent()
+        assertEquals(6L, f.snapshot().result?.totalPlays)
+        f.zone = ZoneId.of("America/New_York")
+        f.result = CompletableDeferred()
+        f.source.clockChanged()
+        runCurrent()
+        assertNull(f.snapshot().result) // a zone transition invalidates prior rows, even when returning to that zone
     }
 
     @Test fun knownClearCancelsAnInFlightReadAndInvalidatesAcrossKinds() = runTest {
@@ -146,53 +139,25 @@ class CalendarHistorySourceTest {
         assertEquals(0L, f.snapshot().result?.totalPlays)
     }
 
-    @Test fun preferenceConflictGetsFreshZoneWithoutWriteReplayAndRekeysCalendar() = runTest {
+    @Test fun missingApiStopsPermanentlyWhileTransientReadRetriesOnce() = runTest {
         val f = Fixture(this)
-        f.watch()
-        assertEquals(HistoryPeriod(2026, 3), f.requested.single().period)
-        val prior = f.snapshot().preferences!!
-        f.serverPrefs = HistoryPreferences("America/Los_Angeles", 2)
-        f.result = CompletableDeferred()
-        f.edits.emit(HistoryZoneEdit("Asia/Tokyo", prior))
-        runCurrent()
-        assertEquals(listOf("Asia/Tokyo" to 1L), f.writes)
-        assertEquals(2, f.reads)
-        assertEquals(f.serverPrefs, f.snapshot().preferences)
-        assertEquals(HistoryZoneNotice.CHANGED_ELSEWHERE, f.snapshot().zoneNotice)
-        assertEquals(HistoryPeriod(2026, 2), f.requested.last().period)
-        assertNull(f.snapshot().result)
-        f.result!!.complete(4)
-        runCurrent()
-        f.edits.emit(HistoryZoneEdit("Asia/Tokyo", f.serverPrefs))
-        runCurrent()
-        assertEquals(listOf("Asia/Tokyo" to 1L, "Asia/Tokyo" to 2L), f.writes)
-        assertEquals(HistoryPreferences("Asia/Tokyo", 3), f.snapshot().preferences)
-        assertEquals(HistoryPeriod(2026, 3), f.requested.last().period)
-        assertEquals(2, f.reads)
-    }
-
-    @Test fun missingApiStopsPermanentlyWhileTransientTopReadRetriesOnce() = runTest {
-        val f = Fixture(this)
-        f.preferencesFailure = HistoryCalendarHttpFailure(404, null)
+        f.topFailure = HistoryCalendarHttpFailure(404, null)
         val hidden = f.watch()
         advanceTimeBy(3000)
         assertEquals(TopStatus.UNAVAILABLE, f.snapshot().status)
-        assertEquals(1, f.reads)
-        assertTrue(f.requested.isEmpty())
+        assertEquals(1, f.requested.size)
+        assertNotNull(f.sessions.onlineGrant.value)
         hidden.cancelAndJoin()
-        f.preferencesFailure = null
         f.topFailure = HistoryCalendarHttpFailure(503, 800)
         f.watch()
-        assertEquals(1, f.requested.size)
+        assertEquals(2, f.requested.size)
         advanceTimeBy(799)
         runCurrent()
-        assertEquals(1, f.requested.size)
+        assertEquals(2, f.requested.size)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(2, f.requested.size)
         advanceTimeBy(3000)
-        assertEquals(2, f.requested.size)
-        assertEquals(TopStatus.UNAVAILABLE, f.snapshot().status)
+        assertEquals(3, f.requested.size)
     }
 
     @Test fun retiringGrantCancelsReadsAndAccountSwitchWhileOfflineCannotExposeCache() = runTest {
@@ -203,25 +168,23 @@ class CalendarHistorySourceTest {
         watch.cancelAndJoin()
         f.result = CompletableDeferred()
         f.watch()
-        assertEquals(2, f.requested.size)
-        sessionsOffline(f)
-        assertEquals(1, f.cancelledReads)
-        assertEquals(cached, f.snapshot().result)
-        f.sessions.useManualLogin()
-        f.sessions.signIn(f.origin, "Other", "unused")
-        runCurrent()
-        assertNull(f.snapshot().result)
-        assertNull(f.snapshot().preferences)
-        assertEquals(2, f.requested.size)
-    }
-
-    private suspend fun TestScope.sessionsOffline(f: Fixture) {
         f.sessions.setManualOffline(true)
         runCurrent()
+        assertEquals(1, f.cancelledReads)
+        assertEquals(TopStatus.OFFLINE, f.snapshot().status)
+        assertEquals(cached, f.snapshot().result)
+        f.tab(HistoryTab.MONTH)
+        assertNull(f.snapshot().result)
+        assertEquals(2, f.requested.size)
+        f.sessions.useManualLogin()
+        f.sessions.signIn(f.origin, "Other", "unused")
+        f.tab(HistoryTab.TOP)
+        assertNull(f.snapshot().result)
+        assertEquals(2, f.requested.size)
     }
 
     private class Fixture(private val test: TestScope,
-        var instant: Instant = Instant.parse("2026-03-01T04:30:00Z")) : HistoryCalendarApi {
+        var instant: Instant = Instant.parse("2026-03-01T04:30:00Z"), var zone: ZoneId = ZoneId.of("UTC")) : HistoryCalendarApi {
         val origin = "https://history.example"
         private val summary = SessionSummary("one", "Listener", "user", "csrf-one")
         private val store = StoredSession(origin, "__Host-spofify_session=one; Path=/; Secure; HttpOnly", summary, null)
@@ -248,29 +211,27 @@ class CalendarHistorySourceTest {
         })
         val source: CalendarHistorySource
         val selection = MutableStateFlow(TopSelection())
-        val edits = MutableSharedFlow<HistoryZoneEdit>(extraBufferCapacity = 1)
         val requested = mutableListOf<HistoryTopKey>()
-        val writes = mutableListOf<Pair<String, Long>>()
-        var serverPrefs = HistoryPreferences("UTC", 1)
-        var reads = 0
         var cancelledReads = 0
         var result: CompletableDeferred<Long>? = null
         var topFailure: Exception? = null
-        var preferencesFailure: Exception? = null
 
         init {
             sessions.start()
             test.runCurrent()
             val identity = requireNotNull(sessions.onlineGrant.value).identity
-            source = CalendarHistorySource(identity, sessions, this, clock = { instant }, io = dispatcher)
+            source = CalendarHistorySource(identity, sessions, this, clock = { instant }, deviceZone = { zone }, io = dispatcher)
         }
 
         fun snapshot() = source.snapshot(selection.value)
-        fun watch(): Job = test.backgroundScope.launch(dispatcher) { source.watch(selection, edits) }.also { test.runCurrent() }
-        override suspend fun preferences(grant: OnlineGrant): HistoryPreferences {
-            reads++
-            preferencesFailure?.let { throw it }
-            return serverPrefs
+        fun watch(): Job = test.backgroundScope.launch(dispatcher) { source.watch(selection) }.also { test.runCurrent() }
+        fun tab(tab: HistoryTab) {
+            selection.value = selection.value.changeTab(tab, snapshot().currentMonth)
+            test.runCurrent()
+        }
+        fun step(earlier: Boolean) {
+            selection.value = selection.value.move(earlier, requireNotNull(snapshot().currentMonth))
+            test.runCurrent()
         }
 
         override suspend fun top(grant: OnlineGrant, key: HistoryTopKey): HistoryTopResult {
@@ -280,13 +241,10 @@ class CalendarHistorySourceTest {
                 cancelledReads++
                 throw cancelled
             }
-            return HistoryTopResult(key, instant, instant.plusSeconds(86400), instant, total, emptyList())
-        }
-
-        override suspend fun setTimeZone(grant: OnlineGrant, timeZone: String, expectedRevision: Long): HistoryPreferences? {
-            writes += timeZone to expectedRevision
-            if (serverPrefs.revision != expectedRevision) return null
-            return HistoryPreferences(timeZone, expectedRevision + 1).also { serverPrefs = it }
+            val period = key.period
+            val zone = ZoneId.of(key.timeZone)
+            return HistoryTopResult(key, period?.firstDay?.atStartOfDay(zone)?.toInstant(),
+                period?.endDay?.atStartOfDay(zone)?.toInstant(), instant, total, emptyList())
         }
     }
 }
