@@ -22,7 +22,6 @@ import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.library.MusicRowGeometry
-import dev.spofify.mobile.feature.library.activateTrackRow
 
 /** History's Recent list: latest occurrence of each recording. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -42,19 +41,17 @@ internal fun RecentScreen(
     val currentTrack = player?.currentTrackCue
     var menu by remember(model) { mutableStateOf<PersonalHistoryEntry?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
-    val send: (() -> Boolean?) -> Unit = { action -> action(); actionError = null }
-    val play: (PersonalHistoryEntry) -> Unit = play@{ entry ->
-        if (!entry.track.hasAudio && player?.view?.offline == true) {
-            actionError = "This song isn’t downloaded."
-            return@play
-        }
-        activateTrackRow(entry.track.id, entry.track.hasAudio && playback?.presentation?.canLoadTrack == true,
-            play = { playback?.playTrack(it) },
+    val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
+    val play: (PersonalHistoryEntry) -> Unit = { entry ->
+        playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
             notice = { actionError = it })
     }
     val queue: (PersonalHistoryEntry) -> Unit = { entry ->
-        if (ready && entry.track.hasAudio) send { playback?.queueTrack(PlaybackTrackReference(entry.track.id)) }
+        if (ready && entry.track.hasAudio) {
+            playback.queueTrack(PlaybackTrackReference(entry.track.id))
+            actionError = null
+        }
     }
     LifecycleResumeEffect(model) {
         val watch = model.watch()
