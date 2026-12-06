@@ -16,27 +16,30 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.cache.CacheOptions
-import dev.spofify.mobile.core.cache.MusicStorageUsage
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.designsystem.SpofifySwitchIndicator
 import dev.spofify.mobile.playback.AutomaticMusicCache
 import dev.spofify.mobile.playback.CacheClearState
+import dev.spofify.mobile.playback.MusicStorageStatus
 
 @Composable
 private fun storageSize(bytes: Long) = Formatter.formatShortFileSize(LocalContext.current, bytes)
 
 @Composable
-internal fun musicStorageSummary(usage: MusicStorageUsage?) =
-    if (usage == null) "Storage unavailable" else "${storageSize(usage.totalBytes)} total"
+internal fun musicStorageSummary(status: MusicStorageStatus): String? = when (status) {
+    MusicStorageStatus.Loading -> null
+    MusicStorageStatus.Unavailable -> "Storage unavailable"
+    is MusicStorageStatus.Ready -> "${storageSize(status.usage.totalBytes)} total"
+}
 
 @Composable
 internal fun MusicCacheScreen(cache: AutomaticMusicCache) {
     val options by cache.options.collectAsStateWithLifecycle()
-    val usage by cache.usage.collectAsStateWithLifecycle()
+    val status by cache.usage.collectAsStateWithLifecycle()
     val clear by cache.clearState.collectAsStateWithLifecycle()
-    val storage = usage
+    val storage = (status as? MusicStorageStatus.Ready)?.usage
     SettingsPage("Music storage") {
-        StorageCaption(musicStorageSummary(storage))
+        musicStorageSummary(status)?.let { StorageCaption(it) }
 
         SettingsGroup("Offline playlists")
         if (storage != null) {
