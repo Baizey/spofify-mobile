@@ -3,12 +3,15 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.cache.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
-import dev.spofify.mobile.core.offline.OfflineClient
+import dev.spofify.mobile.core.offline.*
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.*
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -24,19 +27,21 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** Uses pinned Go's production account socket and real per-track transfer; no mock responses. */
+/** Uses pinned Go's real HTTP, account socket and media; Android decoding and UI are not exercised. */
 class AccountPersonalGoFixtureTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test(timeout = 90_000)
-    fun cleanAndroidCacheOpensExistingPlaylistAndDownloadsOneTrackAcrossDiskReopen() = runBlocking {
+    fun productionClientsPreserveSavedOccurrencesAcrossFailedRefreshAndOfflineReopen() = runBlocking {
         val executable = System.getenv("SPOFIFY_GO_FIXTURE_BIN")
         assumeTrue("Run scripts/test-current-go-offline.sh to build the pinned fixture", !executable.isNullOrEmpty())
         val fixtureRoot = Files.createDirectory(folder.root.toPath().resolve("go"),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
         val errors = File(folder.root, "go-stderr")
         val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
-        val process = ProcessBuilder(executable!!, "--root", fixtureRoot.toString(), "--listen", "127.0.0.1:$port")
+        val revision = requireNotNull(System.getenv("SPOFIFY_GO_FIXTURE_REVISION"))
+        require(revision.matches(Regex("[0-9a-f]{40}")))
+        val process = ProcessBuilder(executable!!, "--parity", "--root", fixtureRoot.toString(), "--listen", "127.0.0.1:$port")
             .redirectError(errors).start()
         // The real controller/source each use one looper. An executor models that here without Android APIs.
         java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { looper ->
@@ -48,14 +53,25 @@ class AccountPersonalGoFixtureTest {
                 }).jsonObject
                 fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
                 assertEquals("ready", ready.string("event"))
-                assertEquals("d17804f0d5c033cb6737e3fdbbc5cada5dd06dad", ready.string("sourceRevision"))
-                val origin = ready.string("origin").also { require(it.startsWith("http://127.0.0.1:")) }
+                assertEquals(revision, ready.string("sourceRevision"))
+                val origin = ready.string("origin").also {
+                    val uri = URI(it)
+                    require(uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port in 1..65535 &&
+                        uri.userInfo == null && uri.path.isEmpty() && uri.query == null && uri.fragment == null)
+                }
                 val targets = ready.getValue("targets").jsonArray.map { it.jsonObject }
                 val manual = targets.single { it["playlistKind"]?.jsonPrimitive?.content == "manual" }.string("id")
                 val derived = targets.single { it["playlistKind"]?.jsonPrimitive?.content == "derived" }.string("id")
                 val trackIds = ready.getValue("trackIds").jsonArray.map { it.jsonPrimitive.content }
                 val duplicate = ready.string("duplicateTrackId")
+                val missingFile = ready.string("missingFileTrackId")
                 val expected = listOf(duplicate, duplicate) + trackIds.filterNot { it == ready.string("metadataOnlyTrackId") }
+                val parity = ready.getValue("parity").jsonObject
+                val complete = parity.string("completePlaylistId")
+                val displayOnly = parity.string("displayOnlyTrackId")
+                val expectedCredit = PersonalArtist("", parity.string("displayOnlyArtistName"))
+                val completeIds = parity.getValue("completeTrackIds").jsonArray.map { it.jsonPrimitive.content }
+                assertEquals(listOf(duplicate, duplicate, displayOnly), completeIds)
                 val login = object : LoginStore {
                     override fun read(): RememberedLogin? = null
                     override fun write(value: RememberedLogin) = Unit
@@ -101,17 +117,32 @@ class AccountPersonalGoFixtureTest {
                         }
                     }
                     val initial = source.replica.view.first { it.connected }
-                    assertEquals(setOf(manual, derived), initial.playlists.map { it.id }.toSet())
+                    assertEquals(setOf(manual, derived, complete), initial.playlists.map { it.id }.toSet())
                     assertTrue(initial.recent.isEmpty())
                     assertTrue(initial.details.isEmpty())
-                    val watches = withContext(looper) { listOf(source.watch(manual), source.watch(derived)) }
-                    val detail = source.replica.snapshots.first { manual in it.details && derived in it.details }.details
+                    val watches = withContext(looper) {
+                        source.availability(true, emptySet())
+                        listOf(source.watch(manual), source.watch(derived), source.watch(complete))
+                    }
+                    val detail = source.replica.snapshots.first { it.details.keys.containsAll(listOf(manual, derived, complete)) }.details
                     for (id in listOf(manual, derived)) {
                         val rows = detail.getValue(id).rows
                         assertEquals(expected, rows.map { it.track.id })
                         assertEquals(rows.size, rows.map { it.id }.toSet().size)
                         assertEquals(rows.indices.map(Int::toLong), rows.map { it.position })
                     }
+                    val completeRows = detail.getValue(complete).rows
+                    assertEquals(completeIds, completeRows.map { it.track.id })
+                    assertEquals(listOf(expectedCredit), completeRows.last().track.artists)
+                    val chosen = completeRows[1]
+                    val reference = PlaybackTrackReference(chosen.track.id, entryId = chosen.id)
+                    val context = PlaybackContext("playlist", complete, name = "Synthetic Complete Duplicates")
+                    withContext(looper) {
+                        assertTrue(source.replica.canPlaySharedPlaylist(complete))
+                        assertTrue(source.replica.canPlaySharedPlaylist(derived))
+                        assertTrue(channel.playTrack(reference, context))
+                    }
+                    channel.state.first { it.current?.let { row -> row.entryId == chosen.id && isPublishedQueueKey(row.key) } == true }
                     stamp.addAndGet(300_001)
                     withContext(looper) { source.refreshAccount(); source.refreshAccount() }
                     source.replica.snapshots.first { it.listsAt == stamp.get() && it.recentAt == stamp.get() }
@@ -120,6 +151,63 @@ class AccountPersonalGoFixtureTest {
                     val store = MusicBlobStore(blobDir, freeBytes = { Long.MAX_VALUE })
                     val media = OfflineClient(sessions, identity)
                     val key = SongKey(MusicOwner(identity.origin, identity.accountId), row.track.id)
+                    val ref = OfflineCollectionRef(OfflineCollectionKind.PLAYLIST, complete)
+                    // Wire control with no session: Mobile's production client won't admit this request.
+                    withContext(Dispatchers.IO) {
+                        val connection = URI("$origin/api/me/offline/v1/playlists/$complete/manifest").toURL()
+                            .openConnection() as HttpURLConnection
+                        try {
+                            connection.connectTimeout = 2_000
+                            connection.readTimeout = 2_000
+                            connection.instanceFollowRedirects = false
+                            connection.setRequestProperty("Origin", origin)
+                            assertEquals(401, connection.responseCode)
+                        } finally { connection.disconnect() }
+                    }
+                    suspend fun expectNotFound(action: suspend () -> Any) {
+                        val failure = runCatching { action() }.exceptionOrNull() as OfflineException
+                        assertEquals(404, failure.status)
+                        assertEquals(OfflineFailure.NOT_FOUND, failure.failure)
+                    }
+                    expectNotFound { media.manifest(ref.copy(id = ready.string("otherPlaylistId"))) }
+                    expectNotFound { media.prepareMedia(missingFile) }
+                    for (id in listOf(manual, derived)) {
+                        val manifest = media.manifest(ref.copy(id = id))
+                        assertEquals(expected, manifest.items.map { it.track.id })
+                        assertEquals(expected.indices.map(Int::toLong), manifest.items.map { it.position })
+                        assertEquals(expected.size, manifest.items.map { it.occurrenceId }.toSet().size)
+                        assertEquals(expected.size.toLong(), manifest.recordedAudioTotal)
+                    }
+                    val playlistDir = folder.newFolder("saved-playlists")
+                    val playlistStore = MusicBlobStore(playlistDir, freeBytes = { Long.MAX_VALUE })
+                    val prepared = mutableListOf<OfflineMediaDescriptor>()
+                    val opened = mutableListOf<String>()
+                    val repository = OfflinePlaylistRepository(playlistStore, key.owner, media::manifest,
+                        { track -> media.prepareMedia(track).also(prepared::add) }) { descriptor ->
+                        opened.add(descriptor.trackId)
+                        sessions.versionedAudio(identity, descriptor)
+                    }
+                    val observation = scope.launch { repository.observeComplete().collect(source::offlineMembership) }
+                    val progress = mutableListOf<OfflinePlaylistProgress>()
+                    val saved = sessions.withOnlineGrant(grant) {
+                        repository.refresh(complete, 3, progress::add, commit = { sessions.publishIfCurrent(grant, it) }) {
+                            sessions.onlineGrant.value === grant
+                        }
+                    }
+                    assertEquals(completeIds, saved.items.map { it.track.id })
+                    assertEquals(completeRows.map { it.id }, saved.items.map { it.occurrenceId })
+                    assertEquals(listOf(expectedCredit), saved.items.last().track.artists)
+                    assertEquals(listOf(0, 2, 3), progress.map { it.verified })
+                    assertTrue(progress.all { it.total == 3 })
+                    assertEquals(completeIds.distinct(), prepared.map { it.trackId })
+                    assertEquals(completeIds.distinct(), opened)
+                    val known = ready.getValue("media").jsonObject
+                    val descriptorA = prepared.first()
+                    assertEquals(known.string("sha256"), descriptorA.sha256)
+                    assertEquals(known.string("mediaVersion"), descriptorA.mediaVersion)
+                    assertEquals(known.string("downloadUrl"), descriptorA.downloadPath)
+                    assertEquals(known.getValue("byteLength").jsonPrimitive.long, descriptorA.byteLength)
+                    assertEquals("audio/wav", descriptorA.contentType)
                     withContext(looper) { source.persistPlaylistForDownload(manual, row.id, row.track.id, grant) }
                     withContext(Dispatchers.IO) {
                         sessions.withOnlineGrant(grant) {
@@ -163,24 +251,85 @@ class AccountPersonalGoFixtureTest {
                         withContext(looper) { source.refreshAccount() }
                         source.replica.snapshots.first { snapshot -> snapshot.listsAt == stamp.get() }
                     } finally { withContext(looper) { listener.close() } }
+                    // Advance live membership beyond the saved pin, then fail its attempted replacement.
+                    withContext(looper) {
+                        assertTrue(source.command(PersonalIntent("addEntry", playlistId = complete, trackId = missingFile)))
+                    }
+                    source.replica.snapshots.first { it.details[complete]?.rows?.lastOrNull()?.track?.id == missingFile }
+                    withContext(looper) {
+                        assertTrue(source.command(PersonalIntent("removeEntry", playlistId = complete, entryId = completeRows.first().id)))
+                    }
+                    val changed = source.replica.snapshots.first { snapshot ->
+                        snapshot.details[complete]?.let { it.hasContinuity && it.rows.map { row -> row.track.id } ==
+                            listOf(duplicate, displayOnly, missingFile) } == true
+                    }.details.getValue(complete)
+                    source.replica.view.first { it.details[complete]?.rows == changed.rows }
+                    withContext(looper) { source.persistPlaylistForDownload(complete, chosen.id, chosen.track.id, grant) }
+                    expectNotFound {
+                        sessions.withOnlineGrant(grant) {
+                            repository.refresh(complete, 3, commit = { sessions.publishIfCurrent(grant, it) }) {
+                                sessions.onlineGrant.value === grant
+                            }
+                        }
+                    }
+                    assertEquals(completeIds.distinct(), opened) // No replay or retransfer of verified tracks.
+                    assertEquals(saved, repository.select(complete))
                     sessions.setManualOffline(true)
-                    withContext(looper) { watches[0].close(); source.attach(null); channel.close() }
+                    withContext(looper) {
+                        watches[0].close(); watches[2].close(); source.attach(null); channel.close()
+                        source.availability(false, playlistStore.songs.value.map { it.key.id }.toSet())
+                    }
+                    assertNull(sessions.onlineGrant.value)
+                    source.replica.view.first { it.details[complete]?.rows?.map { row -> row.id } == completeRows.map { it.id } }
+                    assertEquals(changed, source.replica.snapshots.value.details[complete])
+                    assertFalse(source.replica.canPlaySharedPlaylist(complete))
+                    assertEquals(1, source.resolveCachedPlaylist(context, reference, completeIds.toSet())?.selectedIndex)
+                    assertTrue(runCatching { media.manifest(ref) }.exceptionOrNull() is CancellationException)
+                    val reopenedPlaylistStore = MusicBlobStore(playlistDir)
+                    val reopenedPlaylistRepo = OfflinePlaylistRepository(reopenedPlaylistStore, key.owner, media::manifest,
+                        media::prepareMedia) { sessions.versionedAudio(identity, it) }
+                    val reopenedMembership = reopenedPlaylistRepo.observeComplete().first()
+                    assertEquals(saved, reopenedMembership.single())
+                    assertEquals(saved, reopenedPlaylistRepo.select(complete))
+                    assertEquals(2, playlistDir.listFiles()!!.count { it.extension == "blob" })
+                    assertEquals(2, reopenedPlaylistStore.songs.value.size)
+                    for (d in prepared) {
+                        reopenedPlaylistStore.pin(SongKey(key.owner, d.trackId), downloadOnly = true) { true }!!.use { pin ->
+                            val bytes = pin.open(0).use { it.input.readBytes() }
+                            assertEquals(d.byteLength, bytes.size.toLong())
+                            assertEquals(d.sha256, MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+                            assertEquals("RIFF", bytes.copyOfRange(0, 4).decodeToString())
+                        }
+                    }
+                    assertEquals(completeIds.distinct(), opened)
+                    observation.cancelAndJoin()
                     val reopenedStore = MusicBlobStore(blobDir)
                     reopenedStore.pin(key, downloadOnly = true) { true }!!.use { pin ->
                         pin.open(0).use { assertTrue(it.input.readBytes().isNotEmpty()) }
                     }
                     assertNull(reopenedStore.pin(SongKey(key.owner, trackIds[1]), downloadOnly = true) { true })
-                    val reopened = withContext(looper) {
+                    val reopenedSource = withContext(looper) {
                         AccountPersonalSource(cacheDir, identity, sessions, scope, monotonicMs = { System.nanoTime() / 1_000_000 })
-                            .also { it.availability(false, setOf(key.id)) }
-                    }.replica.view.first { it.ready }
+                            .also { it.availability(false, completeIds.toSet()) }
+                    }
+                    reopenedSource.replica.view.first { it.ready }
+                    assertEquals(changed, reopenedSource.replica.snapshots.value.details[complete])
+                    withContext(looper) {
+                        assertNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
+                        reopenedSource.offlineMembership(reopenedMembership)
+                    }
+                    val reopened = reopenedSource.replica.view.value
                     assertFalse(reopened.connected)
+                    assertEquals(completeRows.map { it.id }, reopened.details.getValue(complete).rows.map { it.id })
+                    val selection = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
+                    assertEquals(1, selection.selectedIndex)
+                    assertEquals(chosen.id, selection.tracks[selection.selectedIndex].entryId)
                     for (id in listOf(manual, derived)) {
                         val rows = reopened.details.getValue(id).rows
                         val accepted = if (id == manual) repaired else detail.getValue(derived)
                         assertEquals(accepted.rows.map { it.track.id }, rows.map { it.track.id })
                         assertEquals(accepted.rows.map { it.id to it.position }, rows.map { it.id to it.position })
-                        assertEquals(if (id == manual) 2 else 3, rows.count { it.track.hasAudio })
+                        assertEquals(rows.count { it.track.id in completeIds }, rows.count { it.track.hasAudio })
                     }
                 }
                 verified = true
@@ -198,6 +347,8 @@ class AccountPersonalGoFixtureTest {
                     val stopped = Json.parseToJsonElement(errors.readLines().last()).jsonObject
                     assertEquals(JsonPrimitive("stopped"), stopped["event"])
                     assertEquals(JsonPrimitive(true), stopped["clean"])
+                    assertEquals(JsonPrimitive(revision), stopped["sourceRevision"])
+                    assertEquals(JsonPrimitive(true), stopped["stateRetained"])
                 }
             }
         }

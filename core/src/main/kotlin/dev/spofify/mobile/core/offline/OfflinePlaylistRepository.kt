@@ -8,6 +8,7 @@ import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage.*
 import java.io.InputStream
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.flowOn
 
 /** Counts playlist entries, including each occurrence of a verified shared track. */
 data class OfflinePlaylistProgress(val verified: Int, val total: Int)
@@ -26,6 +27,7 @@ class OfflinePlaylistRepository(
     suspend fun complete(): List<OfflineManifest> = withContext(Dispatchers.IO) { store.complete(owner) }
     suspend fun select(id: String): OfflineManifest? = withContext(Dispatchers.IO) { store.select(owner, id) }
     fun completeIds() = store.completePlaylistIds(owner)
+    fun observeComplete() = store.observeComplete(owner).flowOn(Dispatchers.IO)
     suspend fun retainedIds(): Set<String> = withContext(Dispatchers.IO) { store.retainedPlaylistIds(owner) }
 
     suspend fun refresh(id: String, cap: Int, onProgress: (OfflinePlaylistProgress) -> Unit = {},

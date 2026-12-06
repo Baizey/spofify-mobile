@@ -124,7 +124,7 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         val ctx = selection["context"]?.let { playbackJson.decodeFromJsonElement<PlaybackContext>(it) }
         fun sameContext(a: PlaybackContext?, b: PlaybackContext?) = a?.kind == b?.kind && a?.id == b?.id
         val full = complete.takeIf { ctx != null && it.isNotEmpty() && sameContext(it.first().playbackContext, ctx) }
-        val resolved = library.resolve(ref, ctx)
+        val resolved = library.resolveForProjection(ref, ctx)
         val candidates = full ?: resolved?.tracks ?: projected.queue
         val index = if (ref == null) 0 else candidates.indexOfFirst {
             it.id == ref.id && (ctx == null || sameContext(it.playbackContext, ctx)) &&

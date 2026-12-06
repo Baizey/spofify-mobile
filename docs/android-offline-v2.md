@@ -16,4 +16,6 @@ Android preserves the previous playlist download until directory sync succeeds a
 
 ## Integration test
 
-`bash scripts/test-current-go-offline.sh /path/to/spofify-go` builds the pinned provider-free Go fixture in disposable storage. It checks socket opening and explicit `sync`, manual and derived occurrence order, exact manual removal positions, scoped `missing`, one direct track download, and disk reopen. It needs loopback TCP and cached Go/Gradle dependencies. Set `SPOFIFY_GO_FIXTURE_PORT` to an available port if the harness requires a fixed loopback grant. The JVM test does not exercise Media3 or render Android UI.
+`bash scripts/test-current-go-offline.sh /path/to/spofify-go` builds the pinned provider-free fixture from a local Go checkout with cached modules. The runner uses a disposable Gradle home unless you supply an isolated `GRADLE_USER_HOME` (for example a prewarmed copy plus `--offline`). This is opt-in; default CI does not fetch the Go repository. It needs loopback TCP; set `SPOFIFY_GO_FIXTURE_PORT` if the harness requires a fixed port.
+
+The paired test checks paginated manual/derived manifests, online selection of the second duplicate, scoped missing/unauthenticated requests, and a complete `A, A, B` save with two verified WAV blobs. It also checks that a real membership edit and failed replacement leave the committed order selectable offline after disk reopen. Retry and cancellation fault injection use the focused Mobile JVM tests. None of these tests install an APK, render Android UI, or exercise Media3/physical audio output.

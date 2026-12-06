@@ -89,9 +89,18 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
-    private val committedPlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
-    internal fun completePlaylistIds(owner: MusicOwner) = committedPlaylists.map { playlists ->
-        playlists.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
+    private val committedPlaylists = MutableStateFlow<Map<Pair<MusicOwner, String>, Any>>(emptyMap())
+    private fun playlistChanges(owner: MusicOwner) = committedPlaylists.map { playlists ->
+        playlists.filterKeys { it.first == owner }
+    }.distinctUntilChanged()
+    internal fun completePlaylistIds(owner: MusicOwner) = playlistChanges(owner).map { playlists ->
+        playlists.keys.mapTo(hashSetOf()) { it.second }
+    }.distinctUntilChanged()
+    internal fun observeComplete(owner: MusicOwner): Flow<List<OfflineManifest>> = playlistChanges(owner).map {
+        lock.withLock {
+            // Read the latest ready index and its manifests under the same lock.
+            committedPlaylists.value.keys.filter { it.first == owner }.mapNotNull { playlists.select(owner, it.second) }
+        }
     }.distinctUntilChanged()
     private val usageByOwner = mutableMapOf<MusicOwner, Usage>()
     private val mutableUsage = MutableStateFlow<Map<MusicOwner, MusicStorageUsage>>(emptyMap())
@@ -160,9 +169,9 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
 
     private fun refresh() {
         entries.values.forEach { it.downloaded = offline(it.row) }
-        val complete = playlists.readyIds(entries.keys)
+        val complete = playlists.readyTokens(entries.keys)
         usageByOwner.clear()
-        for ((owner, _) in complete) usageByOwner.getOrPut(owner, ::Usage).playlists++
+        for ((owner, _) in complete.keys) usageByOwner.getOrPut(owner, ::Usage).playlists++
         mutable.value = entries.values.mapNotNull { entry ->
             val row = entry.row
             val offline = offline(row)

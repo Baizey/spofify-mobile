@@ -139,12 +139,12 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val mutableIndexReady = MutableStateFlow(false)
     val indexReady = mutableIndexReady.asStateFlow()
     val library = object : LocalPlaybackLibrary {
-        override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
+        override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = resolve(track, context, false)
+        override fun resolveForProjection(track: PlaybackTrackReference?, context: PlaybackContext?) = resolve(track, context, true)
+        private fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?, forProjection: Boolean): LocalPlaybackRows? {
             if (!sessions.isCurrent(identity)) return null
-            if (context?.kind !in setOf("playlist", "derived")) return deviceIndex?.resolve(track, context)
-            val collection = context ?: return null
-            val rows = personal.replica.snapshots.value.details[collection.id]?.rows ?: return null
-            return cachedPlaylistRows(rows, collection, track, ids.value)
+            if (context == null || context.kind !in setOf("playlist", "derived")) return deviceIndex?.resolve(track, context)
+            return personal.resolveCachedPlaylist(context, track, ids.value, forOnlineProjection = forProjection)
         }
         override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean {
             if (track.id !in ids.value || !isAuthorized()) return false
@@ -193,6 +193,16 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         }
         scope.launch {
             storage.initialized.await()?.songs?.map(::storedIds)?.distinctUntilChanged()?.collect { ids.value = it }
+        }
+        scope.launch {
+            val repo = repository.await() ?: return@launch
+            combine(repo.observeComplete(), offlinePlaylists.wanted.filterNotNull()) { manifests, wanted ->
+                // A durable opt-out can precede on-disk removal, including across restart.
+                manifests.filter { it.collection.reference.id in wanted }
+            }.catch { failure ->
+                if (failure !is IOException && failure !is IllegalArgumentException) throw failure
+                personal.replica.awaitOfflineMembership()
+            }.collect(personal::offlineMembership)
         }
         scope.launch {
             for (manifest in offlinePlaylists.complete()) remember(manifest, null)
@@ -281,13 +291,6 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }
 
     private suspend fun remember(manifest: OfflineManifest, grant: OnlineGrant?) {
-        val collection = manifest.collection
-        val kind = if (collection.playlistKind == OfflinePlaylistKind.MANUAL) PersonalPlaylistKind.MANUAL else PersonalPlaylistKind.DERIVED
-        val summary = PersonalPlaylistSummary(collection.reference.id, collection.name, collection.description.orEmpty(), kind,
-            PersonalCountState.EXACT, manifest.total, manifest.recordedAudioTotal,
-            PersonalPlaylistCapabilities(false, false, false, true, false, false, false),
-            requireNotNull(collection.revision), "", "")
-        personal.retainDownload(summary, manifest.items.map { PersonalManualEntry(it.occurrenceId, it.position, it.track) }, grant)
         manifest.items.distinctBy { it.track.id }.chunked(500).forEach { chunk ->
             try { catalog.rememberTracks(chunk.map { LocalTrackMetadata.Personal(it.track) }, grant?.let(sessions::catalogCommit)) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { /* Manifest retains its own verified metadata. */ }

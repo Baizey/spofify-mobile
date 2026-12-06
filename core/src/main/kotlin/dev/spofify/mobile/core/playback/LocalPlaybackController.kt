@@ -25,6 +25,9 @@ interface LocalPlaybackLibrary {
      */
     fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows?
 
+    /** Display hints for a server command, never local playback authority. */
+    fun resolveForProjection(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? = resolve(track, context)
+
     /** Recheck local availability at time of use, without any network fallback. Honor authorization at each wait. */
     suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean
 }

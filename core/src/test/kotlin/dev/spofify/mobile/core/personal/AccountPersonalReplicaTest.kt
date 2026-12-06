@@ -67,15 +67,41 @@ class AccountPersonalReplicaTest {
         r.replaceDetail(beforeDelete, summary, listOf(one, two))
         r.receiveChange(PersonalChange(deleted = "p"))
         r.replaceDetail(beforeDelete, summary, listOf(one, two))
-        r.retainDownload(summary, listOf(one, two))
+        r.offlineMembership(listOf(summary to ReplicaPlaylist(summary.revision, listOf(one, two))))
+        assertFalse(r.view.value.playlists.any { it.id == "p" })
         assertFalse(r.snapshots.value.playlists.any { it.id == "p" })
         val file = PersonalCacheFile(root.root, identity)
         file.write(r.snapshots.value)
         val reopened = replica(file.read())
         reopened.receiveSnapshot(PersonalSnapshot(List(100) { summary.copy(id = "list-$it") }, emptyList()))
-        reopened.retainDownload(summary, listOf(one, two))
+        reopened.offlineMembership(listOf(summary to ReplicaPlaylist(summary.revision, listOf(one, two))))
+        assertFalse(reopened.view.value.playlists.any { it.id == "p" })
         assertFalse(reopened.snapshots.value.playlists.any { it.id == "p" })
         assertFalse("p" in reopened.snapshots.value.details)
+    }
+
+    @Test fun localSelectionWaitsForCommittedIndexAndDoesNotDependOnOnlinePresentation() {
+        val newer = summary.copy(revision = 2)
+        val cached = ReplicaPlaylist(2, listOf(two.copy(position = 0)))
+        val retained = ReplicaPlaylist(1, listOf(one, two))
+        val r = replica(PersonalCacheSnapshot(listOf(newer), details = mapOf("p" to cached)))
+        r.awaitOfflineMembership()
+        assertNull(r.offlinePlaylistDetail("p"))
+        assertFalse("p" in r.view.value.details)
+        r.availability(true, setOf(track.id))
+        r.receiveSnapshot(PersonalSnapshot(listOf(newer), emptyList()))
+        assertEquals(cached.revision, r.view.value.details.getValue("p").revision)
+        assertTrue(r.canPlaySharedPlaylist("p"))
+        assertNull(r.offlinePlaylistDetail("p")) // Even during an online-to-local hand-off.
+        r.offlineMembership(listOf(summary to retained))
+        assertEquals(retained, r.offlinePlaylistDetail("p"))
+        assertEquals(cached.revision, r.view.value.details.getValue("p").revision)
+        r.disconnected()
+        r.availability(false, setOf(track.id))
+        assertEquals(retained.rows.map { it.id }, r.view.value.details.getValue("p").rows.map { it.id })
+        assertFalse(r.canPlaySharedPlaylist("p"))
+        r.offlineMembership(emptyList())
+        assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p")!!.rows.map { it.id })
     }
 
     @Test fun reconnectAndDiskReopenPreserveDistinctRepeatedTrackEventsAndOrigins() {

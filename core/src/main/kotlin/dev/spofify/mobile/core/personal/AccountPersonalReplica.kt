@@ -121,6 +121,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     private var online = false
     private var ready = false
     private var available = emptySet<String>()
+    private var offlineMembership: Map<String, Pair<PersonalPlaylistSummary, ReplicaPlaylist>>? = emptyMap()
     private val versions = mutableMapOf<String, Long>()
     private val historyOrder = compareByDescending<PersonalHistoryEntry> { Instant.parse(it.playedAt) }
         .thenBy { it.id }.thenBy { it.origin.orEmpty() }
@@ -181,14 +182,22 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
     }
 
-    /** A manifest supplies offline rows, never overrides authoritative membership or accepted rows. */
-    fun retainDownload(summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>) {
+    fun awaitOfflineMembership() {
+        offlineMembership = null
+        publish(durable.value)
+    }
+
+    /** Local commands cannot use browse fallback until the committed index has been read. */
+    fun offlinePlaylistDetail(id: String): ReplicaPlaylist? {
+        val membership = offlineMembership ?: return null
         val data = durable.value
-        if (summary.id in data.details || summary.id in data.deletedPlaylists) return
-        val current = data.playlists.firstOrNull { it.id == summary.id }
-        if (summary.invalidRecipe || current?.invalidRecipe == true || current == null && data.listsComplete) return
-        publish(data.copy(playlists = if (current != null) data.playlists else replace(data.playlists, summary),
-            details = data.details + (summary.id to ReplicaPlaylist(summary.revision, rows))))
+        return if (!ready || id in data.deletedPlaylists) null else membership[id]?.second ?: data.details[id]
+    }
+
+    /** Committed downloads are a local view, never persisted as browse cache or live authority. */
+    fun offlineMembership(playlists: List<Pair<PersonalPlaylistSummary, ReplicaPlaylist>>) {
+        offlineMembership = playlists.associateBy { it.first.id }
+        publish(durable.value)
     }
 
     fun recordLocal(entry: PersonalHistoryEntry) {
@@ -285,19 +294,22 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val recent = (data.recent + data.localPlays).distinctBy(::key).sortedWith(historyOrder).take(RECENT_LIMIT)
         fun PersonalTrack.visible(remote: Boolean) = copy(hasAudio = remote && hasAudio || id in available)
         val shared = data.playlists.filter { sharedPlayable(it, data.details[it.id]) }.mapTo(hashSetOf()) { it.id }
-        val details = data.details.mapValues { (id, detail) ->
+        val saved = if (online || !ready) emptyMap() else offlineMembership.orEmpty().filterKeys { it !in data.deletedPlaylists }
+        val browseDetails = if (!online && offlineMembership == null) emptyMap() else data.details
+        val details = (browseDetails + saved.mapValues { it.value.second }).mapValues { (id, detail) ->
             detail.copy(rows = detail.rows.map { it.copy(track = it.track.visible(online && id in shared)) })
         }
-        val lists = data.playlists.map { summary ->
+        val lists = (data.playlists.map { saved[it.id]?.first ?: it } +
+            saved.values.map { it.first }.filter { summary -> data.playlists.none { it.id == summary.id } }).map { summary ->
             val play = if (online) summary.id in shared else summary.capabilities.play
-            val capabilities = if (confirmsPlaylist(summary.id)) summary.capabilities.copy(
+            val capabilities = if (summary.id !in saved && confirmsPlaylist(summary.id)) summary.capabilities.copy(
                 play = play, copyToManual = summary.capabilities.copyToManual && summary.id in shared)
             else PersonalPlaylistCapabilities(false, false, false, play, false, false, false)
             summary.copy(capabilities = capabilities)
         }
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
-            ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || data.playlists.isNotEmpty(),
-            data.listsComplete, data.deletedPlaylists, shared, personalUnavailable = unavailable)
+            ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
+            data.listsComplete, data.deletedPlaylists, shared - saved.keys, personalUnavailable = unavailable)
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {

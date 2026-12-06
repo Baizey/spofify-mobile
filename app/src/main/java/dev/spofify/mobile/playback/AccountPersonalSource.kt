@@ -2,8 +2,12 @@ package dev.spofify.mobile.playback
 
 import android.util.Log
 import dev.spofify.mobile.core.auth.*
+import dev.spofify.mobile.core.offline.OfflineManifest
+import dev.spofify.mobile.core.offline.OfflinePlaylistKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.AccountChannel
+import dev.spofify.mobile.core.playback.PlaybackContext
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +47,7 @@ internal class AccountPersonalSource(
     private val beforeRestore = ArrayDeque<() -> Unit>()
 
     init {
+        replica.awaitOfflineMembership()
         scope.launch {
             val saved = withContext(io) { file.read() }
             if (!sessions.isCurrent(identity)) return@launch
@@ -235,10 +240,23 @@ internal class AccountPersonalSource(
             throw CancellationException("Download authority retired")
     }
 
-    fun retainDownload(summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>, owner: OnlineGrant?) = afterRestore {
-        if (owner != null) sessions.publishIfCurrent(owner) { replica.retainDownload(summary, rows) }
-        else if (sessions.isCurrent(identity)) replica.retainDownload(summary, rows)
+    fun offlineMembership(manifests: List<OfflineManifest>) {
+        if (!sessions.isCurrent(identity)) return
+        replica.offlineMembership(manifests.map { manifest ->
+            val collection = manifest.collection
+            val kind = if (collection.playlistKind == OfflinePlaylistKind.MANUAL) PersonalPlaylistKind.MANUAL else PersonalPlaylistKind.DERIVED
+            val revision = requireNotNull(collection.revision)
+            PersonalPlaylistSummary(collection.reference.id, collection.name, collection.description.orEmpty(), kind,
+                PersonalCountState.EXACT, manifest.total, manifest.recordedAudioTotal,
+                PersonalPlaylistCapabilities(false, false, false, true, false, false, false), revision, "", "") to
+                ReplicaPlaylist(revision, manifest.items.map { PersonalManualEntry(it.occurrenceId, it.position, it.track) })
+        })
     }
+
+    fun resolveCachedPlaylist(context: PlaybackContext, selected: PlaybackTrackReference?, downloads: Set<String>,
+        forOnlineProjection: Boolean = false) =
+        (if (forOnlineProjection) replica.snapshots.value.details[context.id] else replica.offlinePlaylistDetail(context.id))
+            ?.let { cachedPlaylistRows(it.rows, context, selected, downloads) }
 
     fun recordLocal(entry: PersonalHistoryEntry) = afterRestore {
         if (sessions.isCurrent(identity)) replica.recordLocal(entry)

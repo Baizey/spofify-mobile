@@ -179,6 +179,7 @@ internal class OriginMediaTransport(
                         var bytes = body.contentLength()
                         if (media != null) {
                             require(!ranged && bytes == media.byteLength && response.headers.values("ETag") == listOf("\"${media.mediaVersion}\""))
+                            require(response.headers.values("Content-Type") == listOf(media.contentType))
                             // OkHttp 5.5.1 forwards this to HTTP/1's socket source AsyncTimeout
                             // or HTTP/2's stream read timeout. No overall deadline for audio bytes.
                             body.source().timeout().timeout(streamReadTimeoutMs.toLong(), TimeUnit.MILLISECONDS)

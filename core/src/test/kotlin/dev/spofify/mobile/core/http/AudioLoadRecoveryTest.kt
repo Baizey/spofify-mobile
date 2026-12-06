@@ -63,7 +63,7 @@ class AudioLoadRecoveryTest {
         val media = descriptor(key.id)
         val store = MusicBlobStore(root.root)
         server.enqueue(response(bytes.decodeToString()).setHeader("ETag", "\"${media.mediaVersion}\"")
-            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            .setHeader("Content-Type", media.contentType).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
         val error = runCatching {
             store.fill(key, "fixture", 3, listOf(key.id), { true }, { media }) { descriptor, consume ->
                 api.versionedAudio(descriptor, "spofify_session=fixture; Path=/; HttpOnly", FeatureAuthority(Any()) { true }, { _, _ -> })
