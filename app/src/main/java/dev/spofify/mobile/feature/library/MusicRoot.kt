@@ -36,7 +36,7 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
-import dev.spofify.mobile.feature.personal.RecentScreen
+import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
@@ -140,10 +140,11 @@ internal fun MusicRoot(
     }
     // The graph and its models must not be replaced by playback ticks or IME recomposition.
     val currentOpen by rememberUpdatedState(open)
+    val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
     val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic) {
         {
             composable("history") {
-                RecentScreen(currentSource.personal, currentLoader, currentController.value, navigate)
+                HistoryScreen(currentPlayer.value.music.personal, currentLoader, currentController.value, historyVisible, navigate)
             }
             composable("search") { owner ->
                 val api = currentSource.search

@@ -153,7 +153,8 @@ class SessionRepository(
 
     internal suspend fun mutate(
         expected: AccountIdentity, segments: List<String>, method: String, body: String,
-    ): FeatureResponse = featureExchange(expected) { client, record, headers, _ ->
+        requiredGrant: OnlineGrant? = null,
+    ): FeatureResponse = featureExchange(expected, requiredGrant) { client, record, headers, _ ->
         featureTransport(client).mutate(segments, method, body, record.cookie, record.session.csrfToken, headers)
     }
 

@@ -41,6 +41,7 @@ internal class AccountPersonalSource(
     private val file = PersonalCacheFile(root, identity)
     private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, recentRead)
     override val recent = recentHistory.view
+    val calendarHistory = CalendarHistorySource(identity, sessions, io = io)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
     private val transfers = mutableMapOf<String, PlaylistTransfer>()
@@ -158,9 +159,11 @@ internal class AccountPersonalSource(
                 } else if (connectionGrant === owner) {
                     update.change?.let { change ->
                         try {
-                            val before = replica.snapshots.value.recent
+                            val before = replica.snapshots.value
                             val repair = replica.receiveChange(change)
-                            if (before != replica.snapshots.value.recent) recentHistory.historyChanged()
+                            val after = replica.snapshots.value
+                            if (before.historyReset != after.historyReset) calendarHistory.clear()
+                            if (before.recent != after.recent) recentHistory.historyChanged()
                             repair?.let { id ->
                                 failedUntil.remove(id)
                                 requestDetail(id)

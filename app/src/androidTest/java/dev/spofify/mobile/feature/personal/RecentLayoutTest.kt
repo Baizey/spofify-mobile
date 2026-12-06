@@ -41,7 +41,8 @@ class RecentLayoutTest {
     }
 
     private fun assertNewestAtTop() {
-        val heading = compose.onNodeWithText("Recently Played", useUnmergedTree = true)
+        val heading = compose.onNodeWithText("History", useUnmergedTree = true)
+        compose.onNodeWithText("Recent").assertIsSelected()
         row(1).assertIsDisplayed()
         row(2).assertIsDisplayed()
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
@@ -71,7 +72,11 @@ class RecentLayoutTest {
         }
         compose.setContent {
             SpofifyTheme {
-                Surface { RecentScreen(source, loader, playback = null, onNavigate = {}) }
+                Surface {
+                    HistoryTabs(top = false, onSelectTop = {}) {
+                        RecentScreen(source, loader, playback = null, onNavigate = {})
+                    }
+                }
             }
         }
     }
