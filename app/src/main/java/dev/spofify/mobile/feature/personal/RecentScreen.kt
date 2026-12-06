@@ -14,6 +14,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.feature.library.MusicDestination
+import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AppPlayback
@@ -29,7 +31,7 @@ internal fun RecentScreen(
     api: LivePersonal,
     loader: ImageLoader,
     playback: AppPlayback?,
-    onNavigate: (MusicKind, String) -> Unit,
+    onNavigate: NavigateMusic,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: RecentViewModel = viewModel(owner, key = "recent-${System.identityHashCode(api)}",
@@ -48,7 +50,7 @@ internal fun RecentScreen(
         }
         activateTrackRow(entry.track.id, entry.track.hasAudio && playback?.presentation?.canLoadTrack == true,
             play = { playback?.playTrack(it) },
-            openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicKind.TRACK, entry.track.id) }),
+            openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
             notice = { actionError = it })
     }
     val queue: (PersonalHistoryEntry) -> Unit = { entry ->
@@ -70,7 +72,7 @@ internal fun RecentScreen(
             // The API is newest-first; index 0 is the visual bottom, as in Search.
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(state.items.orEmpty(), key = { "event:${it.origin.orEmpty()}:${it.id}" }) { entry ->
-                    PersonalSongRow(entry.track, loader, onPlay = { play(entry) }, onMore = { menu = entry },
+                    PersonalSongRow(entry.track, loader, onNavigate = onNavigate, onPlay = { play(entry) }, onMore = { menu = entry },
                         onQueue = if (ready && entry.track.hasAudio) ({ queue(entry) }) else null,
                         gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack)
                 }

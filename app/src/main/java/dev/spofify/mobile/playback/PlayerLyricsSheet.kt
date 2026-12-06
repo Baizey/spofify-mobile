@@ -20,6 +20,15 @@ import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.duration
+import dev.spofify.mobile.feature.library.MusicCredits
+import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.artistCredits
+
+@Composable
+private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic) {
+    SheetHeading(track.name)
+    MusicCredits(track.artistCredits(), onNavigate)
+}
 
 private data class LyricsFrame(val timed: Boolean, val index: Int?, val elapsedSecond: Long)
 
@@ -29,26 +38,39 @@ internal fun PlayerLyricsSheet(
     track: PlaybackTrack,
     content: State<TrackContentState>,
     playback: State<PlayerPresentation>,
+    onNavigate: NavigateMusic,
     onDismiss: () -> Unit,
 ) {
-    val boundContent = content.value
-    if (lyricEntry(boundContent) != LyricEntry.AVAILABLE) return
-    val lyrics = boundContent.lyrics ?: return
-    val frame by playback.project {
-        val elapsedMs = (it.elapsed * 1000).toLong()
-        val durationMs = (it.duration * 1000).toLong()
-        val timed = lyrics.state == LyricsState.TIMED && lyrics.withinDuration(durationMs)
-        LyricsFrame(timed, lyrics.currentLineIndex(elapsedMs, durationMs), if (timed) elapsedMs / 1000 else 0)
-    }
-    val (timed, index, elapsedSecond) = frame
-    val list = rememberLazyListState()
-    var following by remember(boundContent.binding, lyrics.recordingVersion) { mutableStateOf(true) }
-    val dragged by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragged) { if (dragged) following = false }
-    LaunchedEffect(index, following) {
-        if (following && timed && index != null) list.animateScrollToItem(index + 1)
-    }
     SpofifySheet(onDismiss) {
+        val boundContent = content.value
+        val lyrics = boundContent.lyrics
+        if (lyricEntry(boundContent) != LyricEntry.AVAILABLE || lyrics == null) {
+            // Back can reopen this overlay before this occurrence's content has reloaded.
+            // Keep the same modal mounted through loading so it doesn't animate in twice.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                LyricsHeading(track, onNavigate)
+                if (boundContent.trackId != track.id || boundContent.loadingLyrics) {
+                    CircularProgressIndicator(Modifier.padding(vertical = 12.dp).size(24.dp))
+                } else {
+                    Text("Lyrics unavailable", Modifier.padding(bottom = 22.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            return@SpofifySheet
+        }
+        val frame by playback.project {
+            val elapsedMs = (it.elapsed * 1000).toLong()
+            val durationMs = (it.duration * 1000).toLong()
+            val timed = lyrics.state == LyricsState.TIMED && lyrics.withinDuration(durationMs)
+            LyricsFrame(timed, lyrics.currentLineIndex(elapsedMs, durationMs), if (timed) elapsedMs / 1000 else 0)
+        }
+        val (timed, index, elapsedSecond) = frame
+        val list = rememberLazyListState()
+        var following by remember(boundContent.binding, lyrics.recordingVersion) { mutableStateOf(true) }
+        val dragged by list.interactionSource.collectIsDraggedAsState()
+        LaunchedEffect(dragged) { if (dragged) following = false }
+        LaunchedEffect(index, following) {
+            if (following && timed && index != null) list.animateScrollToItem(index + 1)
+        }
         LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
             .onPreviewKeyEvent {
                 if (it.type == KeyEventType.KeyDown && it.key in listOf(Key.DirectionDown, Key.DirectionUp,
@@ -61,9 +83,7 @@ internal fun PlayerLyricsSheet(
             }, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             stickyHeader("heading") {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(bottom = 16.dp)) {
-                    SheetHeading(track.name)
-                    Text(track.artists.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LyricsHeading(track, onNavigate)
                 }
             }
             when (lyrics.state) {

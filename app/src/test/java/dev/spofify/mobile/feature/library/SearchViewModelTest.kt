@@ -93,6 +93,28 @@ class SearchViewModelTest {
         assertEquals(1, remote.firstRequests.size)
     }
 
+    @Test fun creditSearchStartsArtistFilteredAndKeepsTheFilterAcrossEditsAndSourceChanges() = runTest(dispatcher) {
+        val first = item(MusicKind.ARTIST, "first", "Same name")
+        val second = item(MusicKind.ARTIST, "second", "Same name")
+        val remote = Api().apply { this.first = { page(listOf(first, second)) } }
+        val local = Api().apply { this.first = { page(emptyList()) } }
+        val model = SearchViewModel(remote, MusicKind.ARTIST, "Same name & ゲスト").also { store.put("credit", it) }
+        assertFalse(model.consumeFocusIntent(0))
+        assertTrue(remote.firstRequests.isEmpty())
+        model.resume()
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("Same name & ゲスト", MusicKind.ARTIST, 25)), remote.firstRequests)
+        assertEquals(listOf(first, second), model.state.value.items) // No automatic first-result selection.
+        model.pause()
+        model.bind(local, true)
+        model.resume()
+        advanceUntilIdle()
+        assertTrue(model.state.value.empty)
+        model.query("Edited")
+        advanceUntilIdle()
+        assertEquals(listOf("Same name & ゲスト", "Edited").map { Triple(it, MusicKind.ARTIST, 25) }, local.firstRequests)
+    }
+
     @Test fun mixedServerRankingIsRetainedWithoutTypeBoostsOrNameResorting() = runTest(dispatcher) {
         val ranked = listOf(
             item(MusicKind.ARTIST, "fuzzy-artist", "A romanized match"),

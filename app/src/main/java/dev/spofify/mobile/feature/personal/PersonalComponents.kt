@@ -28,18 +28,24 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
-import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.playback.CurrentTrackCue
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicRow
+import dev.spofify.mobile.feature.library.MusicCredits
+import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.albumCredit
+import dev.spofify.mobile.feature.library.musicCredit
+import dev.spofify.mobile.feature.library.CreditSheetAction
 
 @Composable
 internal fun PersonalSongRow(
     track: PersonalTrack,
     loader: ImageLoader,
+    onNavigate: NavigateMusic,
     onPlay: () -> Unit,
     onMore: () -> Unit,
     onQueue: (() -> Unit)? = null,
@@ -48,7 +54,7 @@ internal fun PersonalSongRow(
     downloading: Boolean = false,
     currentTrack: CurrentTrackCue? = null,
 ) {
-    MusicRow(track.musicItem(), loader, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
+    MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
         availability = when {
             downloading -> "Downloading"
             downloaded -> "Downloaded"
@@ -157,7 +163,7 @@ internal fun PersonalSongActions(
     metadataMissing: Boolean = false,
     onPlay: () -> Unit,
     onQueue: () -> Unit,
-    onNavigate: (MusicKind, String) -> Unit,
+    onNavigate: NavigateMusic,
     onRemove: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     downloadAction: Pair<String, () -> Unit>? = null,
@@ -166,6 +172,9 @@ internal fun PersonalSongActions(
     var adding by remember(track.id) { mutableStateOf(false) }
     val personal by api.replica.view.collectAsState()
     val connected = personal.connected
+    val credits = track.musicItem().artists.map(Artist::musicCredit)
+    val album = albumCredit(track.albumName, track.albumId)
+    val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     if (adding) {
         AddTrackToPlaylistSheet(api, track.musicItem(), onDismiss = { adding = false })
     } else SpofifySheet(onDismiss) {
@@ -177,9 +186,7 @@ internal fun PersonalSongActions(
                     Column(Modifier.weight(1f)) {
                         Text(track.name.ifBlank { "Unavailable track" }, style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp), modifier = Modifier.semantics { heading() })
-                        val credits = track.artists.joinToString(", ") { it.name }
-                        if (credits.isNotBlank()) Text(credits, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, openCredit)
                     }
                 }
                 SheetGroup("Listen")
@@ -202,21 +209,13 @@ internal fun PersonalSongActions(
                 onDismiss()
                 remove()
             } } }
-            if (!metadataMissing && (track.artists.any { it.id.isNotBlank() } || track.albumId.isNotBlank())) {
+            val artists = credits.filter { it.destination != null }
+            if (!metadataMissing && (artists.isNotEmpty() || album?.destination != null)) {
                 item("go-to") { SheetGroup("Go to") }
-                items(track.artists.size, key = { "artist-$it" }) { index ->
-                    val artist = track.artists[index]
-                    if (artist.id.isNotBlank()) SheetAction(artist.name, SpofifyGlyph.Artist) {
-                        onDismiss()
-                        onNavigate(MusicKind.ARTIST, artist.id)
-                    }
+                items(artists.size, key = { "artist-$it" }) { index ->
+                    CreditSheetAction(artists[index], SpofifyGlyph.Artist, openCredit)
                 }
-                if (track.albumId.isNotBlank()) item("album") {
-                    SheetAction(track.albumName.ifBlank { "Album" }, SpofifyGlyph.Album) {
-                        onDismiss()
-                        onNavigate(MusicKind.ALBUM, track.albumId)
-                    }
-                }
+                if (album?.destination != null) item("album") { CreditSheetAction(album, SpofifyGlyph.Album, openCredit) }
             }
         }
     }

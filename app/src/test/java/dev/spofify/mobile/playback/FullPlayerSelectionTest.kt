@@ -32,6 +32,24 @@ class FullPlayerSelectionTest {
         assertNull(withSnapshot(snapshot.copy(state = PlaybackQueueState())))
     }
 
+    @Test fun creditBackRestoresItsExactPanelOnlyForTheSameOccurrence() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot)
+        val selected = requireNotNull(PlayerPresentation(view).trackSelection())
+        val sameVisit = PlayerPresentation(view.copy(snapshot = snapshot.copy(stateVersion = 2))).trackSelection()
+        val changedOccurrence = selected.copy(occurrenceId = "played again")
+        val changedSong = selected.copy(track = selected.track.copy(id = "other"))
+        for (place in PlayerCreditPlace.entries) {
+            val returnTo = requireNotNull(selected.creditReturn(place))
+            assertEquals(place, returnTo.placeFor(sameVisit))
+            assertNull(returnTo.placeFor(changedOccurrence))
+            assertNull(returnTo.placeFor(changedSong))
+            assertNull(returnTo.placeFor(null))
+        }
+        assertNull(selected.copy(occurrenceId = null).creditReturn(PlayerCreditPlace.QUEUE))
+        assertNull(selected.copy(occurrenceId = " ").creditReturn(PlayerCreditPlace.LYRICS))
+    }
+
     @Test fun oldSeekContextCannotCrossRebindModeOrRepeatedVisit() {
         val online = view()
         val context = PlayerPresentation(online).gestureContext
