@@ -8,16 +8,13 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
-import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
 import java.io.File
 import java.time.Instant
-import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -46,54 +43,37 @@ class RecentLayoutTest {
     }
 
     @Test fun offlineTapAndMenuPlayReplaceWithTheSameHistoryOrderWhileQueueAddsOneRow() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val available = setOf("track-1", "track-2", "track-3")
-        val channel = compose.runOnIdle {
-            AccountChannel(PlaybackTransport { _, _ -> error("Offline fixture must not open a socket") },
-                object : AudioExecutor {
-                    private var current = AudioFacts()
-                    override val observations = emptyFlow<AudioObservation>()
-                    override fun facts() = current
-                    override fun pause() { current = current.copy(isPlaying = false) }
-                    override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("unused")
-                    override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-                        desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
-                        check(isAuthorized())
-                        current = AudioFacts(binding, elapsed, isPlaying = desiredPlaying)
-                        return AudioResult.OK
-                    }
-                }, scope, library = object : LocalPlaybackLibrary {
-                    override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
-                        val id = track?.id?.takeIf { it in available } ?: return null
-                        return LocalPlaybackRows(listOf(PlaybackTrack(id, id, emptyList(), "", "", 60.0, 0, 0, "")))
-                    }
-                    override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) =
-                        isAuthorized() && track.id in available
-                }).also { it.setOffline(true) }
-        }
+        val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
         try {
-            showRecent(4, AppPlayback(channel) { true }, hasAudio = { "track-$it" in available })
+            showRecent(4, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available),
+                hasAudio = { "track-$it" in available })
             val expected = listOf("track-2", "track-3", "track-1")
-            fun order() = channel.state.value.queue.map { it.id }
             row(2).performTouchInput { click() }
-            compose.runOnIdle { assertEquals(expected, order()) }
+            compose.runOnIdle { assertEquals(expected, fixture.order()) }
             row(4).performTouchInput { click() }
-            compose.onNodeWithText("This song isn’t downloaded.").assertIsDisplayed()
-            compose.runOnIdle { assertEquals(expected, order()) }
+            compose.onNodeWithText("Not downloaded").assertIsDisplayed()
+            compose.runOnIdle { assertEquals(expected, fixture.order()) }
             compose.onNodeWithContentDescription("More actions for Track 1").performClick()
             compose.onNodeWithText("Queue").performClick()
-            compose.runOnIdle { assertEquals(expected + "track-1", order()) }
+            compose.runOnIdle { assertEquals(expected + "track-1", fixture.order()) }
+            compose.onNodeWithContentDescription("More actions for Track 1").performClick()
+            compose.onNodeWithText("Play next").performClick()
+            compose.runOnIdle { assertEquals(listOf("track-2", "track-1", "track-3", "track-1", "track-1"), fixture.order()) }
             compose.onNodeWithContentDescription("More actions for Track 2").performClick()
             compose.onNodeWithText("Play now").performClick()
-            compose.runOnIdle { assertEquals(expected, order()) }
+            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            saveScreenshot("history-recent-ordered-play.png")
         } finally {
-            compose.runOnIdle { channel.close(); scope.cancel() }
+            compose.runOnIdle { fixture.close() }
         }
     }
 
     private fun assertNewestAtTop() {
         val heading = compose.onNodeWithText("History", useUnmergedTree = true)
         compose.onNodeWithText("Recent").assertIsSelected()
+        compose.onNodeWithText("Unavailable").assertDoesNotExist()
+        compose.onNodeWithText("Not downloaded").assertDoesNotExist()
         row(1).assertIsDisplayed()
         row(2).assertIsDisplayed()
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
@@ -105,7 +85,8 @@ class RecentLayoutTest {
     private fun row(rank: Int) = compose.onNodeWithText("Track $rank", useUnmergedTree = true)
     private fun top(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.top
 
-    private fun showRecent(count: Int, playback: AppPlayback? = null, hasAudio: (Int) -> Boolean = { it % 2 == 0 }) {
+    private fun showRecent(count: Int, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
+        hasAudio: (Int) -> Boolean = { it % 2 == 0 }) {
         val loader = ImageLoader.Builder(compose.activity).build()
         val rows = List(count) { index ->
             val rank = index + 1
@@ -125,7 +106,7 @@ class RecentLayoutTest {
             SpofifyTheme {
                 Surface {
                     HistoryTabs(top = false, onSelectTop = {}) {
-                        RecentScreen(source, loader, playback = playback, onNavigate = {})
+                        RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access)
                     }
                 }
             }

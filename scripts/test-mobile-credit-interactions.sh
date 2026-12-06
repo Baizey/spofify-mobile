@@ -49,7 +49,8 @@ renders=(track-credit-rows.png track-credit-rows-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png
     recent-short.png recent-100-top.png recent-100-bottom.png
-    history-top-full.png history-top-past-artists.png history-top-short-large-text.png)
+    history-top-full.png history-top-past-artists.png history-top-short-large-text.png
+    history-recent-ordered-play.png history-top-ordered-play.png)
 for name in "${renders[@]}"; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"

@@ -22,6 +22,7 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicDestination
+import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.CalendarHistoryView
 import dev.spofify.mobile.playback.TopSelection
 import dev.spofify.mobile.playback.TopStatus
@@ -46,6 +47,8 @@ class HistoryTopLayoutTest {
         compose.onNodeWithContentDescription("Next month").assertIsNotEnabled()
         assertPeriodAlignment("January 2026", "month")
         compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
+        compose.onNodeWithText("Unavailable").assertDoesNotExist()
+        compose.onNodeWithText("Not downloaded").assertDoesNotExist()
         saveScreenshot("history-top-full.png")
 
         val prev = compose.onNodeWithContentDescription("Previous month")
@@ -85,6 +88,31 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
     }
 
+    @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
+        val available = setOf("tracks-1", "tracks-3", "tracks-4")
+        val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
+        try {
+            showTop(short = false, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available))
+            val expected = listOf("tracks-3", "tracks-4", "tracks-1")
+            compose.onNodeWithText("Synthetic track 3").performClick()
+            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            compose.onNode(hasText("Synthetic track 2") and hasText("Not downloaded")).assertIsDisplayed().performClick()
+            compose.runOnIdle {
+                assertEquals(expected, fixture.order())
+                assertEquals(listOf(MusicDestination.Detail(MusicKind.TRACK, "tracks-2")), destinations)
+            }
+            choose("More actions for Synthetic track 1", "Queue")
+            compose.runOnIdle { assertEquals(expected + "tracks-1", fixture.order()) }
+            choose("More actions for Synthetic track 1", "Play next")
+            compose.runOnIdle { assertEquals(listOf("tracks-3", "tracks-1", "tracks-4", "tracks-1", "tracks-1"), fixture.order()) }
+            choose("More actions for Synthetic track 3", "Play now")
+            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            saveScreenshot("history-top-ordered-play.png")
+        } finally {
+            compose.runOnIdle { fixture.close() }
+        }
+    }
+
     private fun assertPeriodAlignment(label: String, unit: String) {
         val previous = compose.onNodeWithContentDescription("Previous $unit").assertIsDisplayed()
         val next = compose.onNodeWithContentDescription("Next $unit").assertIsDisplayed()
@@ -104,7 +132,7 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText(choice).assertIsDisplayed().performClick()
     }
 
-    private fun showTop(short: Boolean) {
+    private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess()) {
         val loader = ImageLoader.Builder(compose.activity).build()
         compose.setContent {
             SpofifyTheme {
@@ -121,7 +149,8 @@ class HistoryTopLayoutTest {
                         HistoryTabs(top = true, onSelectTop = {}) {
                             CalendarTopContent(CalendarHistoryView(selection, HistoryPreferences(currentZone, 1), current,
                                 period, result, TopStatus.READY, canChangeZone = true), loader,
-                                choose = { selection = it }, openZone = { openZone = true }, navigate = { destinations += it })
+                                choose = { selection = it }, openZone = { openZone = true }, navigate = { destinations += it },
+                                playback = playback, access = access)
                         }
                         if (openZone) HistoryZonePicker(currentZone, onDismiss = { openZone = false }) {
                             currentZone = it
@@ -140,7 +169,7 @@ class HistoryTopLayoutTest {
             val name = "Synthetic ${kind.wire.dropLast(1)} ${index + 1}"
             val item = kind.musicKind?.let {
                 MusicItem(it, id, name, emptyList(), "", "", "", 40_000, 1,
-                    hasAudio = true, availableTracks = 1, totalTracks = 1)
+                    hasAudio = kind != HistoryTopKind.TRACKS || index != 2, availableTracks = 1, totalTracks = 1)
             }
             HistoryTopRow(id, name, (31 - index).toLong(), item, metadataMissing = false)
         }

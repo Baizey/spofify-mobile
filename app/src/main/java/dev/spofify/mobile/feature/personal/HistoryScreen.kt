@@ -40,6 +40,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.ListRowDivider
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
@@ -66,13 +67,15 @@ private val selectionSaver = listSaver<MutableStateFlow<TopSelection>, Any>(
 
 @Composable
 internal fun HistoryScreen(
-    personal: AccountPersonalSource, loader: ImageLoader, playback: AppPlayback?, visible: Boolean, navigate: NavigateMusic,
+    music: AccountMusic, loader: ImageLoader, playback: AppPlayback?, workOffline: Boolean, visible: Boolean, navigate: NavigateMusic,
 ) {
     var top by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(saver = selectionSaver) { MutableStateFlow(TopSelection()) }
+    val verified = key(music) { music.historyDownloads.collectAsStateWithLifecycle(initialValue = null).value }
+    val access = HistoryTrackAccess(workOffline, verified)
     HistoryTabs(top, onSelectTop = { top = it }) {
-        if (top) CalendarTop(personal.calendarHistory, selection, loader, visible, navigate)
-        else RecentScreen(personal, loader, playback, navigate)
+        if (top) CalendarTop(music.personal.calendarHistory, selection, loader, visible, navigate, playback, access)
+        else RecentScreen(music.personal, loader, playback, navigate, access)
     }
 }
 
@@ -92,7 +95,7 @@ internal fun HistoryTabs(top: Boolean, onSelectTop: (Boolean) -> Unit, content: 
 @Composable
 private fun CalendarTop(
     source: CalendarHistorySource, selection: MutableStateFlow<TopSelection>, loader: ImageLoader,
-    visible: Boolean, navigate: NavigateMusic,
+    visible: Boolean, navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val edits = remember(source) { MutableSharedFlow<HistoryZoneEdit>(extraBufferCapacity = 1) }
@@ -104,7 +107,8 @@ private fun CalendarTop(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { source.watch(selection, edits) }
     }
     LaunchedEffect(view.canChangeZone) { if (!view.canChangeZone) chooseZone = null }
-    CalendarTopContent(view, loader, choose = { selection.value = it }, openZone = { chooseZone = view.preferences }, navigate = navigate)
+    CalendarTopContent(view, loader, choose = { selection.value = it }, openZone = { chooseZone = view.preferences },
+        navigate = navigate, playback = playback, access = access)
     chooseZone?.let { expected ->
         HistoryZonePicker(expected.timeZone, onDismiss = { chooseZone = null }) { zone ->
             chooseZone = null
@@ -116,17 +120,22 @@ private fun CalendarTop(
 @Composable
 internal fun CalendarTopContent(
     view: CalendarHistoryView, loader: ImageLoader, choose: (TopSelection) -> Unit, openZone: () -> Unit,
-    navigate: NavigateMusic,
+    navigate: NavigateMusic, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val result = view.result
     val selected = view.selection
+    val player = playback?.observe()
+    var actionError by remember(result, playback, access) { mutableStateOf<String?>(null) }
+    val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
+    val resultBinding = result?.let { it.key to it.asOf }
     val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val playCount: (Long) -> String = { "${count.format(it)} ${if (it == 1L) "play" else "plays"}" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
         item("filters") {
             TopFilters(view, locale, choose, openZone)
         }
+        actionError?.let { error -> item("action-error") { HistoryStatus(error) } }
         view.zoneNotice?.let { notice -> item("zone-notice") {
             HistoryStatus(if (notice == HistoryZoneNotice.CHANGED_ELSEWHERE) "Time zone changed elsewhere" else "Time zone change not confirmed")
         } }
@@ -146,9 +155,25 @@ internal fun CalendarTopContent(
             items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
                 val item = row.item
                 if (item != null && !row.metadataMissing) {
-                    // A leaderboard is navigation, never a playback or queue context.
+                    val isTrack = item.kind == MusicKind.TRACK
+                    val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
+                    val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
+                    val open: () -> Unit = if (isTrack) ({
+                        playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, { actionError = it }, access)
+                    }) else details
+                    fun queue(next: Boolean) {
+                        if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
+                            actionError = if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
+                                else "Playback unavailable"
+                        }
+                    }
                     MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
-                        onOpen = { navigate(MusicDestination.Detail(item.kind, item.id)) })
+                        availabilityNote = if (isTrack) access.badge(row.id) else null,
+                        onQueue = if (playable) ({ queue(false) }) else null,
+                        onPlayNext = if (playable) ({ queue(true) }) else null,
+                        onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,
+                        menuBinding = playback to result, gestureBinding = (playback to resultBinding) to player?.view?.offline,
+                        onOpen = open)
                 } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
                     playCount(row.plays), selected.kind.musicKind)
             }

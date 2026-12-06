@@ -230,6 +230,10 @@ class AccountChannelTest {
         assertFalse(f.view.snapshot!!.state.shuffle)
         assertEquals("all", f.view.snapshot!!.state.repeat)
         assertTrue(f.view.queue.all { it.playbackContext == null })
+        available.remove("C") // Indexed, but the file is absent before admission.
+        assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
+        assertEquals(listOf("B", "A"), order())
+        available.add("C")
         indexed.remove("C")
         assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
         assertEquals(listOf("B", "A"), order())
@@ -251,6 +255,31 @@ class AccountChannelTest {
         assertEquals(listOf("B", "A"), f.audio.starts.takeLast(2).map { it.trackId })
         assertEquals(0, f.opens)
         assertTrue(f.socket.sent.isEmpty())
+    }
+
+    @Test fun selectedDownloadThatDisappearsDuringNeighborScanKeepsThePlayingQueue() = runTest {
+        val available = mutableSetOf("old", "A", "B", "C")
+        val neighborStarted = CompletableDeferred<Unit>()
+        val scanNeighbor = CompletableDeferred<Unit>()
+        val f = Fixture(this, localRows = { ref, _ ->
+            ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+        }, checkAudio = { track, allowed ->
+            if (track.id == "C") {
+                neighborStarted.complete(Unit)
+                scanNeighbor.await()
+            }
+            allowed() && track.id in available
+        })
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+        val prior = f.view.snapshot?.state
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        assertTrue(neighborStarted.isCompleted)
+        available.remove("B")
+        scanNeighbor.complete(Unit); runCurrent()
+        assertEquals(prior, f.view.snapshot?.state)
+        assertEquals(listOf("old"), f.audio.starts.map { it.trackId })
+        assertEquals(0, f.opens)
     }
 
     @Test fun suspendedOfflineAdmissionCannotReplaceAnOnlineOrNewerVisit() = runTest {

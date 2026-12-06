@@ -3,6 +3,18 @@ package dev.spofify.mobile.feature.personal
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.feature.library.activateTrackRow
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PlayerPresentation
+
+/** null is unverified inventory, not evidence that a download is absent. */
+internal data class HistoryTrackAccess(val workOffline: Boolean = false, val verifiedDownloads: Set<String>? = null) {
+    fun canPlay(id: String, hasAudio: Boolean, player: PlayerPresentation?): Boolean {
+        if (player?.canLoadTrack != true || workOffline && !player.view.offline) return false
+        return if (player.view.offline) verifiedDownloads?.contains(id) == true else hasAudio
+    }
+
+    fun badge(id: String, metadataKnown: Boolean = true): String? =
+        "Not downloaded".takeIf { metadataKnown && workOffline && verifiedDownloads?.contains(id) == false }
+}
 
 /** Shared by Track-ranked History lists, not by ranks that open artist/album details. */
 internal fun playHistoryTrack(
@@ -11,12 +23,18 @@ internal fun playHistoryTrack(
     playback: AppPlayback?,
     openDetails: (() -> Unit)?,
     notice: (String?) -> Unit,
+    access: HistoryTrackAccess = HistoryTrackAccess(),
+) = playHistoryTrack(track.id, track.hasAudio, orderedTrackIds, playback, openDetails, notice, access)
+
+internal fun playHistoryTrack(
+    id: String,
+    hasAudio: Boolean,
+    orderedTrackIds: List<String>,
+    playback: AppPlayback?,
+    openDetails: (() -> Unit)?,
+    notice: (String?) -> Unit,
+    access: HistoryTrackAccess,
 ) {
-    val player = playback?.presentation
-    if (!track.hasAudio && player?.view?.offline == true) {
-        notice("This song isn’t downloaded.")
-        return
-    }
-    activateTrackRow(track.id, track.hasAudio && player?.canLoadTrack == true,
+    activateTrackRow(id, access.canPlay(id, hasAudio, playback?.presentation),
         play = { playback?.playOrderedTrack(it.id, orderedTrackIds) }, openDetails = openDetails, notice = notice)
 }

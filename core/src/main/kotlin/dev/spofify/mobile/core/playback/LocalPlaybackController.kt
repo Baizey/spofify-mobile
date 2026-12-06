@@ -109,16 +109,22 @@ class LocalPlaybackController(
         val admission = scope.launch(start = CoroutineStart.LAZY) {
             val job = coroutineContext[Job]!!
             val authorized = { job.isActive && allowed() }
-            val present = try {
-                library.hasAudio(tracks[selected], authorized)
+            suspend fun verified(track: PlaybackTrack): Boolean = authorized() && try {
+                library.hasAudio(track, authorized)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 false
             }
+            val playable = if (verified(tracks[selected])) tracks.filterIndexed { index, track ->
+                index == selected || verified(track)
+            } else emptyList()
+            val exactIndex = playable.indexOfFirst { it.id == trackId }
+            // Neighbor checks can suspend. Recheck the exact selected file at the swap, not just at admission start.
+            val selectedForSwap = exactIndex >= 0 && verified(playable[exactIndex])
             if (orderedAdmission !== job) return@launch
             orderedAdmission = null
-            if (present && authorized()) replace(LocalPlaybackRows(tracks, selected), context = null, shuffle = false,
+            if (selectedForSwap && authorized()) replace(LocalPlaybackRows(playable, exactIndex), context = null, shuffle = false,
                 selectedAudioChecked = true)
         }
         orderedAdmission = admission

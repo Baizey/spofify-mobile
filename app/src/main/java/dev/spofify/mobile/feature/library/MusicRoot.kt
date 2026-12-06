@@ -141,10 +141,11 @@ internal fun MusicRoot(
     // The graph and its models must not be replaced by playback ticks or IME recomposition.
     val currentOpen by rememberUpdatedState(open)
     val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
+    val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
     val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic) {
         {
             composable("history") {
-                HistoryScreen(currentPlayer.value.music.personal, currentLoader, currentController.value, historyVisible, navigate)
+                HistoryScreen(currentPlayer.value.music, currentLoader, currentController.value, workOffline, historyVisible, navigate)
             }
             composable("search") { owner ->
                 val api = currentSource.search
