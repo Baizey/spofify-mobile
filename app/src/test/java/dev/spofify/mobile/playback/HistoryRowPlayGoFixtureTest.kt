@@ -100,7 +100,7 @@ class HistoryRowPlayGoFixtureTest {
                 }
                 val authoritativeVisit = advancedFrame.obj("delta").obj("cursor").text("occurrence")
                 val advancedRevision = advancedFrame.getValue("revision").jsonPrimitive.long
-                val advanced = controller.await("controller reflects authoritative new visit") {
+                controller.await("controller reflects authoritative new visit") {
                     it.current?.id == queue[1] && it.snapshot?.state?.occurrence?.eventId == authoritativeVisit &&
                         (it.snapshot?.stateVersion ?: -1L) >= advancedRevision
                 }
@@ -108,8 +108,7 @@ class HistoryRowPlayGoFixtureTest {
                 controller.await("advanced track playing after gate release") { it.isPlaying && it.current?.id == queue[1] }
                 assertEquals("stale", controller.trace.terminal(next).text("status"))
                 assertEquals(listOf(selected, queue[1]), owner.audio.starts)
-                assertEquals(advanced.snapshot?.state?.occurrence?.eventId,
-                    controller.channel.state.value.snapshot?.state?.occurrence?.eventId)
+                assertEquals(authoritativeVisit, controller.channel.state.value.snapshot?.state?.occurrence?.eventId)
             } finally { gate.complete(Unit) }
 
             assertTrue(outside.channel.state.value.queue.isEmpty())
