@@ -3,6 +3,7 @@ package dev.spofify.mobile.feature.personal
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -12,10 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
@@ -89,7 +94,9 @@ class HistoryTopLayoutTest {
         showTop(short = true)
         assertPeriodAlignment("January 2026", "month")
         compose.onNodeWithContentDescription("Rank by: Tracks").assertIsDisplayed()
-        saveScreenshot("history-top-short-large-text.png")
+        assertNotEllipsized("Recent")
+        assertNotEllipsized("Synthetic track 1")
+        saveScreenshot("history-top-short-large-text.png", compose.onNodeWithTag("history-viewport"))
         openRank("Tracks")
         compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
         saveSheet("history-rank-sheet-large-text.png")
@@ -182,18 +189,25 @@ class HistoryTopLayoutTest {
                 val configuration = Configuration(LocalConfiguration.current).apply { setLocale(Locale.US) }
                 CompositionLocalProvider(LocalConfiguration provides configuration,
                     LocalDensity provides Density(density.density, if (short) 1.65f else 1f)) {
-                    Surface(if (short) Modifier.width(320.dp).height(430.dp) else Modifier.fillMaxSize()) {
-                        var selection by remember { mutableStateOf(TopSelection(tab = HistoryTab.MONTH)) }
-                        HistoryTabs(selection.tab, onSelect = { selection = selection.changeTab(it, current) }) {
-                            if (selection.tab != HistoryTab.RECENT) {
-                                val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
-                                val timeZone = zone?.value ?: "UTC"
-                                val version = refresh?.intValue ?: 0
-                                val result = remember(period, selection.kind, timeZone, version) {
-                                    result(period, selection.kind).let { it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong())) }
+                    Surface(Modifier.fillMaxSize()) {
+                        Box {
+                            val viewport = if (short) Modifier.width(320.dp).height(430.dp) else Modifier.fillMaxSize()
+                            Surface(viewport.testTag("history-viewport")) {
+                                var selection by remember { mutableStateOf(TopSelection(tab = HistoryTab.MONTH)) }
+                                HistoryTabs(selection.tab, onSelect = { selection = selection.changeTab(it, current) }) {
+                                    if (selection.tab != HistoryTab.RECENT) {
+                                        val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
+                                        val timeZone = zone?.value ?: "UTC"
+                                        val version = refresh?.intValue ?: 0
+                                        val result = remember(period, selection.kind, timeZone, version) {
+                                            result(period, selection.kind).let {
+                                                it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong()))
+                                            }
+                                        }
+                                        CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone),
+                                            loader, choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
+                                    }
                                 }
-                                CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone), loader,
-                                    choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
                             }
                         }
                     }
@@ -218,10 +232,25 @@ class HistoryTopLayoutTest {
             period?.endDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(), instant, rows.sumOf { it.plays }, rows)
     }
 
-    private fun saveScreenshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
-        val image = node.captureToImage().asAndroidBitmap()
-        File(compose.activity.cacheDir, name).outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    private fun assertNotEllipsized(text: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertTrue("$text should be readable at large font", (0 until layout.lineCount).none(layout::isLineEllipsized))
     }
 
-    private fun saveSheet(name: String) = saveScreenshot(name, compose.onNode(isRoot() and hasAnyDescendant(hasText("Rank by"))))
+    private fun saveScreenshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) =
+        saveBitmap(name, node.captureToImage().asAndroidBitmap())
+
+    private fun saveSheet(name: String) {
+        compose.waitForIdle()
+        // ModalBottomSheet is a separate Android window. Capture the composed display, not the activity surface behind it.
+        val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        saveBitmap(name, screen)
+    }
+
+    private fun saveBitmap(name: String, image: Bitmap) {
+        File(compose.activity.cacheDir, name).outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
 }

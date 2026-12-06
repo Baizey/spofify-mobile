@@ -98,6 +98,7 @@ internal fun HistoryScreen(
 
 @Composable
 internal fun HistoryTabs(tab: HistoryTab, onSelect: (HistoryTab) -> Unit, content: @Composable () -> Unit) {
+    val largeText = LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = gutter, vertical = 6.dp),
             contentAlignment = Alignment.CenterStart) {
@@ -107,11 +108,12 @@ internal fun HistoryTabs(tab: HistoryTab, onSelect: (HistoryTab) -> Unit, conten
             HistoryTab.entries.forEach { choice ->
                 val selected = choice == tab
                 val colors = MaterialTheme.colorScheme
-                Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                Box(Modifier.weight(if (largeText) choice.label.length + 2f else 1f).heightIn(min = 48.dp)
                     .selectable(selected, role = Role.Tab, onClick = { onSelect(choice) })
                     .padding(horizontal = 4.dp, vertical = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(choice.label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = if (selected) colors.primary else colors.onSurfaceVariant)
+                    Text(choice.label, style = MaterialTheme.typography.labelLarge, maxLines = if (largeText) 2 else 1,
+                        textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
+                        color = if (selected) colors.primary else colors.onSurfaceVariant)
                     if (selected) Box(Modifier.align(Alignment.BottomCenter).width(48.dp).height(2.dp).background(colors.primary))
                 }
             }
@@ -156,6 +158,7 @@ internal fun CalendarTopContent(
     navigate: NavigateMusic, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
 ) {
     val locale = LocalConfiguration.current.locales[0]
+    val largeText = LocalDensity.current.fontScale > 1.3f
     val result = view.result
     val selected = view.selection
     val listState = key(selected.tab, view.period, selected.kind, view.timeZone) { rememberLazyListState() }
@@ -203,7 +206,7 @@ internal fun CalendarTopContent(
                             }
                         }
                         MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
-                            availabilityNote = if (isTrack) access.badge(row.id) else null,
+                            availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
                             onQueue = if (playable) ({ queue(false) }) else null,
                             onPlayNext = if (playable) ({ queue(true) }) else null,
                             onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,

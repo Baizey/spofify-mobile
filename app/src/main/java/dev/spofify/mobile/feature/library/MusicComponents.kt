@@ -105,6 +105,7 @@ internal fun MusicRow(
     onMenuPlay: (() -> Unit)? = null,
     menuBinding: Any? = null,
     availabilityNote: String? = null,
+    stackAvailability: Boolean = false,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
@@ -132,7 +133,8 @@ internal fun MusicRow(
                         cue = if (trackNumber == null) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.name.ifBlank { "Unknown title" }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
+                        Text(item.name.ifBlank { "Unknown title" }, maxLines = if (stackAvailability) 2 else 1,
+                            overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
                         val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
@@ -143,17 +145,20 @@ internal fun MusicRow(
                         }
                         MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
                             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, suffix = suffix)
+                        if (stackAvailability && availability != null) {
+                            Text(availability, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         availabilityNote?.let {
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    availability?.let {
+                    if (!stackAvailability) availability?.let {
                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (reservePopularity) Spacer(Modifier.width(MusicRowGeometry.POPULARITY_SLOT.dp)
                         .height(MusicRowGeometry.ACTION_SLOT.dp))
-                    Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
+                    if (hasMore || !stackAvailability) Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
                         if (hasMore) {
                             IconButton({ if (onMore != null) onMore() else menu = true }, Modifier.fillMaxSize()) {
                                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${item.name}")
