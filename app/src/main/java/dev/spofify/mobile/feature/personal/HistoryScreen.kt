@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -180,8 +181,10 @@ private fun TopFilters(view: CalendarHistoryView, locale: Locale, choose: (TopSe
             }
         }
         view.preferences?.let { preferences ->
-            TextButton(onClick = openZone, enabled = view.canChangeZone, contentPadding = PaddingValues(horizontal = 0.dp),
-                modifier = Modifier.heightIn(min = 48.dp)) { Text("Time zone · ${preferences.timeZone}") }
+            TextButton(onClick = openZone, enabled = view.canChangeZone, shape = RectangleShape,
+                contentPadding = PaddingValues(vertical = 8.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Time zone · ${preferences.timeZone}", Modifier.fillMaxWidth())
+            }
         }
     }
 }
