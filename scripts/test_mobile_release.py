@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -34,84 +36,264 @@ class VersionTest(unittest.TestCase):
                 release.cert_hash(bad)
         self.assertEqual(release.cert_hash("AB" * 32), "ab" * 32)
 
-def mobile_release(code, name, *, draft=False, prerelease=False):
-    return {"id": code, "tag_name": f"mobile-v{code}", "name": name, "draft": draft, "prerelease": prerelease}
+
+class WorkflowGuardTest(unittest.TestCase):
+    def test_reruns_cannot_reuse_successful_job_outputs(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for file, jobs in (("mobile-release.yml", ("plan", "package")), ("mobile-publish.yml", ("upstream", "publish"))):
+            lines = (workflows / file).read_text().splitlines()
+            for job in jobs:
+                with self.subTest(file=file, job=job):
+                    body = []
+                    for line in lines[lines.index(f"  {job}:") + 1:]:
+                        if re.match(r"^  \S", line):
+                            break
+                        body.append(line)
+                    clause = next((i for i, line in enumerate(body) if line.startswith("    if: ")), None)
+                    self.assertIsNotNone(clause, "A workflow-level or upstream guard does not cover failed-job reruns.")
+                    condition = body[clause].removeprefix("    if: ")
+                    if condition == ">-":
+                        condition = ""
+                        for line in body[clause + 1:]:
+                            if not line.startswith("      "):
+                                break
+                            condition += " " + line.strip()
+                    self.assertIn("github.run_attempt == '1'", condition)
+                    # No disjunction may bypass the guard (only the final allowed source-event pair).
+                    condition = condition.replace(
+                        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')", ""
+                    )
+                    self.assertNotIn("||", condition)
 
 
-class PlanTest(unittest.TestCase):
-    def history(self, tags=(), releases=(), latest=None):
+def mobile_release(code, name, *, draft=False, prerelease=False, published="2026-01-01T00:00:00Z"):
+    return {"id": code, "tag_name": f"mobile-v{code}", "name": name, "draft": draft, "prerelease": prerelease,
+            "published_at": None if draft else published}
+
+
+def commit_ref(ref, sha):
+    return {"ref": ref, "object": {"type": "commit", "sha": sha}}
+
+
+class GitTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(tmp))
+        self.local_git("init", "--quiet", "-b", "main")
+        self.local_git("config", "user.name", "Fixture")
+        self.local_git("config", "user.email", "fixture@example.invalid")
+        self.local_git("config", "commit.gpgsign", "false")
+        self.base = self.commit("Baseline")
+
+    def local_git(self, *args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    def commit(self, message):
+        self.local_git("commit", "--quiet", "--allow-empty", "-m", message)
+        return self.local_git("rev-parse", "HEAD")
+
+
+class PlanTest(GitTestCase):
+    def history(self, tags=(), releases=(), latest=None, *, refs=None, pulls=None):
         auth = Mock()
-        auth.all.side_effect = {"/tags": [{"name": tag} for tag in tags], "/releases": releases}.__getitem__
-        auth.request.return_value = latest
-        return (auth,)
+        lists = {"/tags": [{"name": tag} for tag in tags], "/releases": releases, **(pulls or {})}
+        auth.all.side_effect = lists.__getitem__
+        replies = {"": {"full_name": release.REPO, "private": False, "visibility": "public"},
+                   "/releases/latest": latest, "/git/ref/heads/main": commit_ref(release.MAIN, self.local_git("rev-parse", "HEAD"))}
+        for code, sha in (refs or {}).items():
+            ref = f"refs/tags/mobile-v{code}"
+            replies[f"/git/ref/tags/mobile-v{code}"] = commit_ref(ref, sha)
+
+        def request(path, **_):
+            if path not in replies:
+                raise release.InvalidRelease(f"Missing ref: {path}")
+            return replies[path]
+
+        auth.request.side_effect = request
+        return auth
 
     def test_first_release_and_ignored_broker(self):
         broker = {"tag_name": "ci-broker-b6eb54f", "draft": False, "prerelease": False, "assets": []}
-        for history in (self.history(), self.history((broker["tag_name"],), [broker], broker)):
+        for auth in (self.history(), self.history((broker["tag_name"],), [broker], broker)):
             for bump, name in (("major", "1.0.0"), ("minor", "0.1.0"), ("patch", "0.0.1")):
-                with self.subTest(bump=bump, history=history):
-                    self.assertEqual(release.resolve_versions(*history, bump), (1, name))
+                self.local_git("reset", "--hard", self.base)
+                candidate = self.commit(f"First release\n\nRelease-Bump: {bump}")
+                with self.subTest(bump=bump):
+                    plan = release.resolve_plan(auth, candidate)
+                    self.assertEqual((plan["code"], plan["name"], plan["baseline"]), (1, name, None))
 
-    def test_uses_numerically_highest_stable_semver_and_separate_code_maximum(self):
-        lower = mobile_release(20, "Spofify Mobile 2.9.49")
-        higher = mobile_release(17, "Spofify Mobile 2.10.3")
+    def test_strongest_across_squashes_and_normal_merges_then_later_patch(self):
+        released = mobile_release(4, "Spofify Mobile 2.0.2")
+        self.commit("Squashed first PR\n\nRelease-Bump: minor")
+        self.commit("Squashed second PR\n\nRelease-Bump: minor")
+        self.local_git("checkout", "-qb", "feature")
+        self.commit("Breaking changes\n\nrElEaSe-BuMp: major")
+        self.local_git("checkout", "-q", "main")
+        self.local_git("merge", "--quiet", "--no-ff", "feature", "-m", "Merge PR")
+        candidate = self.commit("Docs\n\nRelease-Bump: patch")
+        plan = release.resolve_plan(self.history(releases=[released], refs={4: self.base}), candidate)
+        self.assertEqual((plan["bump"], plan["code"], plan["name"]), ("major", 5, "3.0.0"))
+        shipped = mobile_release(5, "Spofify Mobile 3.0.0", published="2026-01-02T00:00:00Z")
+        next_tip = self.commit("Unmarked patch")
+        auth = self.history(releases=[shipped, released], refs={4: self.base, 5: candidate})
+        plan = release.resolve_plan(auth, next_tip)
+        self.assertEqual((plan["bump"], plan["code"], plan["name"]), ("patch", 6, "3.0.1"))
+        self.assertIsNone(release.resolve_plan(auth, candidate))
+
+    def test_uses_last_published_and_separate_code_maximum(self):
+        older = mobile_release(10, "Spofify Mobile 2.9.49")
+        last = mobile_release(17, "Spofify Mobile 2.10.3", published="2026-01-02T00:00:00Z")
         draft = mobile_release(30, "Spofify Mobile 10.0.0", draft=True)
         prerelease = mobile_release(40, "legacy prerelease title", prerelease=True)
-        for stable_releases in ([lower, higher], [higher, lower]):
+        tip = self.commit("Patch")
+        for stable_releases in ([older, last], [last, older]):
             for tags, extras, expected_code in (
-                ((), [], 21), ((), [draft], 31), ((), [draft, prerelease], 41),
+                ((), [], 18), ((), [draft], 31), ((), [draft, prerelease], 41),
                 (("mobile-v50",), [draft, prerelease], 51),
             ):
-                for bump, name in (("major", "3.0.0"), ("minor", "2.11.0"), ("patch", "2.10.4")):
-                    history = self.history(tags, stable_releases + extras, lower)
-                    self.assertEqual(release.resolve_versions(*history, bump), (expected_code, name))
+                auth = self.history(tags, stable_releases + extras, older, refs={17: self.base})
+                plan = release.resolve_plan(auth, tip)
+                self.assertEqual((plan["code"], plan["name"]), (expected_code, "2.10.4"))
+
+    def test_missing_unknown_and_nonancestor_baseline_tags(self):
+        released = mobile_release(4, "Spofify Mobile 2.0.2")
+        future = self.commit("Not in candidate history")
+        for refs, reason in (({}, "Missing ref"), ({4: "a" * 40}, "rev-parse failed"), ({4: future}, "not an ancestor")):
+            with self.subTest(refs=refs), self.assertRaisesRegex(release.InvalidRelease, reason):
+                release.resolve_plan(self.history(releases=[released], refs=refs), self.base)
+
+    def test_invalid_trailers_fail_even_with_valid_major(self):
+        for bad in ("MAJOR", "medium", "", "minor extra", "patch\n continued"):
+            self.local_git("reset", "--hard", self.base)
+            self.commit("Breaking\n\nRelease-Bump: major")
+            candidate = self.commit(f"Invalid\n\nrElease-Bump: {bad}")
+            with self.subTest(bad=bad), self.assertRaisesRegex(release.InvalidRelease, "Invalid Release-Bump"):
+                release.resolve_plan(self.history(), candidate)
 
     def test_malformed_reserved_metadata_does_not_get_bypassed(self):
         for tag in ("mobile-v0004", "mobile-v", "mobile-v4-rc1", "mobile-v2100000001"):
             with self.subTest(tag=tag), self.assertRaisesRegex(release.InvalidRelease, "Version code"):
-                release.resolve_versions(*self.history((tag,)), "patch")
+                release.resolve_plan(self.history((tag,)), self.base)
         for title in (None, "mobile-v4", "Spofify Mobile 01.2.3", "Spofify Mobile 1.2.3-alpha",
                       "Spofify Mobile 1.2.3 ", "Spofify Mobile 1.2.3\n", "Spofify Mobile 4294967296.0.0"):
             with self.subTest(title=title), self.assertRaisesRegex(release.InvalidRelease, "exact title"):
-                release.resolve_versions(*self.history(releases=[mobile_release(4, title)]), "patch")
+                release.resolve_plan(self.history(releases=[mobile_release(4, title)]), self.base)
         invalid = mobile_release(4, "Spofify Mobile 1.2.3")
         invalid.pop("draft")
         with self.assertRaisesRegex(release.InvalidRelease, "Missing release status"):
-            release.resolve_versions(*self.history(releases=[invalid]), "patch")
+            release.resolve_plan(self.history(releases=[invalid]), self.base)
 
     def test_fails_closed_if_latest_disagrees(self):
         record = mobile_release(4, "Spofify Mobile 1.2.3")
-        for history in (self.history(latest=record),
-                        self.history(releases=[dict(record, name="Spofify Mobile 1.2.4")], latest=record)):
+        for auth in (self.history(latest=record),
+                     self.history(releases=[dict(record, name="Spofify Mobile 1.2.4")], latest=record)):
             with self.assertRaisesRegex(release.InvalidRelease, "Latest release disagrees"):
-                release.resolve_versions(*history, "patch")
+                release.resolve_plan(auth, self.base)
 
     def test_version_limits(self):
         with self.assertRaisesRegex(release.InvalidRelease, "No Android version codes remain"):
-            release.resolve_versions(*self.history((f"mobile-v{release.MAX_CODE}",)), "patch")
-        history = self.history(releases=[mobile_release(5, "Spofify Mobile 0.0.4294967295")])
+            release.resolve_plan(self.history((f"mobile-v{release.MAX_CODE}",)), self.base)
+        auth = self.history(releases=[mobile_release(5, "Spofify Mobile 0.0.4294967295")], refs={5: self.base})
         with self.assertRaisesRegex(release.InvalidRelease, "outside supported range"):
-            release.resolve_versions(*history, "patch")
-        self.assertEqual(release.resolve_versions(*history, "minor"), (6, "0.1.0"))
+            release.resolve_plan(auth, self.commit("Patch"))
+        plan = release.resolve_plan(auth, self.commit("Minor\n\nRelease-Bump: minor"))
+        self.assertEqual((plan["code"], plan["name"]), (6, "0.1.0"))
 
-    def test_requires_the_exact_planned_pair(self):
-        for code, name in ((0, "0.0.1"), (2, "0.0.1"), (1, "0.1.0")):
-            with self.subTest(code=code, name=name), self.assertRaisesRegex(release.InvalidRelease, "no longer matches"):
-                release.check_plan(*self.history(), "patch", code, name)
-        release.check_plan(*self.history(), "patch", 1, "0.0.1")
+    def test_requires_all_planned_fields_and_rejects_already_published_plan(self):
+        tip = self.commit("Patch")
+        auth = self.history()
+        plan = release.resolve_plan(auth, tip)
+        for change in ({"code": 2}, {"name": "0.1.0"}, {"bump": "minor"}):
+            with self.subTest(change=change), self.assertRaisesRegex(release.InvalidRelease, "no longer matches"):
+                release.check_plan(auth, dict(plan, **change))
+        release.check_plan(auth, plan)
+        published = mobile_release(1, "Spofify Mobile 0.0.1")
+        with self.assertRaisesRegex(release.InvalidRelease, "no longer matches.*None"):
+            release.check_plan(self.history(releases=[published], refs={1: tip}), plan)
 
     def test_resolution_uses_tags_and_releases_beyond_first_page(self):
+        tip = self.commit("Patch")
         github = release.GitHub("fixture-token")
         github.request = Mock(side_effect=[
             ([{"name": "unrelated"}] * 100, True), ([{"name": "mobile-v101"}], False),
             ([{"tag_name": "unrelated"}] * 100, True), ([mobile_release(7, "Spofify Mobile 1.10.0")], False),
-            None,
+            None, commit_ref("refs/tags/mobile-v7", self.base),
         ])
-        self.assertEqual(release.resolve_versions(github, "patch"), (102, "1.10.1"))
+        plan = release.resolve_plan(github, tip)
+        self.assertEqual((plan["code"], plan["name"]), (102, "1.10.1"))
         self.assertEqual([c.args[0] for c in github.request.call_args_list], [
             "/tags?per_page=100&page=1", "/tags?per_page=100&page=2",
-            "/releases?per_page=100&page=1", "/releases?per_page=100&page=2", "/releases/latest",
+            "/releases?per_page=100&page=1", "/releases?per_page=100&page=2", "/releases/latest", "/git/ref/tags/mobile-v7",
         ])
+
+    def test_merged_pr_association_requires_exact_candidate_and_canonical_main(self):
+        pr = {"merge_commit_sha": self.base, "merged_at": "2026-01-01T00:00:00Z",
+              "base": {"ref": "main", "repo": {"full_name": release.REPO}}}
+        auth = Mock()
+        auth.all.side_effect = [[], [pr]]
+        with patch.object(release.time, "sleep"):
+            self.assertEqual(release.merged_main_pr(auth, self.base), pr)
+            for wrong in (dict(pr, merge_commit_sha="a" * 40), dict(pr, merged_at=None),
+                          dict(pr, base={"ref": "elsewhere", "repo": {"full_name": release.REPO}}),
+                          dict(pr, base={"ref": "main", "repo": {"full_name": "fork/example"}})):
+                auth.all.side_effect = None
+                auth.all.return_value = [wrong]
+                self.assertIsNone(release.merged_main_pr(auth, self.base))
+            auth.all.side_effect = release.InvalidRelease("API failed")
+            with self.assertRaisesRegex(release.InvalidRelease, "API failed"):
+                release.merged_main_pr(auth, self.base)
+        auth.all.assert_called_with(f"/commits/{self.base}/pulls")
+
+    def test_publisher_trusts_its_snapshot_and_independently_checks_candidate(self):
+        self.local_git("checkout", "-qb", "other")
+        unrelated = self.commit("Not on main")
+        self.local_git("checkout", "-q", "main")
+        candidate = self.commit("PR merged after upstream run began")
+        pr = {"merge_commit_sha": candidate, "merged_at": "2026-01-01T00:00:00Z",
+              "base": {"ref": "main", "repo": {"full_name": release.REPO}}}
+        pulls = {f"/commits/{candidate}/pulls": [pr]}
+        auth = self.history(pulls=pulls)
+        plan = release.resolve_plan(auth, candidate)
+        artifact = Path("artifact")
+        with patch.object(release, "read_build", return_value=plan) as build, \
+             patch.object(release, "require_apk") as apk, patch.object(release.time, "sleep"):
+            self.assertEqual(release.check_build(auth, artifact, self.base, candidate), plan)
+            apk.assert_called_once_with(artifact / release.UNSIGNED, release.RELEASE_ID, plan["code"], plan["name"])
+            apk.reset_mock()
+            with self.assertRaisesRegex(release.InvalidRelease, "canonical publisher snapshot"):
+                release.check_build(auth, artifact, self.base, self.base)
+            with self.assertRaisesRegex(release.InvalidRelease, "publisher snapshot.*not an ancestor"):
+                release.check_build(auth, artifact, unrelated, candidate)
+            build.return_value = dict(plan, commit=self.base)
+            with self.assertRaisesRegex(release.InvalidRelease, "packaged candidate.*not an ancestor"):
+                release.check_build(auth, artifact, candidate, candidate)
+            build.return_value = plan
+            with self.assertRaisesRegex(release.InvalidRelease, "not the result of a merged main PR"):
+                release.check_build(self.history(pulls={f"/commits/{candidate}/pulls": []}), artifact, self.base, candidate)
+            newer = self.commit("Now the package is stale")
+            with self.assertRaisesRegex(release.InvalidRelease, "no longer canonical main"):
+                release.check_build(self.history(pulls=pulls), artifact, self.base, newer)
+            apk.assert_not_called()
+
+    def test_manifest_binds_exact_files_and_digest(self):
+        tip = self.commit("Patch")
+        plan = release.resolve_plan(self.history(), tip)
+        artifact = Path("artifact")
+        artifact.mkdir()
+        apk = artifact / release.UNSIGNED
+        apk.write_bytes(b"not an executable")
+        manifest = artifact / release.MANIFEST
+        data = {"plan": plan, "sha256": release.apk_digest(apk)}
+        manifest.write_text(json.dumps(data))
+        self.assertEqual(release.read_build(artifact), plan)
+        for field, invalid in (("commit", "main"), ("code", True), ("name", "0.0.01"), ("bump", "PATCH")):
+            manifest.write_text(json.dumps(dict(data, plan=dict(plan, **{field: invalid}))))
+            with self.subTest(field=field), self.assertRaises(release.InvalidRelease):
+                release.read_build(artifact)
+        manifest.write_text(json.dumps(data))
+        apk.write_bytes(b"different bytes")
+        with self.assertRaisesRegex(release.InvalidRelease, "digest"):
+            release.read_build(artifact)
 
 
 class ApkMetadataTest(unittest.TestCase):
@@ -267,16 +449,18 @@ class PublicationFixture:
     name = "0.1.1"
     tag = "mobile-v21"
     title = "Spofify Mobile 0.1.1"
-    commit = "a" * 40
     release_id = 7
 
-    def __init__(self, apk_bytes):
+    def __init__(self, apk_bytes, base, newer, commit):
+        self.base, self.newer, self.commit = base, newer, commit
+        self.main_commit = commit
         self.auth = Mock()
         self.auth.request.side_effect = self.auth_request
         self.auth.all.side_effect = self.auth_list
         self.repo = {"full_name": release.REPO, "private": False, "visibility": "public"}
-        self.tags = [{"name": "mobile-v19"}]
+        self.tags = [{"name": "mobile-v19"}, {"name": "mobile-v20"}]
         self.history = [mobile_release(20, "Spofify Mobile 0.1.0")]
+        self.stale_after_upload = self.main_advances_after_tag = False
         self.created = self.uploaded = self.patched = False
         self.tagged = self.tag_exists = self.bad_created_ref = False
         self.race = self.late_semver_race = self.promotion_race = self.hide_latest = self.bad_tag_target = False
@@ -300,7 +484,8 @@ class PublicationFixture:
         if (draft and self.uploaded and self.bad_draft_title) or (not draft and self.bad_public_title):
             title = "Spofify Mobile 9.9.9"
         return {"id": self.release_id, "tag_name": self.tag, "name": title, "target_commitish": self.commit,
-                "draft": draft, "prerelease": False, "assets": assets}
+                "draft": draft, "prerelease": False, "assets": assets,
+                "published_at": None if draft else "2026-01-03T00:00:00Z"}
 
     def auth_list(self, path):
         if path == "/tags":
@@ -308,13 +493,19 @@ class PublicationFixture:
                 [{"name": self.tag}] if self.tagged else [])
         if path == "/releases":
             return self.history + ([self.record(draft=not self.patched)] if self.created and not self.missing_draft else []) + (
-                [mobile_release(17, "Spofify Mobile 0.2.0")] if self.late_semver_race and self.tagged else []) + (
+                [mobile_release(17, "Spofify Mobile 0.2.0", published="2026-01-02T00:00:00Z")]
+                if self.late_semver_race and self.tagged else []) + (
                 [mobile_release(22, "Spofify Mobile 0.2.0")] if self.promotion_race and self.patched else [])
         raise AssertionError(f"Unexpected list: {path}")
 
     def auth_request(self, path, *, method="GET", payload=None, upload=None, missing=False):
         if method == "GET" and path == "":
             return self.repo
+        if method == "GET" and path == "/git/ref/heads/main":
+            moved = (self.uploaded and self.stale_after_upload) or (self.tagged and self.main_advances_after_tag)
+            return commit_ref(release.MAIN, "b" * 40 if moved else self.main_commit)
+        if method == "GET" and path in ("/git/ref/tags/mobile-v20", "/git/ref/tags/mobile-v17"):
+            return commit_ref(path.replace("/git/ref/", "refs/"), self.base if path.endswith("20") else self.newer)
         if method == "GET" and path == "/releases/latest":
             return self.record(draft=False) if self.patched and not self.hide_latest else self.history[0]
         if method == "POST" and path == "/releases":
@@ -349,12 +540,16 @@ class PublicationFixture:
         raise AssertionError(f"Unexpected authenticated request: {method} {path}")
 
 
-class PublicationTest(unittest.TestCase):
+class PublicationTest(GitTestCase):
     def setUp(self):
-        temp = self.enterContext(tempfile.TemporaryDirectory())
-        self.apk = Path(temp) / release.ASSET
+        super().setUp()
+        newer = self.commit("Implementation")
+        tip = self.commit("Tests")
+        self.apk = Path.cwd() / release.ASSET
         self.apk.write_bytes(b"synthetic APK bytes")
-        self.fixture = PublicationFixture(self.apk.read_bytes())
+        self.fixture = PublicationFixture(self.apk.read_bytes(), self.base, newer, tip)
+        self.plan = release.resolve_plan(self.fixture.auth, tip)
+        self.fixture.auth.request.reset_mock()
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(patch.object(release, "WAITS", (0, 0)))
         self.anchor = "a" * 64
@@ -369,8 +564,7 @@ class PublicationTest(unittest.TestCase):
                                                "sha256:" + self.fixture.apk_digest))
 
     def publish(self):
-        release.publish(self.fixture.auth, self.apk, "patch",
-                        self.fixture.code, self.fixture.name, self.fixture.commit)
+        release.publish(self.fixture.auth, self.apk, self.plan)
 
     def rejected(self, reason, *, draft_created, patched=False):
         with self.assertRaisesRegex(release.InvalidRelease, reason):
@@ -389,9 +583,11 @@ class PublicationTest(unittest.TestCase):
 
     def test_publish_cli_uses_one_authenticated_client_for_all_api_checks(self):
         token = "fixture-token"
-        argv = ["mobile_release.py", "publish", "--bump", "patch",
-                "--version-code", str(self.fixture.code), "--version-name", self.fixture.name,
-                "--commit", self.fixture.commit, str(self.apk)]
+        artifact = self.apk.parent / "artifact"
+        artifact.mkdir()
+        (artifact / release.UNSIGNED).write_bytes(self.apk.read_bytes())
+        (artifact / release.MANIFEST).write_text(json.dumps({"plan": self.plan, "sha256": self.fixture.apk_digest}))
+        argv = ["mobile_release.py", "publish", str(artifact), str(self.apk)]
         with patch.dict(release.os.environ, {release.TOKEN_ENV: token}), patch.object(release.sys, "argv", argv), \
              patch.object(release, "GitHub", return_value=self.fixture.auth) as api:
             release.main()
@@ -399,8 +595,8 @@ class PublicationTest(unittest.TestCase):
         self.download.assert_called_once()
 
     def test_branch_name_is_not_a_packaged_commit(self):
-        self.fixture.commit = "main"
-        self.rejected("exact packaged commit SHA", draft_created=False)
+        self.plan["commit"] = "main"
+        self.rejected("exact Git commit SHA", draft_created=False)
         self.fixture.auth.request.assert_not_called()
 
     def test_private_repository_rejected_before_mutation(self):
@@ -409,7 +605,7 @@ class PublicationTest(unittest.TestCase):
 
     def test_existing_tag_rejected_before_mutation(self):
         self.fixture.tags = [{"name": self.fixture.tag}]
-        self.rejected(r"no longer matches.*\(22, 0\.1\.1\)", draft_created=False)
+        self.rejected(r"no longer matches.*'code': 22, 'name': '0\.1\.1'", draft_created=False)
 
     def test_absent_draft_digest_never_publishes(self):
         self.fixture.draft_asset.pop("digest")
@@ -431,13 +627,28 @@ class PublicationTest(unittest.TestCase):
 
     def test_code_race_is_checked_again(self):
         self.fixture.race = True
-        self.rejected(r"no longer matches.*\(100, 0\.1\.1\)", draft_created=True)
+        self.rejected(r"no longer matches.*'code': 100, 'name': '0\.1\.1'", draft_created=True)
         self.assertFalse(self.fixture.tagged)
 
     def test_semver_race_after_tag_creation_prevents_promotion(self):
         self.fixture.late_semver_race = True
-        self.rejected(r"no longer matches.*\(21, 0\.2\.1\)", draft_created=True)
+        self.rejected(r"no longer matches.*'code': 21, 'name': '0\.2\.1'", draft_created=True)
         self.assertTrue(self.fixture.tagged)
+
+    def test_stale_plan_does_not_create_draft(self):
+        self.fixture.main_commit = self.commit("New main tip")
+        self.rejected("no longer canonical main", draft_created=False)
+        self.assertFalse(any(c.kwargs.get("method") in ("POST", "PATCH") for c in self.fixture.auth.request.call_args_list))
+
+    def test_main_advancing_after_upload_leaves_only_a_reserved_draft(self):
+        self.fixture.stale_after_upload = True
+        self.rejected("no longer canonical main", draft_created=True)
+        self.assertFalse(self.fixture.tagged)
+
+    def test_main_advancing_after_tag_does_not_interrupt_promotion(self):
+        self.fixture.main_advances_after_tag = True
+        self.publish()
+        self.assertTrue(self.fixture.patched)
 
     def test_release_overtaken_during_promotion_is_not_reported_as_success(self):
         self.fixture.promotion_race = True

@@ -4,6 +4,7 @@
 import argparse
 import base64
 import binascii
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -22,6 +23,9 @@ import zipfile
 
 
 REPO = "Baizey/spofify-mobile"
+MAIN = "refs/heads/main"
+UNSIGNED = "mobile-unsigned.apk"
+MANIFEST = "mobile-plan.json"
 API = f"https://api.github.com/repos/{REPO}"
 UPLOADS = f"https://uploads.github.com/repos/{REPO}"
 ASSET = "spofify-mobile-release.apk"
@@ -201,7 +205,7 @@ def require_full_response(response):
 
 def unique_json_object(values):
     mapping = dict(values)
-    need(len(mapping) == len(values), "Duplicate JSON key in latest release response.")
+    need(len(mapping) == len(values), "Duplicate JSON key in release data.")
     return mapping
 
 
@@ -268,12 +272,92 @@ def require_public_repo(github):
          f"Expected the canonical {REPO} repository to be public.")
 
 
+def exact_sha(value):
+    need(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value), "Expected the exact Git commit SHA.")
+    return value
+
+
 def git_commit(ref, name):
     target = ref.get("object", {})
-    sha = target.get("sha")
-    need(ref.get("ref") == name and target.get("type") == "commit" and isinstance(sha, str)
-         and re.fullmatch(r"[0-9a-f]{40}", sha), "GitHub did not return the expected public Git commit ref.")
-    return sha
+    need(ref.get("ref") == name and target.get("type") == "commit",
+         "GitHub did not return the expected public Git commit ref.")
+    return exact_sha(target.get("sha"))
+
+
+def git(*args):
+    result = subprocess.run(["git", "--no-replace-objects", *args], check=False, capture_output=True,
+                            encoding="utf-8", errors="replace",
+                            env={key: value for key, value in os.environ.items() if key != TOKEN_ENV})
+    need(result.returncode == 0, f"Git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def require_commit(sha):
+    need(git("rev-parse", "--verify", exact_sha(sha) + "^{commit}").strip() == sha,
+         "Git object is not the expected commit.")
+
+
+def require_ancestor(base, tip, description):
+    try:
+        common = git("merge-base", exact_sha(base), exact_sha(tip)).strip()
+    except InvalidRelease as exc:
+        raise InvalidRelease(f"Cannot establish {description} as an ancestor of the candidate revision.") from exc
+    need(common == base, f"{description} is not an ancestor of the candidate revision.")
+
+
+def require_main(auth, commit):
+    need(git_commit(auth.request("/git/ref/heads/main"), MAIN) == commit,
+         "Stale release plan: the candidate is no longer canonical main.")
+
+
+def tag_commit(auth, code):
+    ref = f"refs/tags/mobile-v{code}"
+    tag = auth.request(f"/git/ref/tags/mobile-v{code}")
+    need(tag.get("ref") == ref, "Stable release tag ref does not match the baseline.")
+    target = tag.get("object", {})
+    for _ in range(10):
+        sha = exact_sha(target.get("sha"))
+        if target.get("type") == "commit":
+            require_commit(sha)
+            return sha
+        need(target.get("type") == "tag", "Stable release tag does not resolve to a commit.")
+        annotated = auth.request(f"/git/tags/{sha}")
+        need(annotated.get("sha") == sha, "Stable annotated tag did not match the requested tag object.")
+        target = annotated.get("object", {})
+    raise InvalidRelease("Stable release tag exceeded the annotated tag lookup limit.")
+
+
+def github_time(value):
+    need(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value),
+         "Missing or invalid GitHub timestamp.")
+    datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    return value
+
+
+def merged_main_pr(auth, commit):
+    for delay in (0, 2, 4, 8):
+        time.sleep(delay)
+        candidates = [pr for pr in auth.all(f"/commits/{exact_sha(commit)}/pulls")
+                      if pr.get("merge_commit_sha") == commit and pr.get("merged_at") is not None
+                      and pr.get("base", {}).get("ref") == "main"
+                      and pr["base"].get("repo", {}).get("full_name") == REPO]
+        if candidates:
+            need(len(candidates) == 1, "Ambiguous merged PR association for the candidate commit.")
+            return candidates[0]
+    return None
+
+
+def aggregate_bump(commit, baseline):
+    range_ = f"{baseline}..{commit}" if baseline else commit
+    trailers = git("-c", "trailer.Release-Bump.key=Release-Bump", "log", "-z",
+                   "--format=%(trailers:key=Release-Bump,unfold)", range_, "--")
+    strongest = "patch"
+    for record in trailers.split("\0"):
+        for line in record.splitlines():
+            match = re.fullmatch(r"(?i:release-bump):[ \t]*(major|minor|patch)", line)
+            need(match, "Invalid Release-Bump trailer: expected exactly major, minor or patch.")
+            strongest = min(strongest, match[1], key=BUMPS.index)
+    return strongest
 
 
 def stable_release_version(release, code):
@@ -309,7 +393,7 @@ def release_history(auth, *, own_draft=None, own_tag=None):
         draft, prerelease = release.get("draft"), release.get("prerelease")
         need(type(draft) is bool and type(prerelease) is bool, f"Missing release status for mobile-v{code}.")
         if not draft and not prerelease:
-            stable.add((release_id(release), code, stable_release_version(release, code)))
+            stable.add(stable_record(release, code))
     need(own_draft is None or found_own_draft, "The reserved draft is missing from authenticated history.")
 
     # Latest is a consistency check, not a substitute for the full history.
@@ -318,35 +402,111 @@ def release_history(auth, *, own_draft=None, own_tag=None):
         code = tag_code(latest.get("tag_name"))
         if code is not None:
             need(latest.get("draft") is False and latest.get("prerelease") is False
-                 and (release_id(latest), code, stable_release_version(latest, code)) in stable,
+                 and stable_record(latest, code) in stable,
                  "Latest release disagrees with authenticated Mobile release history.")
     return highest, stable
 
 
-def resolve_versions(auth, bump, *, own_draft=None, own_tag=None):
-    need(bump in BUMPS, "Choose major, minor, or patch.")
+def stable_record(release, code):
+    return release_id(release), code, stable_release_version(release, code), github_time(release.get("published_at"))
+
+
+def resolve_plan(auth, commit, *, own_draft=None, own_tag=None):
+    require_commit(commit)
+    need(git("rev-parse", "--is-shallow-repository").strip() == "false", "Release planning requires full Git history.")
     highest, stable = release_history(auth, own_draft=own_draft, own_tag=own_tag)
+    baseline = None
+    previous = (0, 0, 0)
+    if stable:
+        # Publication time defines the stable baseline; use the monotonically allocated code to break time ties.
+        identifier, code, previous, _ = max(stable, key=lambda record: (record[3], record[1]))
+        need(sum(record[1] == code for record in stable) == 1, "Ambiguous stable release for the baseline tag.")
+        sha = tag_commit(auth, code)
+        if sha == commit:
+            return None
+        require_ancestor(sha, commit, "Stable release tag")
+        baseline = {"id": identifier, "code": code, "name": ".".join(map(str, previous)), "commit": sha}
+    bump = aggregate_bump(commit, baseline["commit"] if baseline else None)
     need(highest < MAX_CODE, f"No Android version codes remain above {highest}.")
-    previous = max((version for _, _, version in stable), default=(0, 0, 0))
     i = BUMPS.index(bump)
     bumped = previous[:i] + (previous[i] + 1,) + (0,) * (2 - i)
     need(bumped[i] <= MAX_VERSION_COMPONENT, "Version component outside supported range; choose a larger bump.")
-    return highest + 1, ".".join(map(str, bumped))
+    need(all(record[2] < bumped for record in stable), "New version would not be ahead of all stable Mobile releases.")
+    return {"commit": commit, "baseline": baseline, "bump": bump, "code": highest + 1, "name": ".".join(map(str, bumped))}
 
 
-def check_plan(auth, bump, code, name, *, draft_id=None, commit=None):
-    title = TITLE_PREFIX + name
-    own_draft = None if draft_id is None else (draft_id, code, title)
+def check_plan(auth, plan, *, draft_id=None, tagged=False):
+    commit, code, name = (plan[key] for key in ("commit", "code", "name"))
+    if not tagged:
+        require_main(auth, commit)
+    own_draft = None if draft_id is None else (draft_id, code, TITLE_PREFIX + name)
     own_tag = None
-    if commit is not None:
+    if tagged:
         # Only exclude the exact tag this attempt created, after checking that it still targets the build.
         own_tag = f"mobile-v{code}"
-        ref = f"refs/tags/{own_tag}"
-        need(git_commit(auth.request(f"/git/ref/tags/{own_tag}"), ref) == commit,
+        need(git_commit(auth.request(f"/git/ref/tags/{own_tag}"), f"refs/tags/{own_tag}") == commit,
              "Reserved tag no longer points to the packaged commit.")
-    planned_code, planned_name = resolve_versions(auth, bump, own_draft=own_draft, own_tag=own_tag)
-    need((code, name) == (planned_code, planned_name),
-         f"Packaged version ({code}, {name}) no longer matches the {bump} plan ({planned_code}, {planned_name}).")
+    planned = resolve_plan(auth, commit, own_draft=own_draft, own_tag=own_tag)
+    need(planned == plan, f"Packaged plan no longer matches the canonical release plan: {planned}.")
+
+
+def check_build(auth, artifact, upstream_sha, publisher_sha):
+    require_public_repo(auth)
+    need(git("rev-parse", "HEAD").strip() == exact_sha(publisher_sha),
+         "Publisher checkout does not match the canonical publisher snapshot.")
+    require_ancestor(upstream_sha, publisher_sha, "Trusted upstream SHA in the publisher snapshot")
+    plan = read_build(artifact)
+    commit = plan["commit"]
+    require_ancestor(upstream_sha, commit, "Trusted upstream SHA in the packaged candidate")
+    require_main(auth, commit)
+    need(merged_main_pr(auth, commit) is not None, "Packaged commit is not the result of a merged main PR.")
+    check_plan(auth, plan)
+    require_apk(artifact / UNSIGNED, RELEASE_ID, plan["code"], plan["name"])
+    return plan
+
+
+def validate_plan(plan):
+    need(isinstance(plan, dict) and set(plan) == {"commit", "baseline", "bump", "code", "name"},
+         "Invalid release plan fields.")
+    exact_sha(plan["commit"])
+    need(plan["bump"] in BUMPS, "Invalid release plan bump.")
+    for version in (plan, plan["baseline"]) if plan["baseline"] is not None else (plan,):
+        if version is not plan:
+            need(isinstance(version, dict) and set(version) == {"id", "code", "name", "commit"},
+                 "Invalid release baseline fields.")
+            exact_sha(version["commit"])
+            release_id(version)
+        need(type(version["code"]) is int and 0 < version["code"] <= MAX_CODE, "Invalid manifest version code.")
+        stable_version(version["name"])
+    return plan
+
+
+def apk_digest(path):
+    need(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_BYTES,
+         "Missing, unsafe, empty or oversized APK.")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_build(plan, directory, artifact):
+    need(git("rev-parse", "HEAD").strip() == plan["commit"], "Package checkout does not match the planned SHA.")
+    artifact.mkdir()
+    apk = artifact / UNSIGNED
+    stage_unsigned(directory, apk, plan["code"], plan["name"])
+    (artifact / MANIFEST).write_text(json.dumps({"plan": plan, "sha256": apk_digest(apk)}), encoding="utf-8")
+
+
+def read_build(artifact):
+    need({p.name for p in artifact.iterdir()} == {MANIFEST, UNSIGNED}, "Unexpected release artifact files.")
+    manifest = artifact / MANIFEST
+    need(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 4096,
+         "Missing, unsafe or oversized release manifest.")
+    data = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object)
+    need(isinstance(data, dict) and set(data) == {"plan", "sha256"}, "Invalid release manifest fields.")
+    digest = data["sha256"]
+    need(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+         and digest == apk_digest(artifact / UNSIGNED), "Unsigned APK does not match the release artifact digest.")
+    return validate_plan(data["plan"])
 
 
 def browser_url(tag):
@@ -437,19 +597,19 @@ def require_shape(release, identifier, tag, title, size, digest, *, draft, pendi
     return True
 
 
-def publish(auth, apk, bump, code, name, commit):
-    need(re.fullmatch(r"[0-9a-f]{40}", commit), "Expected the exact packaged commit SHA.")
+def publish(auth, apk, plan):
+    commit, code, name = (plan[key] for key in ("commit", "code", "name"))
+    exact_sha(commit)
     tag = f"mobile-v{code}"
     title = TITLE_PREFIX + name
     need(apk.name == ASSET, f"Expected the signed APK to be named {ASSET}.")
     verify_apk(apk, code, name, signing_anchor(CERT_FILE))
+    digest = "sha256:" + apk_digest(apk)
     size = apk.stat().st_size
-    need(0 < size <= MAX_BYTES, "Signed APK missing, empty or over 150 MiB.")
-    with apk.open("rb") as stream:
-        digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
     require_public_repo(auth)
-    check_plan(auth, bump, code, name)
+    check_plan(auth, plan)
+    require_main(auth, commit)
     draft = auth.request("/releases", method="POST", payload={
         "tag_name": tag, "name": title, "target_commitish": commit, "body": "", "draft": True,
         "prerelease": False, "generate_release_notes": False, "make_latest": "false",
@@ -460,6 +620,7 @@ def publish(auth, apk, bump, code, name, commit):
          and draft.get("draft") is True and draft.get("prerelease") is False and draft.get("assets") == [],
          "GitHub did not reserve the expected empty draft targeting the packaged commit.")
     with apk.open("rb") as stream:
+        require_main(auth, commit)
         auth.request(f"{path}/assets?name={ASSET}", method="POST", upload=stream)
     for delay in WAITS:
         time.sleep(delay)
@@ -470,15 +631,17 @@ def publish(auth, apk, bump, code, name, commit):
     else:
         raise InvalidRelease("GitHub did not supply the APK digest before timeout; release remains a draft.")
 
-    check_plan(auth, bump, code, name, draft_id=identifier)
+    check_plan(auth, plan, draft_id=identifier)
     # Create-only, as on Desktop. Never reuse an existing tag, even if it has the same SHA.
     ref = f"refs/tags/{tag}"
+    require_main(auth, commit)
     created = auth.request("/git/refs", method="POST", payload={"ref": ref, "sha": commit})
     need(git_commit(created, ref) == commit, "Release tag does not match the packaged commit.")
-    check_plan(auth, bump, code, name, draft_id=identifier, commit=commit)
+    check_plan(auth, plan, draft_id=identifier, tagged=True)
     draft = auth.request(path)
     need(draft.get("target_commitish") == commit, "Draft no longer targets the packaged commit.")
     require_shape(draft, identifier, tag, title, size, digest, draft=True)
+    # The immutable tag is the commit point. Finish this release under the history lock even if main advances.
     try:
         auth.request(path, method="PATCH", payload={"draft": False, "prerelease": False, "make_latest": "true"})
         last_error = None
@@ -490,9 +653,9 @@ def publish(auth, apk, bump, code, name, commit):
                 need(git_commit(auth.request(f"/git/ref/tags/{tag}"), ref) == commit,
                      "Published tag does not point to the packaged commit.")
                 _, stable = release_history(auth)
-                current = (identifier, code, stable_version(name))
-                need(current in stable and all(record == current or (record[1] < code and record[2] < current[2])
-                                               for record in stable),
+                current = stable_record(latest, code)
+                need(current in stable and all(record == current or (record[1] < code and record[2] < current[2]
+                                                                     and record[3] <= current[3]) for record in stable),
                      "Published release is not ahead of all other stable Mobile releases; inspect for a race.")
                 verify_public_download(tag, size, digest)
                 print(f"Verified latest release and public APK: {tag}, {ASSET}, {size} bytes, {digest}")
@@ -509,46 +672,64 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     debug = sub.add_parser("verify-debug")
     debug.add_argument("apk", type=Path)
-    sub.add_parser("resolve").add_argument("--bump", required=True, choices=BUMPS)
-    for command in ("check-plan", "stage-unsigned", "sign", "verify-apk", "publish"):
+    sub.add_parser("plan")
+    stage = sub.add_parser("stage-build")
+    stage.add_argument("--plan", required=True)
+    stage.add_argument("directory", type=Path)
+    stage.add_argument("artifact", type=Path)
+    check = sub.add_parser("check-plan")
+    check.add_argument("--upstream-sha", required=True)
+    check.add_argument("--publisher-sha", required=True)
+    check.add_argument("artifact", type=Path)
+    publication = sub.add_parser("publish")
+    publication.add_argument("artifact", type=Path)
+    publication.add_argument("apk", type=Path)
+    for command in ("stage-unsigned", "sign", "verify-apk"):
         options = sub.add_parser(command)
         options.add_argument("--version-code", required=True)
         options.add_argument("--version-name", required=True)
-        if command in ("check-plan", "publish"):
-            options.add_argument("--bump", required=True, choices=BUMPS)
+        options.add_argument("apk", type=Path)
         if command in ("sign", "verify-apk"):
             options.add_argument("--cert-file", type=Path, default=CERT_FILE,
                                  help="Override for disposable-key tests only")
         if command == "stage-unsigned":
             options.add_argument("directory", type=Path)
-        if command in ("stage-unsigned", "sign", "verify-apk", "publish"):
-            options.add_argument("apk", type=Path)
         if command == "sign":
             options.add_argument("--unsigned", type=Path, required=True)
-        if command == "publish":
-            options.add_argument("--commit", required=True, help="Exact source commit packaged by the workflow")
     args = parser.parse_args()
     try:
         if args.command == "verify-debug":
             require_apk(args.apk, "dev.spofify.mobile", 1, "0.1.0", debug=True)
             tool("apksigner", "verify", args.apk)
-        elif args.command in ("resolve", "check-plan", "publish"):
+        elif args.command == "stage-build":
+            stage_build(validate_plan(json.loads(args.plan, object_pairs_hook=unique_json_object)),
+                        args.directory, args.artifact)
+        elif args.command in ("plan", "check-plan", "publish"):
             token = os.environ.get(TOKEN_ENV)
             need(token, "Missing GitHub Actions token (GH_TOKEN).")
             auth = GitHub(token)
-            if args.command == "resolve":
-                signing_anchor(CERT_FILE)
+            if args.command == "plan":
                 require_public_repo(auth)
-                code, name = resolve_versions(auth, args.bump)
-                print(f"version_code={code}\nversion_name={name}")
+                commit = exact_sha(git("rev-parse", "HEAD").strip())
+                require_main(auth, commit)
+                pr = merged_main_pr(auth, commit)
+                if pr is None:
+                    print("Canonical main tip is not the result of a merged main PR; no release.", file=sys.stderr)
+                    return
+                require_main(auth, commit)
+                plan = resolve_plan(auth, commit)
+                if plan is None:
+                    print("Canonical main tip is already published; no release.", file=sys.stderr)
+                    return
+                signing_anchor(CERT_FILE)
+                require_main(auth, commit)
+                print(f"commit={commit}\nversion_code={plan['code']}\nversion_name={plan['name']}")
+                print("plan=" + json.dumps(plan, separators=(",", ":")))
+            elif args.command == "check-plan":
+                plan = check_build(auth, args.artifact, args.upstream_sha, args.publisher_sha)
+                print(f"version_code={plan['code']}\nversion_name={plan['name']}")
             else:
-                code, name = version_code(args.version_code), args.version_name
-                stable_version(name)
-                if args.command == "check-plan":
-                    require_public_repo(auth)
-                    check_plan(auth, args.bump, code, name)
-                else:
-                    publish(auth, args.apk, args.bump, code, name, args.commit)
+                publish(auth, args.apk, read_build(args.artifact))
         else:
             code, name = version_code(args.version_code), version_name(args.version_name)
             if args.command == "stage-unsigned":
@@ -559,7 +740,7 @@ def main():
                     sign_apk(args.unsigned, args.apk, code, name, expected)
                 elif args.command == "verify-apk":
                     verify_apk(args.apk, code, name, expected)
-    except (InvalidRelease, OSError, ValueError, AttributeError, TypeError) as exc:
+    except (InvalidRelease, OSError, ValueError, AttributeError, TypeError, RecursionError) as exc:
         parser.exit(1, f"Mobile release: {exc}\n")
 
 
