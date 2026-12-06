@@ -128,54 +128,53 @@ internal fun CalendarTopContent(
     val player = playback?.observe()
     var actionError by remember(result, playback, access) { mutableStateOf<String?>(null) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
-    val resultBinding = result?.let { it.key to it.asOf }
     val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val playCount: (Long) -> String = { "${count.format(it)} ${if (it == 1L) "play" else "plays"}" }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
-        item("filters") {
-            TopFilters(view, locale, choose, openZone)
-        }
-        actionError?.let { error -> item("action-error") { HistoryStatus(error) } }
-        view.zoneNotice?.let { notice -> item("zone-notice") {
-            HistoryStatus(if (notice == HistoryZoneNotice.CHANGED_ELSEWHERE) "Time zone changed elsewhere" else "Time zone change not confirmed")
-        } }
-        when (view.status) {
-            TopStatus.LOADING -> item("loading") {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 10.dp))
+    Column(Modifier.fillMaxSize()) {
+        actionError?.let { HistoryStatus(it) }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+            item("filters") { TopFilters(view, locale, choose, openZone) }
+            view.zoneNotice?.let { notice -> item("zone-notice") {
+                HistoryStatus(if (notice == HistoryZoneNotice.CHANGED_ELSEWHERE) "Time zone changed elsewhere" else "Time zone change not confirmed")
+            } }
+            when (view.status) {
+                TopStatus.LOADING -> item("loading") {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 10.dp))
+                }
+                TopStatus.UNAVAILABLE -> item("unavailable") { HistoryStatus(if (result == null) "Top unavailable" else "Couldn’t update Top") }
+                TopStatus.OFFLINE -> if (result == null) item("offline") { HistoryStatus("Top not available offline") }
+                TopStatus.READY -> Unit
             }
-            TopStatus.UNAVAILABLE -> item("unavailable") { HistoryStatus(if (result == null) "Top unavailable" else "Couldn’t update Top") }
-            TopStatus.OFFLINE -> if (result == null) item("offline") { HistoryStatus("Top not available offline") }
-            TopStatus.READY -> Unit
-        }
-        if (result != null) {
-            if (result.totalPlays > 0) item("total") { HistoryStatus(playCount(result.totalPlays)) }
-            if (result.items.isEmpty()) item("empty") {
-                HistoryStatus(if (result.totalPlays == 0L) "No plays in this period" else "No ${selected.kind.wire} attributed")
-            }
-            items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
-                val item = row.item
-                if (item != null && !row.metadataMissing) {
-                    val isTrack = item.kind == MusicKind.TRACK
-                    val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
-                    val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
-                    val open: () -> Unit = if (isTrack) ({
-                        playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, { actionError = it }, access)
-                    }) else details
-                    fun queue(next: Boolean) {
-                        if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
-                            actionError = if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
-                                else "Playback unavailable"
+            if (result != null) {
+                if (result.totalPlays > 0) item("total") { HistoryStatus(playCount(result.totalPlays)) }
+                if (result.items.isEmpty()) item("empty") {
+                    HistoryStatus(if (result.totalPlays == 0L) "No plays in this period" else "No ${selected.kind.wire} attributed")
+                }
+                items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
+                    val item = row.item
+                    if (item != null && !row.metadataMissing) {
+                        val isTrack = item.kind == MusicKind.TRACK
+                        val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
+                        val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
+                        val open: () -> Unit = if (isTrack) ({
+                            playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, { actionError = it }, access)
+                        }) else details
+                        fun queue(next: Boolean) {
+                            if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
+                                actionError = if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
+                                    else PLAYBACK_ACTION_UNAVAILABLE
+                            }
                         }
-                    }
-                    MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
-                        availabilityNote = if (isTrack) access.badge(row.id) else null,
-                        onQueue = if (playable) ({ queue(false) }) else null,
-                        onPlayNext = if (playable) ({ queue(true) }) else null,
-                        onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,
-                        menuBinding = playback to result, gestureBinding = (playback to resultBinding) to player?.view?.offline,
-                        onOpen = open)
-                } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
-                    playCount(row.plays), selected.kind.musicKind)
+                        MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
+                            availabilityNote = if (isTrack) access.badge(row.id) else null,
+                            onQueue = if (playable) ({ queue(false) }) else null,
+                            onPlayNext = if (playable) ({ queue(true) }) else null,
+                            onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,
+                            menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
+                            onOpen = open)
+                    } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
+                        playCount(row.plays), selected.kind.musicKind)
+                }
             }
         }
     }

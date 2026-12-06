@@ -20,6 +20,7 @@ import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.library.MusicRowGeometry
 
@@ -50,7 +51,7 @@ internal fun RecentScreen(
     fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
         if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation)) {
             actionError = if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next) == true) null
-                else "Playback unavailable"
+                else PLAYBACK_ACTION_UNAVAILABLE
         }
     }
     LifecycleResumeEffect(model) {

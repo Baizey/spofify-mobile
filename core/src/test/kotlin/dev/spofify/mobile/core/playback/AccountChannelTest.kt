@@ -282,6 +282,74 @@ class AccountChannelTest {
         assertEquals(0, f.opens)
     }
 
+    @Test fun bothOfflineEnqueuePlacementsRefuseWhileOrderedAdmissionIsPending() = runTest {
+        val neighborStarted = CompletableDeferred<Unit>()
+        val scanNeighbor = CompletableDeferred<Unit>()
+        val f = Fixture(this, localRows = { ref, _ ->
+            ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+        }, checkAudio = { track, allowed ->
+            if (track.id == "C") { neighborStarted.complete(Unit); scanNeighbor.await() }
+            allowed()
+        })
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+        assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+        assertTrue(neighborStarted.isCompleted)
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("append")))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("next"), next = true))
+        assertEquals(listOf("old"), f.view.queue.map { it.id })
+        assertTrue(f.channel.setRepeat("all")) // A later repeat change follows the replacement.
+        scanNeighbor.complete(Unit); runCurrent()
+        assertEquals(listOf("B", "C", "A"), f.view.queue.map { it.id })
+        assertEquals("all", f.view.snapshot?.state?.repeat)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("append")))
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("next"), next = true))
+        runCurrent()
+        assertEquals(listOf("B", "next", "C", "A", "append"), f.view.queue.map { it.id })
+        assertEquals(0, f.opens)
+    }
+
+    @Test fun explicitEditsToVisibleOfflineQueueSupersedePendingOrderedPlay() = runTest {
+        for (command in listOf("remove", "move", "clear", "shuffle")) {
+            val neighborStarted = CompletableDeferred<Unit>()
+            val scanNeighbor = CompletableDeferred<Unit>()
+            val f = Fixture(this, localRows = { ref, _ ->
+                ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) }
+            }, checkAudio = { track, allowed ->
+                if (track.id == "C") { neighborStarted.complete(Unit); scanNeighbor.await() }
+                allowed()
+            })
+            f.channel.setOffline(true)
+            assertTrue(f.channel.playTrack(PlaybackTrackReference("old"))); runCurrent()
+            assertTrue(f.channel.queueTrack(PlaybackTrackReference("first")))
+            assertTrue(f.channel.queueTrack(PlaybackTrackReference("second"))); runCurrent()
+            val queue = f.view.queue
+            assertTrue(f.channel.playOrderedTrack("B", listOf("A", "B", "C"))); runCurrent()
+            assertTrue(neighborStarted.isCompleted)
+            assertTrue(when (command) {
+                "remove" -> f.channel.remove(queue[1].key)
+                "move" -> f.channel.moveUpcoming(queue[2].key, after = null)
+                "clear" -> f.channel.clearUpcoming()
+                else -> f.channel.setShuffle(true)
+            })
+            runCurrent()
+            val edited = f.view.snapshot?.state
+            val expected = when (command) {
+                "remove" -> listOf("old", "second")
+                "move" -> listOf("old", "second", "first")
+                "clear" -> listOf("old")
+                else -> null
+            }
+            if (expected != null) assertEquals(expected, f.view.queue.map { it.id })
+            else assertTrue(edited?.shuffle == true)
+            scanNeighbor.complete(Unit); runCurrent()
+            assertEquals(command, edited, f.view.snapshot?.state)
+            assertEquals(listOf("old"), f.audio.starts.map { it.trackId })
+            assertEquals(0, f.opens)
+            f.channel.close()
+        }
+    }
+
     @Test fun suspendedOfflineAdmissionCannotReplaceAnOnlineOrNewerVisit() = runTest {
         val scan = CompletableDeferred<Unit>()
         val f = Fixture(this, localRows = { ref, _ -> ref?.let { LocalPlaybackRows(listOf(rows.first().copy(id = it.id))) } },

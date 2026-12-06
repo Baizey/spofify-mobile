@@ -190,7 +190,7 @@ class LocalPlaybackController(
         if (allowed()) state.value.queue.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(::select)
     }
 
-    fun setShuffle(enabled: Boolean) = edit { LocalPlaybackQueue.shuffle(it, enabled, random) }
+    fun setShuffle(enabled: Boolean) = edit(supersedesOrderedPlay = true) { LocalPlaybackQueue.shuffle(it, enabled, random) }
     fun toggleShuffle() = setShuffle(!state.value.shuffle)
 
     fun setRepeat(repeat: String) {
@@ -199,9 +199,9 @@ class LocalPlaybackController(
 
     fun cycleRepeat() = setRepeat(LocalPlaybackQueue.nextRepeat(state.value.repeat))
 
-    fun clearUpcoming() = edit(LocalPlaybackQueue::clearUpcoming)
-    fun remove(key: Long) = edit { LocalPlaybackQueue.remove(it, key) }
-    fun moveUpcoming(key: Long, afterKey: Long?) = edit { LocalPlaybackQueue.move(it, key, afterKey) }
+    fun clearUpcoming() = edit(supersedesOrderedPlay = true, change = LocalPlaybackQueue::clearUpcoming)
+    fun remove(key: Long) = edit(supersedesOrderedPlay = true) { LocalPlaybackQueue.remove(it, key) }
+    fun moveUpcoming(key: Long, afterKey: Long?) = edit(supersedesOrderedPlay = true) { LocalPlaybackQueue.move(it, key, afterKey) }
 
     /** Irreversible: no queued work or current media operation may be inherited by the incoming mode. */
     fun retire() {
@@ -241,6 +241,9 @@ class LocalPlaybackController(
     }
 
     private fun enqueue(track: PlaybackTrackReference?, context: PlaybackContext?, next: Boolean): Boolean {
+        // Unlike a keyed edit of the displayed queue, Add could target either queue.
+        // Refuse rather than claim success for an edit the pending replacement would erase.
+        if (orderedAdmission != null) return false
         val rows = resolve(track, context) ?: return false
         val items = if (track != null) listOf(rows.tracks[rows.selectedIndex]) else rows.tracks
         val previous = state.value
@@ -258,8 +261,14 @@ class LocalPlaybackController(
         }
     }
 
-    private inline fun edit(change: (PlaybackQueueState) -> PlaybackQueueState) {
-        if (allowed()) publishEdit(change(state.value))
+    private inline fun edit(supersedesOrderedPlay: Boolean = false, change: (PlaybackQueueState) -> PlaybackQueueState) {
+        if (!allowed()) return
+        val old = state.value
+        val edited = change(old)
+        // These commands address the displayed queue. A later real edit wins over a Play still being verified.
+        // Repeat is not queue-specific and the successful replacement already carries it forward.
+        if (supersedesOrderedPlay && orderedAdmission != null && edited != old) cancelOrderedPlay()
+        publishEdit(edited)
     }
 
     private fun publishEdit(next: PlaybackQueueState) {
