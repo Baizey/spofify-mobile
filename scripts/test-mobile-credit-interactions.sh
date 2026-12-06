@@ -37,10 +37,21 @@ if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/nu
     exit 1
 fi
 
-export ANDROID_SERIAL="$serial"
-./gradlew --no-daemon :app:connectedDebugAndroidTest
-mkdir -p "$RUNNER_TEMP/mobile-credit-render"
+outputs="$RUNNER_TEMP/mobile-credit-render"
+mkdir -p "$outputs"
+"$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
+"$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
+status=0
+"$adb" -s "$serial" shell am instrument -w -r dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner \
+    | tee "$outputs/instrumentation.txt" || status=$?
 for name in track-credit-rows.png track-credit-rows-large-text.png; do
-    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$RUNNER_TEMP/mobile-credit-render/$name"
-    test -s "$RUNNER_TEMP/mobile-credit-render/$name"
+    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+    fi
 done
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
+    exit 1
+fi
+test -s "$outputs/track-credit-rows.png" && test -s "$outputs/track-credit-rows-large-text.png"
