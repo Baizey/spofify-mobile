@@ -45,7 +45,10 @@ mkdir -p "$outputs"
 status=0
 "$adb" -s "$serial" shell am instrument -w -r dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner \
     | tee "$outputs/instrumentation.txt" || status=$?
-for name in track-credit-rows.png track-credit-rows-large-text.png; do
+renders=(track-credit-rows.png track-credit-rows-large-text.png
+    settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
+    music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png)
+for name in "${renders[@]}"; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
     fi
@@ -54,4 +57,6 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/ins
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
     exit 1
 fi
-test -s "$outputs/track-credit-rows.png" && test -s "$outputs/track-credit-rows-large-text.png"
+for name in "${renders[@]}"; do
+    test -s "$outputs/$name"
+done

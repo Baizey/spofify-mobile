@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -56,12 +57,17 @@ class MusicBlobStoreTest {
 
     @Test fun explicitDownloadSurvivesReopenAndEvictionButMissingFileRevokesIt() = runBlocking {
         val store = MusicBlobStore(root.root)
+        var commits = 0
         suspend fun download(data: ByteArray) = store.download(key, "Song", 3, { true }, { descriptor(key.id) },
-            commit = { publish -> publish(); true }) { _, read ->
+            commit = { publish -> commits++; publish(); true }) { _, read ->
             read(data.inputStream())
         }
-        assertTrue(runCatching { download(bytes.copyOf(2)) }.isFailure)
-        assertNull(store.pin(key, downloadOnly = true) { true })
+        for (invalid in listOf(bytes.copyOf(2), bytes.reversedArray(), bytes + 0.toByte())) {
+            assertTrue(runCatching { download(invalid) }.isFailure)
+            assertNull(store.pin(key, downloadOnly = true) { true })
+        }
+        assertEquals(0, commits)
+        assertTrue(MusicBlobStore(root.root).songs.value.isEmpty())
         store.put()
         assertNull(store.pin(key, downloadOnly = true) { true })
         download(bytes)
@@ -125,13 +131,27 @@ class MusicBlobStoreTest {
         }
     }
 
-    @Test fun recoveryDiscardsOrphanStagingAndSameLengthCorruption() = runBlocking {
-        MusicBlobStore(root.root).put()
-        root.root.listFiles()!!.single { it.extension == "blob" }.writeBytes(bytes.reversedArray())
-        File(root.root, "interrupted.tmp").writeText("partial")
-        File(root.root, "orphan.blob").writeText("orphan")
-        assertTrue(MusicBlobStore(root.root).songs.value.isEmpty())
-        assertEquals(0, root.root.listFiles()!!.size)
+    @Test fun coldRecoveryTrustsCommittedSizeButDiscardsWrongSizesAndOrphanStages() = runBlocking {
+        val store = MusicBlobStore(root.root)
+        store.put()
+        assertTrue(store.offlineReference(key, "saved", true, 3))
+        val changed = bytes.reversedArray()
+        val blob = root.root.listFiles()!!.single { it.extension == "blob" }.apply { writeBytes(changed) }
+        val interrupted = File(root.root, "interrupted.tmp").apply { writeBytes(bytes) }
+        val orphan = File(root.root, "orphan.blob").apply { writeBytes(bytes) }
+        val reopened = MusicBlobStore(root.root)
+        assertFalse(interrupted.exists()); assertFalse(orphan.exists())
+        assertEquals(bytes.size.toLong(), reopened.storageUsage(owner).first().totalBytes)
+        // If cold startup hashed the payload this would have been rejected. Opening checks
+        // the committed size again but never falls back to network for a download-only pin.
+        reopened.pin(key, downloadOnly = true) { true }!!.use { pin ->
+            pin.open(0).use { assertArrayEquals(changed, it.input.readBytes()) }
+        }
+        blob.writeBytes(bytes.copyOf(2))
+        val truncated = MusicBlobStore(root.root)
+        assertTrue(truncated.songs.value.isEmpty())
+        assertEquals(0L, truncated.storageUsage(owner).first().totalBytes)
+        assertNull(truncated.pin(key, downloadOnly = true) { true })
     }
 
     @Test fun autoTwoPersistentReferencesAndAnActiveReaderShareOneBlob() = runBlocking {
@@ -222,6 +242,36 @@ class MusicBlobStoreTest {
             assertTrue(file.delete())
             assertThrows(IOException::class.java) { choice.openLocal("a", 0) }
             assertEquals(1, pins)
+        }
+        assertEquals(1, releases)
+    }
+
+    @Test fun retainedPinRejectsAppendedOrTruncatedFilesWhenReopeningARangeWithoutFallback() {
+        for (replacement in listOf(bytes + 0.toByte(), bytes.copyOf(2))) {
+            val file = root.newFile().apply { writeBytes(bytes) }
+            var pins = 0
+            var releases = 0
+            MusicSourceChoice({ pins++; PinnedSong(file, bytes.size.toLong(), { true }) { releases++ } }).use { choice ->
+                choice.openLocal("a", 0)!!.use { assertArrayEquals(bytes, it.input.readBytes()) }
+                file.writeBytes(replacement)
+                // The offset is valid even for the truncated file. Reject the descriptor's size,
+                // rather than returning null (the signal to fall back to HTTP).
+                assertThrows(IOException::class.java) { choice.openLocal("a", 1) }
+                assertEquals(1, pins)
+                assertEquals(0, releases)
+            }
+            assertEquals(1, releases)
+        }
+    }
+
+    @Test fun firstRangeSizeMismatchReleasesThePinWithoutPublishingDownloadAuthority() {
+        val file = root.newFile().apply { writeBytes(bytes + 0.toByte()) }
+        var choices = 0
+        var releases = 0
+        MusicSourceChoice({ PinnedSong(file, bytes.size.toLong(), { true }, downloadRetained = { true }) { releases++ } }).use { choice ->
+            assertNull(choice.openLocal("a", 0, onChoice = { choices++ }))
+            assertEquals(0, choices)
+            assertEquals(1, releases)
         }
         assertEquals(1, releases)
     }

@@ -16,27 +16,42 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.cache.CacheOptions
-import dev.spofify.mobile.core.cache.MusicStorageUsage
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.designsystem.SpofifySwitchIndicator
 import dev.spofify.mobile.playback.AutomaticMusicCache
 import dev.spofify.mobile.playback.CacheClearState
+import dev.spofify.mobile.playback.MusicStorageStatus
 
 @Composable
 private fun storageSize(bytes: Long) = Formatter.formatShortFileSize(LocalContext.current, bytes)
 
 @Composable
-internal fun musicStorageSummary(usage: MusicStorageUsage?) =
-    if (usage == null) "Storage unavailable" else "${storageSize(usage.totalBytes)} total"
+internal fun musicStorageSummary(status: MusicStorageStatus): String = when (status) {
+    is MusicStorageStatus.Estimating -> status.total?.let { "${storageSize(it)} total" } ?: "Calculating…"
+    is MusicStorageStatus.Unavailable -> status.lastTotal?.let { "${storageSize(it)} total · Storage unavailable" }
+        ?: "Storage unavailable"
+    is MusicStorageStatus.Ready -> "${storageSize(status.usage.totalBytes)} total"
+}
 
 @Composable
 internal fun MusicCacheScreen(cache: AutomaticMusicCache) {
     val options by cache.options.collectAsStateWithLifecycle()
-    val usage by cache.usage.collectAsStateWithLifecycle()
+    val status by cache.usage.collectAsStateWithLifecycle()
     val clear by cache.clearState.collectAsStateWithLifecycle()
-    val storage = usage
+    MusicCacheScreen(options, status, clear, cache::clearAutomaticCache, cache::configure)
+}
+
+@Composable
+internal fun MusicCacheScreen(
+    options: CacheOptions,
+    status: MusicStorageStatus,
+    clear: CacheClearState,
+    onClear: () -> Unit,
+    onConfigure: (CacheOptions) -> Unit,
+) {
+    val storage = (status as? MusicStorageStatus.Ready)?.usage
     SettingsPage("Music storage") {
-        StorageCaption(musicStorageSummary(storage))
+        StorageCaption(musicStorageSummary(status))
 
         SettingsGroup("Offline playlists")
         if (storage != null) {
@@ -49,16 +64,17 @@ internal fun MusicCacheScreen(cache: AutomaticMusicCache) {
             Text("${storageSize(storage.cacheBytes)} · ${storage.cachedSongCount} " +
                 if (storage.cachedSongCount == 1) "song" else "songs")
         }
-        TextButton(cache::clearAutomaticCache, enabled = storage != null && clear != CacheClearState.CLEARING) {
+        TextButton(onClear, enabled = storage != null && clear != CacheClearState.CLEARING,
+            contentPadding = PaddingValues(0.dp)) {
             Text(if (clear == CacheClearState.CLEARING) "Clearing…" else "Clear cache")
         }
         if (clear == CacheClearState.FAILED) {
             Text("Couldn’t clear cache", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        CacheSelector("Keep cached songs", options.cap, CacheOptions.caps) { cache.configure(options.copy(cap = it)) }
+        CacheSelector("Keep cached songs", options.cap, CacheOptions.caps) { onConfigure(options.copy(cap = it)) }
         Row(Modifier.fillMaxWidth().heightIn(min = 62.dp)
-            .toggleable(options.metered, role = Role.Switch) { cache.configure(options.copy(metered = it)) },
+            .toggleable(options.metered, role = Role.Switch) { onConfigure(options.copy(metered = it)) },
             verticalAlignment = Alignment.CenterVertically) {
             Text("Cache on metered networks", Modifier.weight(1f))
             SpofifySwitchIndicator(options.metered, enabled = true)

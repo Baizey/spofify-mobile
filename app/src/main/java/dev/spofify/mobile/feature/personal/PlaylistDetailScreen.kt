@@ -124,7 +124,6 @@ internal fun PlaylistDetailScreen(
                         onQueue = if (canQueuePlaylistRow(state, row, player, music?.let { row.track.id in downloaded }))
                             ({ queueRow(row) }) else null,
                         gestureBinding = playback to personalGestureBinding(row, context, player?.view),
-                        downloaded = row.track.id in downloaded, downloading = row.track.id in downloading,
                         currentTrack = currentTrack)
                 }
             }

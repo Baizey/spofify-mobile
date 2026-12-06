@@ -185,7 +185,7 @@ internal fun MusicRoot(
                 }
             }
             composable("settings") {
-                SettingsScreen(identity, currentPlayer.value.cache,
+                SettingsScreen(identity, currentPlayer.value.cache.usage,
                     modeSetting = { ManualModeSetting(identity, sessions, playbackOwner) },
                     onCache = { navigation.navigate("music-cache") }, onAccount = { navigation.navigate("account") },
                     onCredits = { navigation.navigate("credits") },

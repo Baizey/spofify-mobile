@@ -50,17 +50,10 @@ internal fun PersonalSongRow(
     onMore: () -> Unit,
     onQueue: (() -> Unit)? = null,
     gestureBinding: Any = track,
-    downloaded: Boolean = false,
-    downloading: Boolean = false,
     currentTrack: CurrentTrackCue? = null,
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = when {
-            downloading -> "Downloading"
-            downloaded -> "Downloaded"
-            !track.hasAudio -> "Unavailable"
-            else -> null
-        }, currentTrack = currentTrack, onOpen = onPlay)
+        availability = "Unavailable".takeUnless { track.hasAudio }, currentTrack = currentTrack, onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */
