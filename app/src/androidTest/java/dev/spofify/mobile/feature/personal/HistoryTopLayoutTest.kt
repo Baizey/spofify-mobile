@@ -101,7 +101,13 @@ class HistoryTopLayoutTest {
         compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
         saveSheet("history-rank-sheet-large-text.png")
         compose.onNodeWithText("Genres").performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithText("Synthetic genre 1").assertIsDisplayed()
+        val fact = compose.onNodeWithText("Synthetic genre 1").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val count = compose.onNodeWithText("12,345 plays").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertNotEllipsized("Synthetic genre 1")
+        assertNotEllipsized("12,345 plays")
+        assertEquals(fact.left, count.left, 1f)
+        assertTrue(fact.bottom <= count.top + 1f)
+        saveScreenshot("history-top-large-text-facts.png", compose.onNodeWithTag("history-viewport"))
     }
 
     @Test fun cachedScopeChangesResetScrollButSameBucketRefreshKeepsPosition() {
@@ -226,7 +232,8 @@ class HistoryTopLayoutTest {
                 MusicItem(it, id, name, emptyList(), "", "", "", 40_000, 1,
                     hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1)
             }
-            HistoryTopRow(id, name, (31 - index).toLong(), item, metadataMissing = false)
+            val plays = if (kind == HistoryTopKind.GENRES && index == 0) 12_345L else (31 - index).toLong()
+            HistoryTopRow(id, name, plays, item, metadataMissing = false)
         }
         return HistoryTopResult(HistoryTopKey(period, kind, "UTC"), period?.firstDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(),
             period?.endDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(), instant, rows.sumOf { it.plays }, rows)

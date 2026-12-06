@@ -213,7 +213,7 @@ internal fun CalendarTopContent(
                             menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
                             onOpen = open)
                     } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
-                        playCount(row.plays), selected.kind.musicKind)
+                        playCount(row.plays), selected.kind.musicKind, stackAvailability = largeText)
                 }
             }
         }
@@ -346,7 +346,7 @@ private fun HistoryStatus(text: String) {
 }
 
 @Composable
-private fun HistoryFact(name: String, plays: String, kind: MusicKind?) {
+private fun HistoryFact(name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean) {
     Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
         .padding(horizontal = gutter, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
         if (kind != null) {
@@ -362,9 +362,19 @@ private fun HistoryFact(name: String, plays: String, kind: MusicKind?) {
             }
             Spacer(Modifier.width(MusicRowGeometry().identityGap.dp))
         }
-        Text(name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-        Text(plays, Modifier.padding(start = 8.dp, end = MusicRowGeometry.ACTION_SLOT.dp),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val title: @Composable (Modifier) -> Unit = {
+            Text(name, it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+        }
+        val count: @Composable (Modifier) -> Unit = {
+            Text(plays, it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (stackAvailability) Column(Modifier.weight(1f)) {
+            title(Modifier)
+            count(Modifier)
+        } else {
+            title(Modifier.weight(1f))
+            count(Modifier.padding(start = 8.dp, end = MusicRowGeometry.ACTION_SLOT.dp))
+        }
     }
     ListRowDivider()
 }
