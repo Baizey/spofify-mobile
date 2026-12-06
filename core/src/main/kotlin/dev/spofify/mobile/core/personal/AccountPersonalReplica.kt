@@ -201,7 +201,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             false -> data.details[id] // A durable opt-out takes effect before the replica/feed catches up.
             true -> when (val membership = offlineMembership) {
                 OfflineMembership.Pending, OfflineMembership.Unavailable -> null
-                is OfflineMembership.Ready -> membership.playlists[id]?.second
+                is OfflineMembership.Ready -> membership.playlists[id]?.second ?: data.details[id]
             }
         }
     }

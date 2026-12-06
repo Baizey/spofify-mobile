@@ -275,6 +275,20 @@ class AccountPersonalGoFixtureTest {
                     }
                     assertEquals(completeIds.distinct(), opened) // No replay or retransfer of verified tracks.
                     assertEquals(saved, repository.select(complete))
+                    // The separate direct-download store has no previous pin to preserve. Its first
+                    // playlist attempt fails on the same missing file without unpublishing A.
+                    val firstPin = OfflinePlaylistRepository(store, key.owner, media::manifest, media::prepareMedia) {
+                        sessions.versionedAudio(identity, it)
+                    }
+                    expectNotFound {
+                        sessions.withOnlineGrant(grant) {
+                            firstPin.refresh(complete, 3, commit = { sessions.publishIfCurrent(grant, it) }) {
+                                sessions.onlineGrant.value === grant
+                            }
+                        }
+                    }
+                    assertNull(firstPin.select(complete))
+                    assertTrue(firstPin.completeIds().first().isEmpty()) // Nothing to mark Saved.
                     sessions.setManualOffline(true)
                     withContext(looper) {
                         watches[0].close(); watches[2].close(); source.attach(null); channel.close()
@@ -305,6 +319,10 @@ class AccountPersonalGoFixtureTest {
                     assertEquals(completeIds.distinct(), opened)
                     observation.cancelAndJoin()
                     val reopenedStore = MusicBlobStore(blobDir)
+                    val firstPinOnDisk = OfflinePlaylistRepository(reopenedStore, key.owner, media::manifest, media::prepareMedia) {
+                        sessions.versionedAudio(identity, it)
+                    }.observeComplete().first()
+                    assertTrue(firstPinOnDisk.isEmpty())
                     reopenedStore.pin(key, downloadOnly = true) { true }!!.use { pin ->
                         pin.open(0).use { assertTrue(it.input.readBytes().isNotEmpty()) }
                     }
@@ -335,6 +353,20 @@ class AccountPersonalGoFixtureTest {
                         val unpinned = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
                         assertEquals(0, unpinned.selectedIndex)
                         assertEquals(changed.rows.map { it.id }, unpinned.tracks.map { it.entryId })
+                    }
+                    val directIds = reopenedStore.songs.value.filter { it.offline }.map { it.key.id }.toSet()
+                    assertEquals(setOf(duplicate), directIds)
+                    withContext(looper) {
+                        wanted = setOf(complete)
+                        reopenedSource.offlineMembership(firstPinOnDisk)
+                        reopenedSource.availability(false, directIds)
+                        assertNull(reopenedSource.resolveCachedPlaylist(context,
+                            PlaybackTrackReference(duplicate, entryId = completeRows.first().id), directIds))
+                        val local = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, directIds))
+                        assertEquals(chosen.id, local.tracks[local.selectedIndex].entryId)
+                        assertEquals(listOf(duplicate), reopenedSource.replica.view.value.details.getValue(complete).rows
+                            .filter { it.track.hasAudio }.map { it.track.id })
+                        reopenedSource.availability(false, completeIds.toSet())
                     }
                     for (id in listOf(manual, derived)) {
                         val rows = reopened.details.getValue(id).rows

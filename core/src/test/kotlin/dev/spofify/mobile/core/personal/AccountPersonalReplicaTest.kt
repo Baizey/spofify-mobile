@@ -106,8 +106,8 @@ class AccountPersonalReplicaTest {
         assertNull(r.offlinePlaylistDetail("p", wanted = true))
         assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p", wanted = false)!!.rows.map { it.id })
         assertEquals(cached.rows.map { it.id }, r.view.value.details.getValue("p").rows.map { it.id })
-        r.offlineMembership(emptyList())
-        assertNull(r.offlinePlaylistDetail("p", wanted = true))
+        r.offlineMembership(emptyList()) // A readable index proves there is no committed pin.
+        assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p", wanted = true)!!.rows.map { it.id })
     }
 
     @Test fun completeAccountSnapshotSuppressesAnOmittedManifestOnlyPlaylist() {
