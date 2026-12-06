@@ -31,6 +31,7 @@ internal class AccountPersonalSource(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {},
+    private val wantedOfflinePlaylists: () -> Set<String>? = { null },
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
@@ -47,7 +48,6 @@ internal class AccountPersonalSource(
     private val beforeRestore = ArrayDeque<() -> Unit>()
 
     init {
-        replica.awaitOfflineMembership()
         scope.launch {
             val saved = withContext(io) { file.read() }
             if (!sessions.isCurrent(identity)) return@launch
@@ -255,7 +255,8 @@ internal class AccountPersonalSource(
 
     fun resolveCachedPlaylist(context: PlaybackContext, selected: PlaybackTrackReference?, downloads: Set<String>,
         forOnlineProjection: Boolean = false) =
-        (if (forOnlineProjection) replica.snapshots.value.details[context.id] else replica.offlinePlaylistDetail(context.id))
+        (if (forOnlineProjection) replica.snapshots.value.details[context.id]
+        else replica.offlinePlaylistDetail(context.id, wantedOfflinePlaylists()?.contains(context.id)))
             ?.let { cachedPlaylistRows(it.rows, context, selected, downloads) }
 
     fun recordLocal(entry: PersonalHistoryEntry) = afterRestore {

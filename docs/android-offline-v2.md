@@ -14,6 +14,8 @@ Completing the wire transfer is not the same as obtaining a ready rules evaluati
 
 Android preserves the previous playlist download until directory sync succeeds and the replacing job is still authorized. A failed or retired replacement cannot become playable through a later read. Transient save failures get at most two retries; a permanent failure stops the worker and does not retry on network policy changes.
 
+Cached account details remain browsable while the committed index is loading or unavailable. Local selection of a wanted pin requires committed membership; opting out immediately returns selection to the unpinned cache and its downloaded tracks. Unlike Desktop's archived Saved pins, Mobile does not expose a retained pin in Personal after a complete account snapshot omits it or a scoped deletion is confirmed. Hiding an out-of-scope pin does not itself delete its blobs.
+
 ## Integration test
 
 `bash scripts/test-current-go-offline.sh /path/to/spofify-go` builds the pinned provider-free fixture from a local Go checkout with cached modules. The runner uses a disposable Gradle home unless you supply an isolated `GRADLE_USER_HOME` (for example a prewarmed copy plus `--offline`). This is opt-in; default CI does not fetch the Go repository. It needs loopback TCP; set `SPOFIFY_GO_FIXTURE_PORT` if the harness requires a fixed port.

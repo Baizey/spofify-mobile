@@ -99,9 +99,10 @@ class AccountPersonalGoFixtureTest {
                     val grant = requireNotNull(sessions.onlineGrant.first { it != null })
                     val identity = grant.identity
                     assertEquals(ready.string("userId"), identity.accountId)
+                    var wanted: Set<String>? = setOf(complete)
                     val source = withContext(looper) {
                         AccountPersonalSource(cacheDir, identity, sessions, scope, replica = AccountPersonalReplica(clock),
-                            monotonicMs = { System.nanoTime() / 1_000_000 })
+                            monotonicMs = { System.nanoTime() / 1_000_000 }, wantedOfflinePlaylists = { wanted })
                     }
                     val channel = withContext(looper) {
                         AccountChannel(sessions.playbackTransport(identity), object : AudioExecutor {
@@ -309,8 +310,8 @@ class AccountPersonalGoFixtureTest {
                     }
                     assertNull(reopenedStore.pin(SongKey(key.owner, trackIds[1]), downloadOnly = true) { true })
                     val reopenedSource = withContext(looper) {
-                        AccountPersonalSource(cacheDir, identity, sessions, scope, monotonicMs = { System.nanoTime() / 1_000_000 })
-                            .also { it.availability(false, completeIds.toSet()) }
+                        AccountPersonalSource(cacheDir, identity, sessions, scope, monotonicMs = { System.nanoTime() / 1_000_000 },
+                            wantedOfflinePlaylists = { wanted }).also { it.availability(false, completeIds.toSet()) }
                     }
                     reopenedSource.replica.view.first { it.ready }
                     assertEquals(changed, reopenedSource.replica.snapshots.value.details[complete])
@@ -324,6 +325,17 @@ class AccountPersonalGoFixtureTest {
                     val selection = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
                     assertEquals(1, selection.selectedIndex)
                     assertEquals(chosen.id, selection.tracks[selection.selectedIndex].entryId)
+                    withContext(looper) {
+                        // Hold membership publication back: the preference has committed, the old pin is
+                        // still displayed, and its audio is still shared/directly retained.
+                        wanted = emptySet()
+                        assertEquals(completeRows.map { it.id }, reopenedSource.replica.view.value.details.getValue(complete).rows.map { it.id })
+                        val removedRef = PlaybackTrackReference(duplicate, entryId = completeRows.first().id)
+                        assertNull(reopenedSource.resolveCachedPlaylist(context, removedRef, completeIds.toSet()))
+                        val unpinned = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
+                        assertEquals(0, unpinned.selectedIndex)
+                        assertEquals(changed.rows.map { it.id }, unpinned.tracks.map { it.entryId })
+                    }
                     for (id in listOf(manual, derived)) {
                         val rows = reopened.details.getValue(id).rows
                         val accepted = if (id == manual) repaired else detail.getValue(derived)

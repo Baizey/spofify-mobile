@@ -65,7 +65,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         if (!preferences.edit().putStringSet(preferenceKey, ids).commit()) throw IOException("Offline preference unavailable")
     }
 
-    val personal = AccountPersonalSource(app.noBackupFilesDir, identity, sessions, scope)
+    val personal = AccountPersonalSource(app.noBackupFilesDir, identity, sessions, scope,
+        wantedOfflinePlaylists = { offlinePlaylists.wanted.value })
     private val localSources = MusicSources(catalog, catalog, personal, catalog.trackContent(ownerActive), true)
     private val onlinePlayback = MutableStateFlow(false)
     private val mutableSources = MutableStateFlow(localSources)
@@ -195,13 +196,17 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
             storage.initialized.await()?.songs?.map(::storedIds)?.distinctUntilChanged()?.collect { ids.value = it }
         }
         scope.launch {
-            val repo = repository.await() ?: return@launch
+            val repo = repository.await()
+            if (repo == null) {
+                personal.replica.offlineMembershipUnavailable()
+                return@launch
+            }
             combine(repo.observeComplete(), offlinePlaylists.wanted.filterNotNull()) { manifests, wanted ->
                 // A durable opt-out can precede on-disk removal, including across restart.
                 manifests.filter { it.collection.reference.id in wanted }
             }.catch { failure ->
                 if (failure !is IOException && failure !is IllegalArgumentException) throw failure
-                personal.replica.awaitOfflineMembership()
+                personal.replica.offlineMembershipUnavailable()
             }.collect(personal::offlineMembership)
         }
         scope.launch {

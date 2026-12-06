@@ -121,7 +121,12 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     private var online = false
     private var ready = false
     private var available = emptySet<String>()
-    private var offlineMembership: Map<String, Pair<PersonalPlaylistSummary, ReplicaPlaylist>>? = emptyMap()
+    private sealed interface OfflineMembership {
+        data object Pending : OfflineMembership
+        data object Unavailable : OfflineMembership
+        data class Ready(val playlists: Map<String, Pair<PersonalPlaylistSummary, ReplicaPlaylist>>) : OfflineMembership
+    }
+    private var offlineMembership: OfflineMembership = OfflineMembership.Pending
     private val versions = mutableMapOf<String, Long>()
     private val historyOrder = compareByDescending<PersonalHistoryEntry> { Instant.parse(it.playedAt) }
         .thenBy { it.id }.thenBy { it.origin.orEmpty() }
@@ -182,23 +187,33 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
     }
 
-    fun awaitOfflineMembership() {
-        offlineMembership = null
+    fun offlineMembershipUnavailable() {
+        offlineMembership = OfflineMembership.Unavailable
         publish(durable.value)
     }
 
-    /** Local commands cannot use browse fallback until the committed index has been read. */
-    fun offlinePlaylistDetail(id: String): ReplicaPlaylist? {
-        val membership = offlineMembership ?: return null
+    /** The caller supplies the current persisted preference, not the last projected choice. */
+    fun offlinePlaylistDetail(id: String, wanted: Boolean?): ReplicaPlaylist? {
         val data = durable.value
-        return if (!ready || id in data.deletedPlaylists) null else membership[id]?.second ?: data.details[id]
+        if (!ready || !allowsOfflinePlaylist(data, id)) return null
+        return when (wanted) {
+            null -> null // Preferences have not loaded; do not guess whether this playlist is pinned.
+            false -> data.details[id] // A durable opt-out takes effect before the replica/feed catches up.
+            true -> when (val membership = offlineMembership) {
+                OfflineMembership.Pending, OfflineMembership.Unavailable -> null
+                is OfflineMembership.Ready -> membership.playlists[id]?.second
+            }
+        }
     }
 
     /** Committed downloads are a local view, never persisted as browse cache or live authority. */
     fun offlineMembership(playlists: List<Pair<PersonalPlaylistSummary, ReplicaPlaylist>>) {
-        offlineMembership = playlists.associateBy { it.first.id }
+        offlineMembership = OfflineMembership.Ready(playlists.associateBy { it.first.id })
         publish(durable.value)
     }
+
+    private fun allowsOfflinePlaylist(data: PersonalCacheSnapshot, id: String) =
+        id !in data.deletedPlaylists && (!data.listsComplete || data.playlists.any { it.id == id })
 
     fun recordLocal(entry: PersonalHistoryEntry) {
         val data = durable.value
@@ -294,9 +309,9 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val recent = (data.recent + data.localPlays).distinctBy(::key).sortedWith(historyOrder).take(RECENT_LIMIT)
         fun PersonalTrack.visible(remote: Boolean) = copy(hasAudio = remote && hasAudio || id in available)
         val shared = data.playlists.filter { sharedPlayable(it, data.details[it.id]) }.mapTo(hashSetOf()) { it.id }
-        val saved = if (online || !ready) emptyMap() else offlineMembership.orEmpty().filterKeys { it !in data.deletedPlaylists }
-        val browseDetails = if (!online && offlineMembership == null) emptyMap() else data.details
-        val details = (browseDetails + saved.mapValues { it.value.second }).mapValues { (id, detail) ->
+        val saved = if (online || !ready) emptyMap() else
+            (offlineMembership as? OfflineMembership.Ready)?.playlists.orEmpty().filterKeys { allowsOfflinePlaylist(data, it) }
+        val details = (data.details + saved.mapValues { it.value.second }).mapValues { (id, detail) ->
             detail.copy(rows = detail.rows.map { it.copy(track = it.track.visible(online && id in shared)) })
         }
         val lists = (data.playlists.map { saved[it.id]?.first ?: it } +

@@ -85,23 +85,48 @@ class AccountPersonalReplicaTest {
         val cached = ReplicaPlaylist(2, listOf(two.copy(position = 0)))
         val retained = ReplicaPlaylist(1, listOf(one, two))
         val r = replica(PersonalCacheSnapshot(listOf(newer), details = mapOf("p" to cached)))
-        r.awaitOfflineMembership()
-        assertNull(r.offlinePlaylistDetail("p"))
-        assertFalse("p" in r.view.value.details)
+        assertNull(r.offlinePlaylistDetail("p", wanted = null))
+        assertNull(r.offlinePlaylistDetail("p", wanted = true))
+        assertEquals(cached.revision, r.view.value.details.getValue("p").revision)
         r.availability(true, setOf(track.id))
         r.receiveSnapshot(PersonalSnapshot(listOf(newer), emptyList()))
         assertEquals(cached.revision, r.view.value.details.getValue("p").revision)
         assertTrue(r.canPlaySharedPlaylist("p"))
-        assertNull(r.offlinePlaylistDetail("p")) // Even during an online-to-local hand-off.
+        assertNull(r.offlinePlaylistDetail("p", wanted = true)) // Even during an online-to-local hand-off.
         r.offlineMembership(listOf(summary to retained))
-        assertEquals(retained, r.offlinePlaylistDetail("p"))
+        assertEquals(retained, r.offlinePlaylistDetail("p", wanted = true))
         assertEquals(cached.revision, r.view.value.details.getValue("p").revision)
         r.disconnected()
         r.availability(false, setOf(track.id))
         assertEquals(retained.rows.map { it.id }, r.view.value.details.getValue("p").rows.map { it.id })
         assertFalse(r.canPlaySharedPlaylist("p"))
+        assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p", wanted = false)!!.rows.map { it.id })
+        assertNull(r.offlinePlaylistDetail("p", wanted = null))
+        r.offlineMembershipUnavailable()
+        assertNull(r.offlinePlaylistDetail("p", wanted = true))
+        assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p", wanted = false)!!.rows.map { it.id })
+        assertEquals(cached.rows.map { it.id }, r.view.value.details.getValue("p").rows.map { it.id })
         r.offlineMembership(emptyList())
-        assertEquals(cached.rows.map { it.id }, r.offlinePlaylistDetail("p")!!.rows.map { it.id })
+        assertNull(r.offlinePlaylistDetail("p", wanted = true))
+    }
+
+    @Test fun completeAccountSnapshotSuppressesAnOmittedManifestOnlyPlaylist() {
+        val r = replica()
+        val saved = summary to ReplicaPlaylist(summary.revision, listOf(one, two))
+        r.offlineMembership(listOf(saved))
+        assertEquals(listOf("p"), r.view.value.playlists.map { it.id })
+        assertFalse(r.confirmsPlaylist("p"))
+        assertFalse(r.canPlaySharedPlaylist("p"))
+        assertTrue(r.snapshots.value.playlists.isEmpty())
+        r.receiveSnapshot(PersonalSnapshot(emptyList(), emptyList()))
+        assertTrue(r.snapshots.value.listsComplete)
+        assertFalse("p" in r.snapshots.value.deletedPlaylists) // It was never in the durable browse list.
+        assertTrue(r.view.value.playlists.isEmpty())
+        assertFalse("p" in r.view.value.details)
+        assertNull(r.offlinePlaylistDetail("p", wanted = true))
+        r.offlineMembership(listOf(saved)) // Late storage publication must not resurrect it.
+        assertTrue(r.view.value.playlists.isEmpty())
+        assertNull(r.offlinePlaylistDetail("p", wanted = true))
     }
 
     @Test fun reconnectAndDiskReopenPreserveDistinctRepeatedTrackEventsAndOrigins() {
