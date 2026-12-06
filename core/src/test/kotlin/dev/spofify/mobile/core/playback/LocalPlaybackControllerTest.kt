@@ -252,12 +252,59 @@ class LocalPlaybackControllerTest {
         assertEquals("a", h.state.current?.id)
     }
 
+    @Test fun pauseAtQueuedRepeatEofLeavesTheNextPlayAtZero() = runTest {
+        stopAtQueuedRepeatEof(LocalPlaybackController::pause)
+    }
+
+    @Test fun tailNextAtQueuedRepeatEofLeavesTheNextPlayAtZero() = runTest {
+        stopAtQueuedRepeatEof(LocalPlaybackController::next)
+    }
+
+    private fun TestScope.stopAtQueuedRepeatEof(stop: (LocalPlaybackController) -> Unit) {
+        val h = Harness(this)
+        h.library.tracks = listOf(track("a"))
+        h.audio.endsOnPlayAtDuration = true
+        h.controller.setRepeat("one")
+        h.controller.playCollection(playlist); runCurrent()
+        val first = h.audio.starts.single()
+        h.audio.end(first); runCurrent()
+        val repeated = h.audio.starts.last()
+        assertNotEquals(first.eventId, repeated.eventId)
+        assertEquals(first.trackId, repeated.trackId)
+        assertTrue(h.state.isPlaying)
+
+        h.audio.end(repeated) // The native end is latched; its collector is still queued.
+        stop(h.controller)
+        h.controller.setRepeat("off")
+        runCurrent()
+        assertFalse(h.state.desiredPlaying)
+        assertFalse(h.state.isPlaying)
+        assertEquals(2, h.audio.attempts.size) // Neither stop should dispatch another repeat.
+
+        h.controller.resume(); runCurrent()
+        assertEquals(0.0, h.audio.attempts.last().elapsed, 0.0)
+        assertTrue(h.state.desiredPlaying)
+        assertTrue(h.state.isPlaying)
+        assertEquals("", h.state.error)
+    }
+
+    @Test fun elapsedAtDurationWithoutNativeEofIsNotRewoundOnPause() = runTest {
+        val h = Harness(this)
+        h.controller.playCollection(playlist); runCurrent()
+        h.audio.actual = h.audio.actual.copy(elapsed = 30.0)
+        h.controller.pause()
+        assertEquals(30.0, h.state.elapsed, 0.0)
+        assertFalse(h.state.desiredPlaying)
+    }
+
     @Test fun nativeErrorStopsWithoutSkippingOrExposingRawError() = runTest {
         val h = Harness(this)
+        h.controller.setRepeat("one")
         h.controller.playCollection(playlist)
         runCurrent()
         val current = h.audio.attempts.single().binding
-        h.audio.actual = h.audio.actual.copy(error = "raw source details", isLoading = true, isBuffering = true)
+        // A genuine current error wins even if native facts also carry terminal EOF.
+        h.audio.actual = h.audio.actual.copy(ended = true, error = "raw source details", isLoading = true, isBuffering = true)
         h.audio.observations.tryEmit(AudioObservation(current, h.audio.actual))
         runCurrent()
         assertEquals("media", h.state.error)
@@ -428,6 +475,7 @@ class LocalPlaybackControllerTest {
         val authorizedWhenPaused = mutableListOf<Boolean>()
         var actual = AudioFacts()
         var nativeDuration = 30.0
+        var endsOnPlayAtDuration = false
         var successor: (() -> PlaybackTrack?)? = null
         var readyKey: Long? = null
         var promotions = 0
@@ -455,6 +503,10 @@ class LocalPlaybackControllerTest {
             actual = AudioFacts(binding, elapsed, nativeDuration, isLoading = true, isBuffering = true)
             hold?.await()
             if (!isAuthorized()) return AudioResult.REJECTED
+            if (desiredPlaying && endsOnPlayAtDuration && elapsed >= nativeDuration) {
+                end(binding, elapsed)
+                return AudioResult.OK
+            }
             if (desiredPlaying) starts += binding
             actual = AudioFacts(binding, elapsed, nativeDuration, isPlaying = desiredPlaying)
             return AudioResult.OK

@@ -415,6 +415,77 @@ class AccountChannelTest {
         assertEquals(sameRowNewVisit.occurrence, f.view.snapshot?.state?.occurrence?.eventId)
     }
 
+    @Test fun onlineRepeatVisitsRemainOrderedThroughDelayedEchoesAndDuplicateNext() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(AccountState(rows, first, "one", false))
+        val outgoing = f.audio.facts
+        f.audio.eof(48.0); runCurrent()
+        val firstAdvance = playbackJson.decodeFromJsonElement<AccountAdvance>(f.socket.report().getValue("advance"))
+        f.audio.eof(48.0); runCurrent() // Second traversal finishes before Go echoes the first.
+        assertEquals(1, f.socket.sent.count { "advance" in it })
+        assertEquals(3, f.audio.starts.size)
+        assertEquals(3, f.audio.starts.map { it.eventId }.distinct().size)
+        val staleBinding = requireNotNull(outgoing.binding)
+        check(f.audio.observations.tryEmit(AudioObservation(staleBinding, outgoing.copy(ended = true))))
+        check(f.audio.observations.tryEmit(AudioObservation(staleBinding, outgoing.copy(error = "media"))))
+        runCurrent()
+        assertTrue(f.view.isPlaying)
+
+        f.delta(2, AccountDelta(cursor = first.copy(occurrence = firstAdvance.toOccurrence)))
+        val secondAdvance = playbackJson.decodeFromJsonElement<AccountAdvance>(f.socket.report().getValue("advance"))
+        assertEquals(firstAdvance.toOccurrence, secondAdvance.fromOccurrence)
+        assertEquals(f.audio.starts.last().eventId, secondAdvance.toOccurrence)
+        assertEquals(first.key, secondAdvance.toKey)
+        f.delta(3, AccountDelta(cursor = first.copy(occurrence = secondAdvance.toOccurrence)))
+        assertEquals(3, f.audio.starts.size)
+        assertTrue(f.view.isPlaying)
+        assertNull(f.view.error)
+
+        assertTrue(f.channel.next()) // Manual Next ignores Repeat One.
+        val next = f.socket.commands().single()
+        assertEquals(2L, next.basis.successorKey)
+        assertEquals(3, f.audio.starts.size) // Wait for owner's authorized execute frame.
+        f.execute(next, revision = 3)
+        val settlement = f.socket.report().getValue("settlements").jsonArray.single().jsonObject
+        val duplicate = playbackJson.decodeFromJsonElement<AccountCursor>(settlement.getValue("cursor"))
+        assertEquals(2L, duplicate.key)
+        assertEquals(f.audio.starts.first().trackId, f.audio.starts.last().trackId)
+        assertNotEquals(secondAdvance.toOccurrence, duplicate.occurrence)
+        f.delta(4, AccountDelta(cursor = duplicate), next)
+        f.delta(5, AccountDelta(repeat = "all"))
+        f.audio.eof(48.0); runCurrent()
+        val wrap = playbackJson.decodeFromJsonElement<AccountAdvance>(f.socket.report().getValue("advance"))
+        assertEquals(2L, wrap.fromKey)
+        assertEquals(1L, wrap.toKey)
+        assertEquals(5, f.audio.starts.size)
+        assertTrue(f.view.isPlaying)
+    }
+
+    @Test fun workOfflineTailNextAtRepeatedEofRestartsFromZeroWithoutOpeningTransport() = runTest {
+        val f = Fixture(this)
+        f.channel.setOffline(true)
+        f.connect() // Even an attempted reconnect cannot open a socket in Work offline.
+        assertTrue(f.channel.playCollection(PlaybackContext("playlist", "cached", "Cached")))
+        runCurrent()
+        assertTrue(f.channel.jump(requireNotNull(f.view.snapshot).state.queue.last().key))
+        assertTrue(f.channel.setRepeat("one"))
+        runCurrent()
+        val tail = f.audio.starts.last()
+        f.audio.eof(48.0); runCurrent()
+        assertNotEquals(tail.eventId, f.audio.starts.last().eventId)
+        assertEquals(tail.trackId, f.audio.starts.last().trackId)
+        f.audio.eof(48.0)
+        assertTrue(f.channel.next())
+        runCurrent()
+        assertFalse(f.view.desiredPlaying)
+        assertEquals(3, f.audio.starts.size)
+        assertTrue(f.channel.resume()); runCurrent()
+        assertEquals(0.0, f.audio.seeks.last(), 0.0)
+        assertTrue(f.view.isPlaying)
+        assertEquals(0, f.opens)
+        assertTrue(f.socket.sent.isEmpty())
+    }
+
     @Test fun seekExecuteKeepsVisitAndBoundsPositionWhileFencingOldEofAndDuplicateEcho() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()

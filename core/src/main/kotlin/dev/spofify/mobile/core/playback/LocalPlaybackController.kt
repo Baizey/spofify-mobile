@@ -102,7 +102,9 @@ class LocalPlaybackController(
 
     fun pause() {
         val op = active
-        val elapsed = currentElapsed()
+        // The native EOF may already be latched while its observation is still queued.
+        // Honor Pause/tail Next without advancing, but leave the stopped visit replayable.
+        val elapsed = currentElapsed(rewindEnded = true)
         invalidate()
         if (op != null) mutableState.value = state.value.copy(desiredPlaying = false, isPlaying = false, elapsed = elapsed)
     }
@@ -382,12 +384,13 @@ class LocalPlaybackController(
             !it.ended && it.error.isEmpty() && safeSeconds(it.elapsed) }
     }
 
-    private fun currentElapsed(): Double {
+    private fun currentElapsed(rewindEnded: Boolean = false): Double {
         val previous = state.value
-        val op = active?.takeIf { it.ready } ?: return previous.elapsed
+        val op = active?.takeIf { it.ready || rewindEnded } ?: return previous.elapsed
+        val facts = audio.facts().takeIf { it.binding == op.binding } ?: return previous.elapsed
+        if (rewindEnded && facts.ended && facts.error.isEmpty()) return 0.0
         // Metadata is display-only here; it is not a bound on the measured pause position.
-        return audio.facts().takeIf { it.binding == op.binding && it.elapsed.isFinite() && it.elapsed >= 0 }
-            ?.elapsed ?: previous.elapsed
+        return facts.elapsed.takeIf { op.ready && it.isFinite() && it >= 0 } ?: previous.elapsed
     }
 
     private fun sample(op: Operation, facts: AudioFacts) {
