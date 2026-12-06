@@ -1,0 +1,103 @@
+name: Publish Mobile Release
+on:
+  workflow_run:
+    workflows: [Build Mobile Release]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  upstream:
+    if: >-
+      github.repository == 'Baizey/spofify-mobile' && github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.event.workflow_run.repository.full_name == 'Baizey/spofify-mobile' &&
+      github.event.workflow_run.head_repository.full_name == 'Baizey/spofify-mobile' &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.name == 'Build Mobile Release' &&
+      github.event.workflow_run.path == '.github/workflows/mobile-release.yml' &&
+      github.event.workflow_run.workflow_id == 428568041 && github.event.workflow_run.run_attempt == 1 &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      packaged: ${{ steps.result.outputs.packaged }}
+    steps:
+      - name: Distinguish a successful package from an intentional no-op
+        id: result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          [[ "$UPSTREAM_RUN" =~ ^[1-9][0-9]*$ ]]
+          jobs=$(gh api --paginate "repos/Baizey/spofify-mobile/actions/runs/$UPSTREAM_RUN/attempts/1/jobs?per_page=100")
+          packaged=$(jq -ers '[.[].jobs[] | select(.name == "Package Mobile Release" and .status == "completed") | .conclusion]
+            | if . == ["success"] then "yes" elif . == ["skipped"] then "no" else error("Unexpected package result") end' <<< "$jobs")
+          echo "packaged=$packaged" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: upstream
+    if: github.run_attempt == '1' && needs.upstream.outputs.packaged == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: mobile-release
+    concurrency:
+      group: spofify-mobile-release-history
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Baizey/spofify-mobile
+          # Run trusted publisher code, not code selected by an older upstream run.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the publisher checkout is the workflow snapshot on canonical main
+        run: |
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          git --no-replace-objects merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: Baizey/spofify-mobile
+          run-id: ${{ github.event.workflow_run.id }}
+          name: mobile-build-attempt-1
+          path: ${{ runner.temp }}/mobile-build
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Provision Android build-tools
+        run: bash scripts/setup-ci-android-sdk.sh 'build-tools;36.0.0'
+      - name: Verify the bound artifact and independently replan the exact packaged SHA
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 scripts/mobile_release.py check-plan --upstream-sha "$UPSTREAM_SHA" \
+            --publisher-sha "$GITHUB_SHA" "$RUNNER_TEMP/mobile-build" >> "$GITHUB_OUTPUT"
+      - name: Sign and verify against the public certificate anchor
+        env:
+          VERSION_CODE: ${{ steps.plan.outputs.version_code }}
+          VERSION_NAME: ${{ steps.plan.outputs.version_name }}
+          MOBILE_KEYSTORE_B64: ${{ secrets.MOBILE_KEYSTORE_B64 }}
+          MOBILE_KEYSTORE_PASSWORD: ${{ secrets.MOBILE_KEYSTORE_PASSWORD }}
+          MOBILE_KEY_ALIAS: ${{ secrets.MOBILE_KEY_ALIAS }}
+          MOBILE_KEY_PASSWORD: ${{ secrets.MOBILE_KEY_PASSWORD }}
+        run: |
+          python3 scripts/mobile_release.py sign --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
+            --unsigned "$RUNNER_TEMP/mobile-build/mobile-unsigned.apk" "$RUNNER_TEMP/spofify-mobile-release.apk"
+      - name: Publish to GitHub Releases and verify the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/mobile_release.py publish "$RUNNER_TEMP/mobile-build" "$RUNNER_TEMP/spofify-mobile-release.apk"
