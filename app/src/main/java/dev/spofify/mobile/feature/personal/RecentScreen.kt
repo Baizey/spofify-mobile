@@ -22,7 +22,6 @@ import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.library.MusicRowGeometry
-import dev.spofify.mobile.feature.library.PageTitle
 import dev.spofify.mobile.feature.library.activateTrackRow
 
 /** History's Recent list: latest occurrence of each recording. */
@@ -64,7 +63,6 @@ internal fun RecentScreen(
     LaunchedEffect(state.items) { menu = null }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
-            PageTitle("Recently Played")
             val error = state.error ?: actionError ?: player?.error
             if (error != null) PersonalStatus(false, error)
         }
