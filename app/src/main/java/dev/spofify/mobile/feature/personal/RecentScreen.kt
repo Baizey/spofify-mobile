@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -24,7 +25,7 @@ import dev.spofify.mobile.feature.library.MusicRowGeometry
 import dev.spofify.mobile.feature.library.PageTitle
 import dev.spofify.mobile.feature.library.activateTrackRow
 
-/** History's Recent list: persisted occurrences, latest first. */
+/** History's Recent list: latest occurrence of each recording. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RecentScreen(
@@ -56,7 +57,10 @@ internal fun RecentScreen(
     val queue: (PersonalHistoryEntry) -> Unit = { entry ->
         if (ready && entry.track.hasAudio) send { playback?.queueTrack(PlaybackTrackReference(entry.track.id)) }
     }
-    LaunchedEffect(model) { model.refresh() }
+    LifecycleResumeEffect(model) {
+        val watch = model.watch()
+        onPauseOrDispose { watch.close() }
+    }
     LaunchedEffect(state.items) { menu = null }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
@@ -69,9 +73,8 @@ internal fun RecentScreen(
                 Text("Nothing played yet", Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp, vertical = 16.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            // The API is newest-first; index 0 is the visual bottom, as in Search.
-            LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
-                items(state.items.orEmpty(), key = { "event:${it.origin.orEmpty()}:${it.id}" }) { entry ->
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
+                items(state.items.orEmpty(), key = { it.track.id }) { entry ->
                     PersonalSongRow(entry.track, loader, onNavigate = onNavigate, onPlay = { play(entry) }, onMore = { menu = entry },
                         onQueue = if (ready && entry.track.hasAudio) ({ queue(entry) }) else null,
                         gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack)

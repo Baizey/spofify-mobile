@@ -19,16 +19,17 @@ internal class RecentViewModel(private val source: LivePersonal) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            source.replica.view.collect {
-                mutable.value = RecentState(items = it.recent.takeIf { _ -> it.historyKnown },
+            source.recent.collect {
+                mutable.value = RecentState(items = it.items,
                     error = when {
+                        it.items != null -> null
                         it.personalUnavailable -> "Account library unavailable."
-                        it.ready && !it.historyKnown -> "Recently Played not saved on this device."
+                        it.ready -> "Recently Played not saved on this device."
                         else -> null
                     })
             }
         }
     }
 
-    fun refresh() = source.refreshAccount()
+    fun watch() = source.watchRecent()
 }

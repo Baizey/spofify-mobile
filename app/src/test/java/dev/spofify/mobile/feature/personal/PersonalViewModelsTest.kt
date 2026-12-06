@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.playback.LivePersonal
+import dev.spofify.mobile.playback.RecentHistoryView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.Assert.*
@@ -93,22 +95,31 @@ class PersonalViewModelsTest {
         assertEquals(acceptedAt, source.replica.snapshots.value.details.getValue(summary.id).refreshedAt)
     }
 
-    @Test fun recentUsesOccurrencesAndDistinguishesUnknownFromEmpty() = runTest(dispatcher) {
+    @Test fun recentUsesItsDedicatedReadAndDistinguishesUnknownFromEmpty() = runTest(dispatcher) {
         val source = Source()
         val model = keep(RecentViewModel(source))
         runCurrent()
         assertNull(model.state.value.items)
-        val play = PersonalHistoryEntry("one", "2026-01-01T00:00:00Z", track)
-        source.replica.receiveSnapshot(PersonalSnapshot(emptyList(), listOf(play, play.copy(id = "two"))))
-        runCurrent()
-        assertEquals(listOf("one", "two"), model.state.value.items?.map { it.id })
-        source.replica.receiveSnapshot(PersonalSnapshot(emptyList(), emptyList()))
-        runCurrent()
-        assertEquals(emptyList<PersonalHistoryEntry>(), model.state.value.items)
+        assertFalse(source.recentWatched)
+        model.watch().use {
+            assertTrue(source.recentWatched)
+            val play = PersonalHistoryEntry("one", "2026-01-01T00:00:00Z", track)
+            source.recent.value = RecentHistoryView(listOf(play), ready = true, personalUnavailable = true)
+            runCurrent()
+            assertEquals(listOf(play), model.state.value.items)
+            assertNull(model.state.value.error)
+            source.recent.value = RecentHistoryView(emptyList(), ready = true)
+            runCurrent()
+            assertEquals(emptyList<PersonalHistoryEntry>(), model.state.value.items)
+        }
+        assertFalse(source.recentWatched)
     }
 
     private class Source : LivePersonal {
         override val replica = AccountPersonalReplica().apply { restore(PersonalCacheSnapshot()) }
+        override val recent = MutableStateFlow(RecentHistoryView())
+        var recentWatched = false
+        override fun watchRecent(): AutoCloseable { recentWatched = true; return AutoCloseable { recentWatched = false } }
         var accountRefreshes = 0
         var watched: String? = null
         val commands = mutableListOf<PersonalIntent>()

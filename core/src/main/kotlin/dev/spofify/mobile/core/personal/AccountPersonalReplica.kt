@@ -92,6 +92,8 @@ data class PersonalCacheSnapshot(
     val recentAt: Long? = null,
     val listsComplete: Boolean = false,
     val deletedPlaylists: Set<String> = emptySet(),
+    val recentV1: RecentHistorySnapshot? = null,
+    val historyReset: Long = 0,
 )
 
 data class PersonalReplicaView(
@@ -234,8 +236,17 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
 
     fun recordLocal(entry: PersonalHistoryEntry) {
         val data = durable.value
-        if (data.recent.any { key(it) == key(entry) }) return
+        val event = key(entry)
+        if (data.recent.any { key(it) == event } || data.recentV1?.items?.any { key(it) == event } == true) return
         publish(data.copy(localPlays = (listOf(entry) + data.localPlays).distinctBy(::key).take(LOCAL_HISTORY_LIMIT)))
+    }
+
+    /** Accept only an authenticated, validated Recent v1 response. Omitted events are not acknowledged. */
+    fun receiveRecentHistory(snapshot: RecentHistorySnapshot) {
+        val data = durable.value
+        val acknowledged = snapshot.items.mapTo(hashSetOf(), ::key)
+        val next = data.copy(recentV1 = snapshot, localPlays = data.localPlays.filterNot { key(it) in acknowledged })
+        if (next != data) publish(next)
     }
 
     fun receiveSnapshot(snap: PersonalSnapshot) {
@@ -292,7 +303,9 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
                 last = index
             }
             require(validRecent(items))
+            val cleared = next.recent.isNotEmpty() && removed.size == next.recent.size && items.isEmpty()
             next = mergeServerHistory(next, items)
+            if (cleared) next = next.copy(recentV1 = null, historyReset = next.historyReset + 1)
         }
         delta.deleted?.let { next = delete(next, it) }
         delta.playlist?.let { summary ->
