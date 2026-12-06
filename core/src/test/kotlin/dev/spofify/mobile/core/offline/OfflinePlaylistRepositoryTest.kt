@@ -295,6 +295,31 @@ class OfflinePlaylistRepositoryTest {
         assertEquals(setOf("two"), repo(MusicBlobStore(root.root)).completeIds().first())
     }
 
+    @Test fun observedMembershipReplacesRowsWhenPlaylistAndTrackIdsStayTheSame() = runBlocking {
+        val store = MusicBlobStore(root.root)
+        var manifest = playlist("p", 1, "a", "a", "b")
+        val repository = repo(store, manifest = { manifest })
+        repository.save()
+        val updates = kotlinx.coroutines.channels.Channel<List<OfflineManifest>>(3)
+        val observer = launch { repository.observeCommitted().collect { updates.send(it) } }
+        try {
+            assertEquals(listOf(manifest), withTimeout(5_000) { updates.receive() })
+            val blobs = blobCount(root.root)
+            manifest = playlist("p", 2, "b", "a", "a")
+            repository.save()
+            assertEquals(listOf(manifest), withTimeout(5_000) { updates.receive() })
+            assertEquals(blobs, blobCount(root.root))
+            assertTrue(root.root.listFiles()!!.first { it.extension == "blob" }.delete())
+            store.verifyDownloads(owner) { true }
+            assertTrue(repository.completeIds().first().isEmpty())
+            assertNull(repository.select("p"))
+            assertEquals(listOf(manifest), repository.observeCommitted().first())
+            assertEquals(1, store.songs.value.count { it.offline })
+            repository.remove("p", 3) { true }
+            assertTrue(withTimeout(5_000) { updates.receive() }.isEmpty())
+        } finally { observer.cancelAndJoin() }
+    }
+
     @Test fun eitherPlaylistKindCanFinishWhileTheOtherDisjointDownloadIsSuspended() = runBlocking {
         val manual = playlist("manual", 1, "m1", "m2", "m3", "m4", kind = OfflinePlaylistKind.MANUAL)
         val derived = playlist("derived", 2, "d1", "d2", "d3", "d4")
@@ -549,6 +574,7 @@ class OfflinePlaylistRepositoryTest {
             val api = OkHttpAuthApi(ServerOrigin.parse(server.url("/").toString()))
             val d = descriptor("new")
             server.enqueue(MockResponse().setBody(bytes.decodeToString()).setHeader("ETag", "\"${d.mediaVersion}\"")
+                .setHeader("Content-Type", d.contentType)
                 .throttleBody(1, 4, TimeUnit.SECONDS))
             val saved = repo(store, manifest = { playlist("p", 2, "new") }, open = {
                 api.versionedAudio(it, "spofify_session=fixture; Path=/; HttpOnly", FeatureAuthority(Any()) { true }) { _, _ -> }

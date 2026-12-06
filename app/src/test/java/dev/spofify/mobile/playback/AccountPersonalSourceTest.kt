@@ -116,7 +116,6 @@ class AccountPersonalSourceTest {
             f.updateMissing(other.id)
             assertTrue(f.source.replica.confirmsPlaylist(other.id))
             f.updateMissing(list.id)
-            f.source.retainDownload(list, saved, owner = null)
             runCurrent()
             assertFalse(f.source.replica.confirmsPlaylist(list.id))
             assertTrue(list.id in f.saved.read().deletedPlaylists)

@@ -144,7 +144,7 @@ class OfflineClientTest {
         }
     }
 
-    @Test fun cacheFillUsesOnlyAuthenticatedVersionedWholeBodyWithExactStrongEtagAndLength() = runBlocking {
+    @Test fun cacheFillUsesOnlyAuthenticatedVersionedWholeBodyWithExactStrongEtagLengthAndMime() = runBlocking {
         fixture { server, sessions, identity ->
             val id = "a+日本:%"
             server.enqueue(json(OfflineTestData.media(id, "a+%E6%97%A5%E6%9C%AC:%25")))
@@ -152,10 +152,21 @@ class OfflineClientTest {
             server.takeRequest()
             val tag = "\"${descriptor.mediaVersion}\""
             val body = "x".repeat(123)
-            for ((etag, payload) in listOf(tag to body, "W/$tag" to body, tag to "short", "\"other\"" to body)) {
-                server.enqueue(MockResponse().setHeader("ETag", etag).setBody(payload))
+            val mime = descriptor.contentType
+            val valid = MockResponse().setHeader("ETag", tag).setHeader("Content-Type", mime).setBody(body)
+            val invalid = listOf(
+                valid.clone().setHeader("ETag", "W/$tag"),
+                valid.clone().setHeader("ETag", "\"other\""),
+                valid.clone().setBody("short"),
+                valid.clone().removeHeader("Content-Type"),
+                valid.clone().setHeader("Content-Type", "audio/mpeg"),
+                valid.clone().setHeader("Content-Type", "$mime; charset=binary"),
+                valid.clone().addHeader("Content-Type", mime),
+            )
+            for (response in listOf(valid) + invalid) {
+                server.enqueue(response)
                 val result = runCatching { sessions.versionedAudio(identity, descriptor).use { it.input.readBytes().size } }
-                if (etag == tag && payload == body) assertEquals(123, result.getOrThrow()) else assertTrue(result.isFailure)
+                if (response === valid) assertEquals(123, result.getOrThrow()) else assertTrue(result.isFailure)
                 val request = server.takeRequest()
                 assertEquals(listOf("api", "me", "offline", "v1", "tracks", id, "audio"), request.requestUrl!!.pathSegments)
                 assertEquals(descriptor.mediaVersion, request.requestUrl!!.queryParameter("version"))
@@ -190,7 +201,8 @@ class OfflineClientTest {
             val media = OfflineClient(sessions, identity).prepareMedia("one")
             // OkHttp can follow up a 503 with Retry-After: 0 on its own; the interceptor must let our policy own it.
             server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
-            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"").setBody("x".repeat(123)))
+            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"")
+                .setHeader("Content-Type", media.contentType).setBody("x".repeat(123)))
             assertEquals(123, sessions.versionedAudio(identity, media).use { it.input.readBytes().size })
             val paths = List(4) {
                 val request = server.takeRequest(2, TimeUnit.SECONDS)!!
@@ -209,7 +221,8 @@ class OfflineClientTest {
             val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
             val audio = "x".repeat(123)
             server.enqueue(json(goMediaTimeout, 503).setHeader("Cache-Control", "no-store"))
-            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"").setBody(audio))
+            server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"")
+                .setHeader("Content-Type", media.contentType).setBody(audio))
 
             assertEquals(audio, sessions.versionedAudio(identity, media).use { it.input.readBytes().decodeToString() })
             val requests = List(2) { server.takeRequest(2, TimeUnit.SECONDS)!! }
@@ -252,7 +265,7 @@ class OfflineClientTest {
             versionedAudioFixture(protocol, VersionedAudioTimeouts(headersMs = 4_000)) { server, open ->
                 val tag = "\"sha256:${OfflineTestData.hash}\""
                 val body = "x".repeat(123)
-                fun audio() = MockResponse().setHeader("ETag", tag).setBody(body)
+                fun audio() = MockResponse().setHeader("ETag", tag).setHeader("Content-Type", "audio/wav").setBody(body)
                 server.enqueue(audio().setHeadersDelay(1_500, TimeUnit.MILLISECONDS))
                 assertEquals(body, open().use { it.input.readBytes().decodeToString() })
 

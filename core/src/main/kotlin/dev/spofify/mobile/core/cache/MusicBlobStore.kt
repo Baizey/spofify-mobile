@@ -89,10 +89,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
-    private val committedPlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
-    internal fun completePlaylistIds(owner: MusicOwner) = committedPlaylists.map { playlists ->
-        playlists.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
+    private val committedPlaylists = MutableStateFlow<Map<Pair<MusicOwner, String>, Any>>(emptyMap())
+    private val completePlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
+    internal fun completePlaylistIds(owner: MusicOwner) = completePlaylists.map { ids ->
+        ids.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
     }.distinctUntilChanged()
+    internal fun observeCommitted(owner: MusicOwner): Flow<List<OfflineManifest>> = committedPlaylists
+        .map { tokens -> tokens.filterKeys { it.first == owner } }.distinctUntilChanged().map {
+            // While the index changes only on publication/removal, readiness can change on audio loss.
+            lock.withLock { playlists.complete(owner) }
+        }.distinctUntilChanged()
     private val usageByOwner = mutableMapOf<MusicOwner, Usage>()
     private val mutableUsage = MutableStateFlow<Map<MusicOwner, MusicStorageUsage>>(emptyMap())
     fun storageUsage(owner: MusicOwner): Flow<MusicStorageUsage> =
@@ -172,7 +178,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs)
         }
         mutableUsage.value = usageByOwner.mapValues { it.value.snapshot() }
-        committedPlaylists.value = complete
+        completePlaylists.value = complete
+        committedPlaylists.value = playlists.committedTokens()
     }
 
     // A playlist can stage many verified tracks without changing the playable inventory.
