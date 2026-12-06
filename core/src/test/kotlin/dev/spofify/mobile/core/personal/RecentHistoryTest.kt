@@ -55,6 +55,10 @@ class RecentHistoryTest {
         assertEquals(listOf(local), recentHistoryRows(empty, cached.copy(localPlays = listOf(local)), true, emptySet()))
         assertEquals(cached.recent, recentHistoryRows(null, cached, true, emptySet()))
         assertEquals(listOf(local), recentHistoryRows(null, cached.copy(recentAt = null, localPlays = listOf(local)), true, emptySet()))
+        val staleEmpty = cached.copy(recent = emptyList())
+        assertNull(recentHistoryRows(null, staleEmpty, false, emptySet()))
+        assertEquals(empty.items, recentHistoryRows(null, staleEmpty, true, emptySet(), legacyCurrent = true))
+        assertEquals(empty.items, recentHistoryRows(null, staleEmpty.copy(historyReset = 1), false, emptySet()))
     }
 
     @Test fun offlineRequiresVerifiedAudio() {

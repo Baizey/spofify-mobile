@@ -52,13 +52,14 @@ class RecentHistoryUnavailable(val retryAfterMs: Long?) : java.io.IOException("R
 /** This projection never acknowledges local plays or changes the live occurrence window. */
 fun recentHistoryRows(
     full: RecentHistorySnapshot?, legacy: PersonalCacheSnapshot,
-    online: Boolean, verifiedLocalIds: Set<String>,
+    online: Boolean, verifiedLocalIds: Set<String>, legacyCurrent: Boolean = false,
 ): List<PersonalHistoryEntry>? {
-    if (full == null && legacy.recentAt == null && legacy.localPlays.isEmpty()) return null
-    val events = linkedMapOf<RecentKey, PersonalHistoryEntry>()
     // A complete response, including an empty one, supersedes the raw remote tail.
-    // The tail can be older than a clear and only serves as a remote fallback.
-    for (row in full?.items ?: legacy.recent.takeIf { legacy.recentAt != null }.orEmpty()) {
+    val remote = full?.items ?: legacy.recent.takeIf { legacy.recentAt != null }.orEmpty()
+    val knownEmpty = full != null || legacy.historyReset > 0 || legacyCurrent && legacy.recentAt != null
+    if (remote.isEmpty() && legacy.localPlays.isEmpty() && !knownEmpty) return null
+    val events = linkedMapOf<RecentKey, PersonalHistoryEntry>()
+    for (row in remote) {
         val event = key(row)
         val prior = events[event]
         if (prior == null || Instant.parse(row.playedAt) > Instant.parse(prior.playedAt)) events[event] = row

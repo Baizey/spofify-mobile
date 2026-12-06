@@ -490,11 +490,16 @@ class AccountPersonalSourceTest {
         val release = CompletableDeferred<Unit>()
         val beforeWrite = CompletableDeferred<Unit>()
         val releaseWrite = CompletableDeferred<Unit>()
+        val beforeClearWrite = CompletableDeferred<Unit>()
+        val releaseClearWrite = CompletableDeferred<Unit>()
         var calls = 0
         val f = Fixture(this, temporary.root, stale = false, beforePersist = { candidate ->
             if (candidate.recent.firstOrNull()?.id == "second") {
                 beforeWrite.complete(Unit)
                 releaseWrite.await()
+            } else if (candidate.historyReset > 0) {
+                beforeClearWrite.complete(Unit)
+                releaseClearWrite.await()
             }
         }, recentRead = {
             when (++calls) {
@@ -523,6 +528,11 @@ class AccountPersonalSourceTest {
             assertEquals(full, f.saved.read().recentV1)
             assertEquals(listOf(old), f.saved.read().recent)
             releaseWrite.complete(Unit)
+            runCurrent()
+            assertTrue(beforeClearWrite.isCompleted)
+            // The cleared write is held; the stale, resumed writer must not land.
+            assertEquals(listOf(old), f.saved.read().recent)
+            releaseClearWrite.complete(Unit)
             release.complete(Unit)
             advanceTimeBy(600)
             assertEquals(3, calls)
