@@ -91,7 +91,7 @@ Run unit tests and lint from the repository root:
 `app/build/outputs/apk/release/app-release-unsigned.apk` for the separate release
 app. For signing and publishing to GitHub Releases, see [Mobile releases](docs/mobile-release.md).
 
-- **Client behavior:** [Authentication](docs/authentication.md),
+- **Client behavior:** [Authentication](docs/authentication.md), [History](docs/history.md),
   [search](docs/search.md), and [offline mode and reconnection](docs/manual-network-boundary.md)
   (debug app).
 - **UI design:** [Player layout](docs/player-layout.md) and the [interactive

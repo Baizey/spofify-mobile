@@ -16,7 +16,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.serialization.json.*
 
-private val historyTopPath = listOf("api", "me", "history", "v2", "top")
+private val historyTopPath = listOf("api", "me", "history", "v1", "top")
 private val namedZones by lazy { ZoneId.getAvailableZoneIds() + "UTC" }
 private val fixedOffset = Regex("[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00")
 

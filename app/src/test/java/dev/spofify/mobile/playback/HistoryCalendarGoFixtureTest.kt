@@ -49,7 +49,7 @@ class HistoryCalendarGoFixtureTest {
                     userInfo == null && path.isEmpty() && query == null && fragment == null)
             }
             val expected = ready.getValue("historyDeviceTop").jsonObject
-            assertEquals("/api/me/history/v2/top", expected.string("topPath"))
+            assertEquals("/api/me/history/v1/top", expected.string("topPath"))
             val deviceZone = "America/New_York"
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -15,7 +15,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HistoryCalendarClientTest {
-    @Test fun v2TopUsesOnlyExactAuthenticatedGetsEvenWhenUnsupported() = runTest {
+    @Test fun v1TopUsesOnlyExactAuthenticatedGetsEvenWhenUnsupported() = runTest {
         val origin = ServerOrigin.parse("https://history.example")
         val identity = SessionSummary("one", "Listener", "user", "csrf-fixture")
         val cookie = "__Host-spofify_session=fixture; Path=/; Secure; HttpOnly"
@@ -54,7 +54,7 @@ class HistoryCalendarClientTest {
         override suspend fun logout(cookie: String, csrfToken: String) = error("no logout needed")
         override suspend fun get(segments: List<String>, query: List<Pair<String, String>>, cookie: String, artwork: Boolean,
             preserveUnavailableBody: Boolean, onHeaders: (Int, String?) -> Unit): FeatureResponse {
-            assertEquals(listOf("api", "me", "history", "v2", "top"), segments)
+            assertEquals(listOf("api", "me", "history", "v1", "top"), segments)
             assertEquals(listOf("period" to "all", "kind" to "tracks", "timeZone" to "+05:30"), query)
             assertEquals(expectedCookie, cookie)
             assertFalse(artwork)
