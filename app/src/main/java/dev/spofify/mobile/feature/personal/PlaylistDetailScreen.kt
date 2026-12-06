@@ -60,7 +60,9 @@ internal fun PlaylistDetailScreen(
     var renaming by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
-    var actionError by remember(model) { mutableStateOf<String?>(null) }
+    // A refusal only describes the playlist, connection, and local inventory seen at that tap.
+    var actionError by remember(model, state.context, state.rows, state.message, summary?.capabilities?.play,
+        player?.view?.connectionId, player?.view?.offline, ready, downloaded) { mutableStateOf<String?>(null) }
     val send: (() -> Boolean?) -> Unit = { action ->
         actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
     }
