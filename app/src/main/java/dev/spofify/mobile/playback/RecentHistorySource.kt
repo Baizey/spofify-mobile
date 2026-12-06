@@ -1,18 +1,15 @@
 package dev.spofify.mobile.playback
 
-import android.util.Log
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.personal.AccountPersonalReplica
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
-import dev.spofify.mobile.core.personal.RecentHistoryCache
 import dev.spofify.mobile.core.personal.RecentHistoryClient
 import dev.spofify.mobile.core.personal.RecentHistorySnapshot
 import dev.spofify.mobile.core.personal.RecentHistoryUnavailable
 import dev.spofify.mobile.core.personal.recentHistoryRows
-import java.io.File
 import java.io.IOException
 import java.net.ProtocolException
 import kotlinx.coroutines.*
@@ -26,56 +23,32 @@ internal data class RecentHistoryView(
 
 /** Account looper owns signals and publication; HTTP owns no socket or mutation authority. */
 internal class RecentHistorySource(
-    root: File, private val identity: AccountIdentity, private val sessions: SessionRepository,
+    private val identity: AccountIdentity, private val sessions: SessionRepository,
     replica: AccountPersonalReplica, scope: CoroutineScope, io: CoroutineDispatcher,
     private val fetch: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
 ) {
-    private val cache = RecentHistoryCache(root, identity)
-    private class Saved(val snapshot: RecentHistorySnapshot?)
-    private val saved = MutableStateFlow<Saved?>(null)
     private val watches = MutableStateFlow(0)
     private val refreshes = MutableStateFlow(0L)
-    private val clears = MutableStateFlow(0L)
     private val availability = MutableStateFlow(false to emptySet<String>())
     private data class LegacyStatus(val ready: Boolean, val unavailable: Boolean)
     private data class ReadScope(val grant: OnlineGrant, val clearGeneration: Long)
 
-    private val legacy = replica.snapshots.distinctUntilChanged { a, b ->
-        a.recent == b.recent && a.localPlays == b.localPlays && (a.recentAt == null) == (b.recentAt == null)
+    private val recent = replica.snapshots.distinctUntilChanged { a, b ->
+        a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
+            (a.recentAt == null) == (b.recentAt == null)
     }
-    val view = combine(saved, legacy,
+    val view = combine(recent,
         replica.view.map { LegacyStatus(it.ready, it.personalUnavailable) }.distinctUntilChanged(),
-        availability) { full, legacy, status, (online, ids) ->
-        RecentHistoryView(recentHistoryRows(full?.snapshot, legacy, online, ids),
-            full != null && status.ready, status.unavailable)
+        availability) { data, status, (online, ids) ->
+        val items = if (status.ready) recentHistoryRows(data.recentV1, data, online, ids) else null
+        RecentHistoryView(items, status.ready, status.unavailable)
     }.distinctUntilChanged()
 
     init {
         scope.launch {
-            val restored = Saved(withContext(io) { cache.read() })
-            if (!sessions.isCurrent(identity)) return@launch
-            // A live clear can arrive while the independent read is in progress.
-            if (saved.value == null) saved.value = restored
-            var onDisk = restored.snapshot
-            saved.filterNotNull().collect { update ->
-                if (update.snapshot == onDisk) return@collect
-                try {
-                    withContext(io) {
-                        cache.write(update.snapshot) { replace ->
-                            sessions.commitLocalIfCurrent(identity) {
-                                if (saved.value === update) {
-                                    replace()
-                                    onDisk = update.snapshot
-                                }
-                            }
-                        }
-                    }
-                } catch (_: IOException) { Log.w("SpofifyRecent", "Could not persist history") }
-                catch (_: IllegalArgumentException) { Log.w("SpofifyRecent", "History exceeds storage bounds") }
-            }
-        }
-        scope.launch {
-            combine(watches, sessions.onlineGrant, saved.map { it != null }.distinctUntilChanged(), clears) { count, grant, loaded, clear ->
+            val ready = replica.view.map { it.ready }.distinctUntilChanged()
+            val clears = replica.snapshots.map { it.historyReset }.distinctUntilChanged()
+            combine(watches, sessions.onlineGrant, ready, clears) { count, grant, loaded, clear ->
                 grant?.takeIf { it.identity == identity && count > 0 && loaded }?.let { ReadScope(it, clear) }
             }.distinctUntilChanged().collectLatest { access ->
                 if (access == null) return@collectLatest
@@ -89,8 +62,8 @@ internal class RecentHistorySource(
                     sessions.withOnlineGrant(access.grant) {
                         val snapshot = withContext(io) { read(access.grant) } ?: return@withOnlineGrant
                         sessions.publishIfCurrent(access.grant) {
-                            if (clears.value == access.clearGeneration && watches.value > 0 && saved.value?.snapshot != snapshot) {
-                                saved.value = Saved(snapshot)
+                            if (replica.snapshots.value.historyReset == access.clearGeneration && watches.value > 0) {
+                                replica.receiveRecentHistory(snapshot)
                             }
                         }
                     }
@@ -129,11 +102,6 @@ internal class RecentHistorySource(
     fun availability(online: Boolean, ids: Set<String>) { availability.value = online to ids }
 
     fun historyChanged() { refreshes.value++ }
-
-    fun clear() {
-        clears.value++
-        saved.value = Saved(null)
-    }
 
     private companion object {
         const val COALESCE_MS = 500L

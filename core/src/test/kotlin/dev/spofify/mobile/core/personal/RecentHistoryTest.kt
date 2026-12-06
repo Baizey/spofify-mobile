@@ -54,6 +54,7 @@ class RecentHistoryTest {
         val local = row("local-only", "local", 4, "offline")
         assertEquals(listOf(local), recentHistoryRows(empty, cached.copy(localPlays = listOf(local)), true, emptySet()))
         assertEquals(cached.recent, recentHistoryRows(null, cached, true, emptySet()))
+        assertEquals(listOf(local), recentHistoryRows(null, cached.copy(recentAt = null, localPlays = listOf(local)), true, emptySet()))
     }
 
     @Test fun offlineRequiresVerifiedAudio() {
@@ -67,17 +68,17 @@ class RecentHistoryTest {
 
     @Test fun diskScopeIsExactOriginAndImmutableAccountAndClearRemovesTheSnapshot() {
         val identity = AccountIdentity("https://example.test:8443", "account-a", "same-name", 1)
-        val disk = RecentHistoryCache(folder.root, identity)
+        val disk = PersonalCacheFile(folder.root, identity)
         val complete = RecentHistorySnapshot(listOf(row("event", "song", 7)))
-        assertNull(disk.read())
-        disk.write(complete)
-        assertEquals(complete, RecentHistoryCache(folder.root, identity.copy(username = "renamed", incarnation = 2)).read())
-        assertNull(RecentHistoryCache(folder.root, identity.copy(accountId = "account-b")).read())
-        assertNull(RecentHistoryCache(folder.root, identity.copy(origin = "https://example.test")).read())
-        disk.write(null) { /* Refuse a retired commit. */ }
-        assertEquals(complete, disk.read())
-        disk.write(null)
-        assertNull(RecentHistoryCache(folder.root, identity).read())
+        assertNull(disk.read().recentV1)
+        disk.write(PersonalCacheSnapshot(recentV1 = complete))
+        assertEquals(complete, PersonalCacheFile(folder.root, identity.copy(username = "renamed", incarnation = 2)).read().recentV1)
+        assertNull(PersonalCacheFile(folder.root, identity.copy(accountId = "account-b")).read().recentV1)
+        assertNull(PersonalCacheFile(folder.root, identity.copy(origin = "https://example.test")).read().recentV1)
+        disk.write(PersonalCacheSnapshot()) { /* Refuse a retired commit. */ }
+        assertEquals(complete, disk.read().recentV1)
+        disk.write(PersonalCacheSnapshot(historyReset = 1))
+        assertNull(PersonalCacheFile(folder.root, identity).read().recentV1)
     }
 
     @Test fun sessionOwnedTransportUsesExactGetAndOnlyAcceptsCompleteListenerRows() = runBlocking {

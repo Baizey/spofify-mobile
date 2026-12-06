@@ -424,14 +424,14 @@ class AccountPersonalSourceTest {
         advanceTimeBy(600)
         assertEquals(1, calls)
         assertEquals(listOf(first.id), state.value.items?.map { it.id })
-        assertNull(f.recentDisk.read())
+        assertNull(f.saved.read().recentV1)
 
         val full = RecentHistorySnapshot(listOf(first, recentRow("new-feed-only", "only-full", "050000001")))
         reply = { full }
         repeat(5) { f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(first, older)))) }
         advanceTimeBy(600)
         assertEquals(2, calls)
-        assertEquals(full, f.recentDisk.read())
+        assertEquals(full, f.saved.read().recentV1)
         assertEquals(full.items.map { it.id }, state.value.items?.map { it.id })
         assertEquals(listOf(first, older), f.saved.read().recent) // WS authority remains raw and unchanged.
 
@@ -440,7 +440,7 @@ class AccountPersonalSourceTest {
         f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, newest))))))
         advanceTimeBy(3_000)
         assertEquals(4, calls) // One bounded retry, never a polling loop.
-        assertEquals(full, f.recentDisk.read())
+        assertEquals(full, f.saved.read().recentV1)
         assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Tail signals refresh, never overlays the feed.
         reply = { null }
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
@@ -453,7 +453,7 @@ class AccountPersonalSourceTest {
         advanceTimeBy(600)
         assertEquals(6, calls)
         assertEquals(listOf(newest), f.saved.read().recent) // Simulate a tail from before an unobserved remote clear.
-        assertEquals(empty, f.recentDisk.read())
+        assertEquals(empty, f.saved.read().recentV1)
         assertEquals(empty.items, state.value.items)
         reply = { full }
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(newest))))
@@ -482,10 +482,19 @@ class AccountPersonalSourceTest {
 
     @Test fun confirmedClearInvalidatesDiskAndFencesAnInFlightRecentRead() = runTest {
         val old = recentRow("old", "visible", "100000001")
-        val full = RecentHistorySnapshot(listOf(old, recentRow("older", "past-the-window", "100000000")))
+        val confirmed = recentRow("matched", "past-the-window", "100000000")
+        val local = recentRow("matched", "offline-only", "100000003").copy(origin = "offline")
+        val full = RecentHistorySnapshot(listOf(old, confirmed))
         val release = CompletableDeferred<Unit>()
+        val beforeWrite = CompletableDeferred<Unit>()
+        val releaseWrite = CompletableDeferred<Unit>()
         var calls = 0
-        val f = Fixture(this, temporary.root, stale = false, recentRead = {
+        val f = Fixture(this, temporary.root, stale = false, beforePersist = { candidate ->
+            if (candidate.recent.firstOrNull()?.id == "second") {
+                beforeWrite.complete(Unit)
+                releaseWrite.await()
+            }
+        }, recentRead = {
             when (++calls) {
                 1 -> full
                 2 -> withContext(NonCancellable) { release.await(); full }
@@ -495,22 +504,39 @@ class AccountPersonalSourceTest {
         val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
         f.open()
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(old))))
+        f.source.replica.recordLocal(confirmed)
+        f.source.replica.recordLocal(local)
         f.source.watchRecent().use {
             advanceTimeBy(600)
-            assertEquals(full, f.recentDisk.read())
+            assertEquals(full, f.saved.read().recentV1)
             val second = recentRow("second", "another", "100000002").copy(origin = "offline")
             f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, second))))))
             advanceTimeBy(600)
             assertEquals(2, calls)
+            assertTrue(beforeWrite.isCompleted)
             f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(
                 removed = listOf(RecentKey(old.id), RecentKey(second.id, "offline"))))))
-            assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
-            assertNull(f.recentDisk.read())
+            assertEquals(listOf(local.track.id), state.value.items?.map { it.track.id })
+            // No intermediate disk state can publish a cleared v1 result alongside the stale raw tail.
+            assertEquals(full, f.saved.read().recentV1)
+            assertEquals(listOf(old), f.saved.read().recent)
+            releaseWrite.complete(Unit)
             release.complete(Unit)
             advanceTimeBy(600)
             assertEquals(3, calls)
-            assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
-            assertNull(f.recentDisk.read())
+            assertEquals(listOf(local.track.id), state.value.items?.map { it.track.id })
+            val persisted = f.saved.read()
+            assertEquals(1L, persisted.historyReset)
+            assertNull(persisted.recentV1)
+            assertTrue(persisted.recent.isEmpty())
+            assertEquals(listOf(local), persisted.localPlays)
+
+            f.sessions.setManualOffline(true)
+            val identity = (f.sessions.state.value as AuthState.Authenticated).identity
+            val reopened = AccountPersonalSource(temporary.root, identity, f.sessions, backgroundScope,
+                io = StandardTestDispatcher(testScheduler), recentRead = { error("No offline history read") })
+            val afterRestart = reopened.recent.first { it.ready }
+            assertEquals(listOf(local.track.id), afterRestart.items?.map { it.track.id })
         }
     }
 
@@ -550,7 +576,6 @@ class AccountPersonalSourceTest {
             override fun write(enabled: Boolean) = Unit
         })
         val saved = PersonalCacheFile(root, identity)
-        val recentDisk = RecentHistoryCache(root, identity)
         var socket = TestSocket()
         private val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
             override val observations = emptyFlow<AudioObservation>()

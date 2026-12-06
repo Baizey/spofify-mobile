@@ -39,7 +39,7 @@ internal class AccountPersonalSource(
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
-    private val recentHistory = RecentHistorySource(root, identity, sessions, replica, scope, io, recentRead)
+    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, recentRead)
     override val recent = recentHistory.view
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
@@ -66,9 +66,20 @@ internal class AccountPersonalSource(
                 withContext(io) {
                     try {
                         beforePersist(snapshot)
-                        file.write(snapshot) { commit -> sessions.commitLocalIfCurrent(identity, commit) }
-                        last = snapshot
-                        if (sessions.isCurrent(identity)) persisted.value = snapshot
+                        var published = false
+                        file.write(snapshot) { commit ->
+                            sessions.commitLocalIfCurrent(identity) {
+                                // A stopped/staged write must not replace a confirmed clear.
+                                if (replica.snapshots.value.historyReset == snapshot.historyReset) {
+                                    commit()
+                                    published = true
+                                }
+                            }
+                        }
+                        if (published) {
+                            last = snapshot
+                            if (sessions.isCurrent(identity)) persisted.value = snapshot
+                        }
                     } catch (e: java.io.IOException) { Log.w("SpofifyPersonal", "Could not persist saved views") }
                     catch (e: IllegalArgumentException) { Log.w("SpofifyPersonal", "Saved views exceed storage bounds") }
                 }
@@ -149,14 +160,7 @@ internal class AccountPersonalSource(
                         try {
                             val before = replica.snapshots.value.recent
                             val repair = replica.receiveChange(change)
-                            val edit = change.recent
-                            // Go broadcasts an exact removal-only delta for a nonempty clear. A
-                            // missing row in an HTTP/WS snapshot does not constitute that signal.
-                            if (edit != null && before.isNotEmpty() && edit.removed.size == before.size && edit.inserted.isEmpty()) {
-                                recentHistory.clear()
-                            } else if (before != replica.snapshots.value.recent) {
-                                recentHistory.historyChanged()
-                            }
+                            if (before != replica.snapshots.value.recent) recentHistory.historyChanged()
                             repair?.let { id ->
                                 failedUntil.remove(id)
                                 requestDetail(id)

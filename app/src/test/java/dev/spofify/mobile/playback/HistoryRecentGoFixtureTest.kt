@@ -2,7 +2,7 @@ package dev.spofify.mobile.playback
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
-import dev.spofify.mobile.core.personal.RecentHistoryCache
+import dev.spofify.mobile.core.personal.PersonalCacheFile
 import dev.spofify.mobile.core.playback.*
 import java.io.File
 import java.net.URI
@@ -91,9 +91,9 @@ class HistoryRecentGoFixtureTest {
                                 assertFalse(live[2].metadataMissing)
                                 assertFalse(live[2].track.hasAudio)
                                 assertEquals(rawTail, source.replica.snapshots.value.recent)
-                                val disk = RecentHistoryCache(cache, primary.identity)
-                                while (disk.read() == null) delay(20)
-                                assertEquals(expected, disk.read()!!.items.map { it.track.id })
+                                val disk = PersonalCacheFile(cache, primary.identity)
+                                while (disk.read().recentV1 == null) delay(20)
+                                assertEquals(expected, disk.read().recentV1!!.items.map { it.track.id })
                             }
 
                             val other = signedIn(scope, origin, ready.getValue("otherAccount").jsonObject, MemorySession())

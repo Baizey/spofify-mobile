@@ -58,7 +58,7 @@ fun recentHistoryRows(
     val events = linkedMapOf<RecentKey, PersonalHistoryEntry>()
     // A complete response, including an empty one, supersedes the raw remote tail.
     // The tail can be older than a clear and only serves as a remote fallback.
-    for (row in full?.items ?: legacy.recent) {
+    for (row in full?.items ?: legacy.recent.takeIf { legacy.recentAt != null }.orEmpty()) {
         val event = key(row)
         val prior = events[event]
         if (prior == null || Instant.parse(row.playedAt) > Instant.parse(prior.playedAt)) events[event] = row

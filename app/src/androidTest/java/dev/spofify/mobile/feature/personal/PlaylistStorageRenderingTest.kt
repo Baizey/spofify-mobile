@@ -21,6 +21,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +61,8 @@ class PlaylistStorageRenderingTest {
                 // No live Personal snapshot is needed to show the restored occurrences.
                 availability(online = true, ids = emptySet())
             }
+            override val recent = MutableStateFlow(RecentHistoryView())
+            override fun watchRecent() = AutoCloseable {}
             override fun command(intent: PersonalIntent) = false
             override fun watch(id: String) = AutoCloseable {}
             override fun refreshAccount() = Unit
