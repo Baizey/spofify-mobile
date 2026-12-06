@@ -10,6 +10,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.HistoryTab
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
 import java.io.File
@@ -105,7 +106,7 @@ class RecentLayoutTest {
         compose.setContent {
             SpofifyTheme {
                 Surface {
-                    HistoryTabs(top = false, onSelectTop = {}) {
+                    HistoryTabs(tab = HistoryTab.RECENT, onSelect = {}) {
                         RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access)
                     }
                 }

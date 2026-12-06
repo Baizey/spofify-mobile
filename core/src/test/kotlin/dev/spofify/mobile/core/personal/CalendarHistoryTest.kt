@@ -1,11 +1,13 @@
 package dev.spofify.mobile.core.personal
 
 import java.time.Instant
+import java.time.ZoneId
+import okhttp3.HttpUrl
 import org.junit.Assert.*
 import org.junit.Test
 
 class CalendarHistoryTest {
-    @Test fun periodsFollowTheAccountAcrossMonthAndYearBoundaries() {
+    @Test fun periodsFollowDeviceZoneAcrossMonthAndYearBoundaries() {
         val boundary = Instant.parse("2026-03-01T08:00:00Z")
         val zone = "America/Los_Angeles"
         assertEquals("2026-03", historyPeriod(boundary.minusNanos(1), "UTC", HistoryUnit.MONTH).wire)
@@ -46,19 +48,44 @@ class CalendarHistoryTest {
             "[${removed.replace(":2,", ":\"2\",")}]", "[${removed.replace(":2,", ":21,")}]")) {
             assertTrue(runCatching { decodeHistoryTop(top("tracks", invalidRows), key(HistoryTopKind.TRACKS)) }.isFailure)
         }
-        assertThrows(HistoryCalendarZoneChanged::class.java) {
+        assertThrows(IllegalArgumentException::class.java) {
             decodeHistoryTop(top("tracks", "[]"), key(HistoryTopKind.TRACKS).copy(timeZone = "UTC"))
         }
         val overCap = (1..101).joinToString(",", "[", "]") { """{"id":"$it","name":"Genre","plays":1}""" }
         assertThrows(IllegalArgumentException::class.java) { decodeHistoryTop(top("genres", overCap), key(HistoryTopKind.GENRES)) }
     }
 
-    @Test fun validatesIanaZoneAndPositiveNumericRevision() {
-        assertEquals(HistoryPreferences("UTC", 1), decodeHistoryPreferences("""{"timeZone":"UTC","revision":1}""".toByteArray()))
-        for (invalid in listOf("""{"timeZone":"+08:00","revision":1}""", """{"timeZone":"Local","revision":1}""",
-            """{"timeZone":"UTC","revision":"1"}""", """{"timeZone":"UTC","revision":1,"revision":2}""")) {
-            assertTrue(runCatching { decodeHistoryPreferences(invalid.toByteArray()) }.isFailure)
+    @Test fun validatesExactZoneAndEncodedPositiveOffset() {
+        assertEquals("America/New_York", historyRequestZone(ZoneId.of("America/New_York")))
+        assertEquals("Etc/GMT+5", historyRequestZone(ZoneId.of("Etc/GMT+5")))
+        assertEquals("UTC", historyRequestZone(ZoneId.of("UTC")))
+        assertEquals("+05:30", historyRequestZone(ZoneId.of("GMT+05:30")))
+        assertEquals("-14:00", historyRequestZone(ZoneId.of("-14:00")))
+        assertNull(historyRequestZone(ZoneId.of("+14:01")))
+        assertNull(historyRequestZone(ZoneId.of("+05:30:01")))
+        val all = HistoryTopKey(null, HistoryTopKind.TRACKS, "+05:30")
+        val url = HttpUrl.Builder().scheme("https").host("fixture.example").apply {
+            all.query.forEach { (key, value) -> addQueryParameter(key, value) }
+        }.build()
+        assertEquals("period=all&kind=tracks&timeZone=%2B05%3A30", url.encodedQuery)
+        assertEquals("+05:30", url.queryParameter("timeZone"))
+        assertThrows(IllegalArgumentException::class.java) { all.copy(timeZone = "-14:01") }
+    }
+
+    @Test fun allTimeRequiresAsOfButProhibitsCalendarBounds() {
+        val all = HistoryTopKey(null, HistoryTopKind.TRACKS, "+05:30")
+        val body = """{"period":"all","kind":"tracks","timeZone":"+05:30","asOf":"2026-03-20T14:10:42.123Z","totalPlays":0,"items":[]}"""
+        val result = decodeHistoryTop(body.toByteArray(), all)
+        assertNull(result.startAt)
+        assertNull(result.endAt)
+        assertEquals(Instant.parse("2026-03-20T14:10:42.123Z"), result.asOf)
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeHistoryTop(body.replace("\"items\"", "\"startAt\":null,\"items\"").toByteArray(), all)
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeHistoryTop(body.toByteArray(), all.copy(timeZone = "Asia/Kolkata"))
+        }
+        assertTrue(runCatching { decodeHistoryTop(body.replace("\"asOf\":\"2026-03-20T14:10:42.123Z\",", "").toByteArray(), all) }.isFailure)
     }
 
     private fun key(kind: HistoryTopKind) = HistoryTopKey(HistoryPeriod(2026, 3), kind, "America/Los_Angeles")

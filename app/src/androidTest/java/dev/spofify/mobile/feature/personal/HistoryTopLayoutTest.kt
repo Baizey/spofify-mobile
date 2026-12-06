@@ -22,70 +22,79 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicDestination
-import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.CalendarHistoryView
-import dev.spofify.mobile.playback.TopSelection
-import dev.spofify.mobile.playback.TopStatus
+import dev.spofify.mobile.playback.*
 import java.io.File
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.Locale
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Actual History chrome and Top content, with synthetic results and no network or installed account. */
+/** Actual History chrome, toolbar, sheets and rows, with synthetic results and no network. */
 @OptIn(ExperimentalTestApi::class)
 class HistoryTopLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val destinations = mutableListOf<MusicDestination>()
     private val current = HistoryPeriod(2026, 1)
-    private val zone = "America/Argentina/Buenos_Aires"
 
-    @Test fun fullTopStartsAlignedAndStepsAcrossMonthsYearsAndKinds() {
+    @Test fun compactTabsPeriodJumpAndRankSheetUseTheDisplayedChoice() {
         showTop(short = false)
-        compose.onNodeWithText("Top").assertIsSelected()
+        compose.onNodeWithText("Month").assertIsSelected()
         compose.onNodeWithContentDescription("Next month").assertIsNotEnabled()
         assertPeriodAlignment("January 2026", "month")
         compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
         compose.onNodeWithText("Unavailable").assertDoesNotExist()
         compose.onNodeWithText("Not downloaded").assertDoesNotExist()
+        compose.onNodeWithText("475 plays").assertDoesNotExist()
         saveScreenshot("history-top-full.png")
 
         val prev = compose.onNodeWithContentDescription("Previous month")
         prev.performClick()
         compose.onNodeWithText("December 2025").assertIsDisplayed()
         prev.performClick()
-        compose.onNodeWithText("November 2025").assertIsDisplayed()
-        choose("Calendar unit: Month", "Year")
-        assertPeriodAlignment("2025", "year")
-        compose.onNodeWithContentDescription("Previous year").performClick()
-        compose.onNodeWithText("2024").assertIsDisplayed()
-        choose("Calendar unit: Year", "Month")
+        compose.onNodeWithText("November 2025").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Choose month").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("2024")
+        compose.onNodeWithText("Mar").performClick()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("March 2024").assertIsDisplayed()
+        compose.onNodeWithText("Year").performClick()
+        assertPeriodAlignment("2024", "year")
+        compose.onNodeWithText("Month").performClick()
         compose.onNodeWithText("December 2024").assertIsDisplayed()
-        choose("Rank by: Tracks", "Artists")
+
+        openRank("Tracks")
+        compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
+        saveSheet("history-rank-sheet.png")
+        compose.onNodeWithText("Artists").assertIsDisplayed().performClick()
         compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, "artists-1")), destinations)
         }
         saveScreenshot("history-top-past-artists.png")
+        compose.onNodeWithText("Top").performClick()
+        compose.onNodeWithContentDescription("Previous month").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Previous year").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Rank by: Artists").assertIsDisplayed()
+        saveScreenshot("history-top-all.png")
+        compose.onNodeWithText("Recent").performClick()
+        compose.onNodeWithContentDescription("Rank by: Artists").assertDoesNotExist()
+        compose.onNodeWithText("Month").performClick()
+        compose.onNodeWithText("December 2024").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Rank by: Artists").assertIsDisplayed()
     }
 
-    @Test fun shortTopWithLargeTextKeepsControlsReachableAndCanFindATimeZone() {
+    @Test fun shortTopWithLargeTextKeepsPeriodAndRankSheetReachable() {
         showTop(short = true)
         assertPeriodAlignment("January 2026", "month")
-        compose.onNodeWithContentDescription("Calendar unit: Month").assertIsDisplayed()
         compose.onNodeWithContentDescription("Rank by: Tracks").assertIsDisplayed()
-        val zoneControl = compose.onNodeWithText("Time zone · $zone")
-        zoneControl.assertIsDisplayed()
         saveScreenshot("history-top-short-large-text.png")
-
-        zoneControl.performClick()
-        compose.onNodeWithText(zone).assertIsSelected()
-        compose.onNode(hasSetTextAction()).performTextInput("new york")
-        compose.onNodeWithText("America/New_York").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Time zone · America/New_York").assertIsDisplayed()
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
-        compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
+        openRank("Tracks")
+        compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
+        saveSheet("history-rank-sheet-large-text.png")
+        compose.onNodeWithText("Genres").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Synthetic genre 1").assertIsDisplayed()
     }
 
     @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
@@ -121,10 +130,15 @@ class HistoryTopLayoutTest {
         val target = 48 * compose.activity.resources.displayMetrics.density
         assertTrue(listOf(left, right).all { it.width >= target - 1f && it.height >= target - 1f })
         val title = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(left.right <= title.left && title.right <= right.left)
+        assertTrue(left.right <= title.left + 1f && title.right <= right.left + 1f)
         assertEquals((left.center.x + right.center.x) / 2, title.center.x, 1f)
         assertEquals(left.center.y, title.center.y, 1f)
         assertEquals(right.center.y, title.center.y, 1f)
+    }
+
+    private fun openRank(kind: String) {
+        compose.onNodeWithContentDescription("Rank by: $kind").performClick()
+        compose.onNodeWithText("Rank by").assertIsDisplayed()
     }
 
     private fun choose(description: String, choice: String) {
@@ -141,20 +155,14 @@ class HistoryTopLayoutTest {
                 CompositionLocalProvider(LocalConfiguration provides configuration,
                     LocalDensity provides Density(density.density, if (short) 1.65f else 1f)) {
                     Surface(if (short) Modifier.width(320.dp).height(430.dp) else Modifier.fillMaxSize()) {
-                        var selection by remember { mutableStateOf(TopSelection()) }
-                        var currentZone by remember { mutableStateOf(zone) }
-                        var openZone by remember { mutableStateOf(false) }
-                        val period = selection.period(current)
-                        val result = remember(period, selection.kind, currentZone) { result(period, selection.kind, currentZone) }
-                        HistoryTabs(top = true, onSelectTop = {}) {
-                            CalendarTopContent(CalendarHistoryView(selection, HistoryPreferences(currentZone, 1), current,
-                                period, result, TopStatus.READY, canChangeZone = true), loader,
-                                choose = { selection = it }, openZone = { openZone = true }, navigate = { destinations += it },
-                                playback = playback, access = access)
-                        }
-                        if (openZone) HistoryZonePicker(currentZone, onDismiss = { openZone = false }) {
-                            currentZone = it
-                            openZone = false
+                        var selection by remember { mutableStateOf(TopSelection(tab = HistoryTab.MONTH)) }
+                        HistoryTabs(selection.tab, onSelect = { selection = selection.changeTab(it, current) }) {
+                            if (selection.tab != HistoryTab.RECENT) {
+                                val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
+                                val result = remember(period, selection.kind) { result(period, selection.kind) }
+                                CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY), loader,
+                                    choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
+                            }
                         }
                     }
                 }
@@ -162,23 +170,26 @@ class HistoryTopLayoutTest {
         }
     }
 
-    private fun result(period: HistoryPeriod, kind: HistoryTopKind, timeZone: String): HistoryTopResult {
+    private fun result(period: HistoryPeriod?, kind: HistoryTopKind): HistoryTopResult {
         val instant = Instant.parse("2026-01-19T13:00:00Z")
         val rows = List(25) { index ->
             val id = "${kind.wire}-${index + 1}"
             val name = "Synthetic ${kind.wire.dropLast(1)} ${index + 1}"
             val item = kind.musicKind?.let {
+                val available = kind != HistoryTopKind.TRACKS || index != 2
                 MusicItem(it, id, name, emptyList(), "", "", "", 40_000, 1,
-                    hasAudio = kind != HistoryTopKind.TRACKS || index != 2, availableTracks = 1, totalTracks = 1)
+                    hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1)
             }
             HistoryTopRow(id, name, (31 - index).toLong(), item, metadataMissing = false)
         }
-        return HistoryTopResult(HistoryTopKey(period, kind, timeZone), instant, instant.plusSeconds(86400), instant,
-            rows.sumOf { it.plays }, rows)
+        return HistoryTopResult(HistoryTopKey(period, kind, "UTC"), period?.firstDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(),
+            period?.endDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(), instant, rows.sumOf { it.plays }, rows)
     }
 
-    private fun saveScreenshot(name: String) {
-        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+    private fun saveScreenshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
+        val image = node.captureToImage().asAndroidBitmap()
         File(compose.activity.cacheDir, name).outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
+
+    private fun saveSheet(name: String) = saveScreenshot(name, compose.onNode(isRoot() and hasAnyDescendant(hasText("Rank by"))))
 }

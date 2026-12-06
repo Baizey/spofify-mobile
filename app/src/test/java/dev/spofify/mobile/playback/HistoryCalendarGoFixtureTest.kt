@@ -8,10 +8,10 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -49,13 +49,8 @@ class HistoryCalendarGoFixtureTest {
                     userInfo == null && path.isEmpty() && query == null && fragment == null)
             }
             val expected = ready.getValue("historyCalendar").jsonObject
-            assertEquals("/api/me/history/v1/top", expected.string("topPath"))
-            assertEquals("/api/me/history/v1/preferences", expected.string("preferencesPath"))
-            val initial = expected.getValue("defaultPreferences").jsonObject
-            val utc = HistoryPreferences(initial.string("timeZone"), initial.number("revision"))
-            assertEquals(HistoryPreferences("UTC", 1), utc)
-            val accountZone = expected.string("timeZone")
-            assertEquals("America/New_York", accountZone)
+            val deviceZone = expected.string("timeZone")
+            assertEquals("America/New_York", deviceZone)
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
@@ -66,41 +61,40 @@ class HistoryCalendarGoFixtureTest {
                     val primaryRecent = RecentHistoryClient(primary.sessions, primary.grant.identity)
                     val recentBefore = checkNotNull(primaryRecent.read(primary.grant))
                     assertTrue(recentBefore.items.isNotEmpty())
-                    assertEquals(utc, primary.api.preferences(primary.grant))
-                    assertEquals(utc, other.api.preferences(other.grant))
                     val march = HistoryPeriod(2024, 3)
-                    val underUtc = primary.api.top(primary.grant, HistoryTopKey(march, HistoryTopKind.TRACKS, utc.timeZone))
+                    val underUtc = primary.api.top(primary.grant, HistoryTopKey(march, HistoryTopKind.TRACKS, "UTC"))
                     assertEquals(Instant.parse("2024-03-01T00:00:00Z"), underUtc.startAt)
-                    assertEquals(utc, primary.api.setTimeZone(primary.grant, "UTC", 1)) // no-op
-                    val zoned = HistoryPreferences(accountZone, 2)
-                    assertEquals(zoned, primary.api.setTimeZone(primary.grant, accountZone, 1))
-                    assertNull(primary.api.setTimeZone(primary.grant, "Asia/Tokyo", 1)) // stale; GET, never replay
-                    assertEquals(zoned, primary.api.preferences(primary.grant))
-                    assertEquals(utc, other.api.preferences(other.grant))
-                    val month = assertBucket(primary, expected, "month", march, accountZone, 6L)
+                    val offset = primary.api.top(primary.grant, HistoryTopKey(march, HistoryTopKind.TRACKS, "+05:30"))
+                    assertEquals(Instant.parse("2024-02-29T18:30:00Z"), offset.startAt)
+                    val month = assertBucket(primary, expected, "month", march, deviceZone, 6L)
                     assertEquals(Instant.parse("2024-03-01T05:00:00Z"), month.startAt)
                     assertEquals(Instant.parse("2024-04-01T04:00:00Z"), month.endAt)
                     assertNotEquals(underUtc.items.map { it.id to it.plays }, month.items.map { it.id to it.plays })
-                    assertBucket(primary, expected, "year", HistoryPeriod(2024), accountZone, 11L)
+                    assertBucket(primary, expected, "year", HistoryPeriod(2024), deviceZone, 11L)
                     assertBucket(other, expected, "otherMonth", march, "UTC", 2L)
                     assertBucket(other, expected, "otherYear", HistoryPeriod(2024), "UTC", 2L)
+                    val all = primary.api.top(primary.grant, HistoryTopKey(null, HistoryTopKind.TRACKS, deviceZone))
+                    assertEquals("all", all.key.wirePeriod)
+                    assertNull(all.startAt)
+                    assertNull(all.endAt)
+                    assertTrue(all.totalPlays > 11L)
                     val titled = month.items.filter { it.item != null }.groupBy { it.name }.values.single { it.size == 2 }
                     assertEquals(2, titled.map { it.id }.distinct().size)
                     assertEquals(setOf(true, false), titled.map { it.item!!.hasAudio }.toSet())
                     assertTrue(month.items.any { it.metadataMissing && it.item == null })
                     assertEquals(recentBefore, primaryRecent.read(primary.grant))
 
-                    val instant = Instant.parse("2026-01-01T04:30:00Z") // UTC January, still December for this account
-                    val source = CalendarHistorySource(primary.grant.identity, primary.sessions, clock = { instant })
-                    val selection = MutableStateFlow(TopSelection())
+                    val instant = Instant.parse("2026-01-01T04:30:00Z") // UTC January, still December on this device
+                    val source = CalendarHistorySource(primary.grant.identity, primary.sessions, clock = { instant }, deviceZone = { ZoneId.of(deviceZone) })
+                    val selection = MutableStateFlow(TopSelection(tab = HistoryTab.MONTH))
                     assertNull(source.snapshot(selection.value).result)
-                    val watch = scope.launch { source.watch(selection, emptyFlow()) }
+                    val watch = scope.launch { source.watch(selection) }
                     try {
                         val present = source.view(selection).first { it.result != null }
                         assertEquals(HistoryPeriod(2025, 12), present.period)
                         assertFalse(present.canGoLater)
                         assertEquals(0L, present.result?.totalPlays)
-                        selection.value = TopSelection(fixedPeriod = march)
+                        selection.value = TopSelection(tab = HistoryTab.MONTH, fixedPeriod = march)
                         val online = source.view(selection).first { it.result?.key?.period == march }
                         assertEquals(march, online.period)
                         assertEquals(month.items.map { it.id to it.plays }, online.result!!.items.map { it.id to it.plays })
