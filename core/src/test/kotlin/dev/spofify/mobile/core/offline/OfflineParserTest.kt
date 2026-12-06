@@ -22,6 +22,17 @@ class OfflineParserTest {
         assertEquals(album, parsed.collection.reference)
     }
 
+    @Test fun playlistManifestPreservesDisplayOnlyArtistCredits() {
+        val linked = """{"id":"artist","name":"Synthetic artist"}"""
+        val displayOnly = """{"id":"","name":"Guest credit"}"""
+        val valid = OfflineTestData.page().replace(linked, "$linked,$displayOnly")
+        val track = page(valid).items.single().track
+        assertEquals(listOf("artist", ""), track.artists.map { it.id })
+        assertEquals("Guest credit", track.catalogCopy().artists.last().name)
+        rejects { page(valid.replace(displayOnly, """{"id":" ","name":"Guest credit"}""")) }
+        rejects { page(valid.replace(displayOnly, """{"id":null,"name":"Guest credit"}""")) }
+    }
+
     @Test fun olderPlaylistPagesWithMissingAudioAreUnavailableRatherThanMalformed() {
         for (kind in listOf("manual", "derived")) {
             val prefix = OfflineTestData.page(ids = listOf("one", "one"), total = 3, next = "of1_more")
