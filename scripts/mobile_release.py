@@ -688,12 +688,12 @@ def main():
         options = sub.add_parser(command)
         options.add_argument("--version-code", required=True)
         options.add_argument("--version-name", required=True)
+        if command == "stage-unsigned":
+            options.add_argument("directory", type=Path)
         options.add_argument("apk", type=Path)
         if command in ("sign", "verify-apk"):
             options.add_argument("--cert-file", type=Path, default=CERT_FILE,
                                  help="Override for disposable-key tests only")
-        if command == "stage-unsigned":
-            options.add_argument("directory", type=Path)
         if command == "sign":
             options.add_argument("--unsigned", type=Path, required=True)
     args = parser.parse_args()

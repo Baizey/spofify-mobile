@@ -297,6 +297,13 @@ class PlanTest(GitTestCase):
 
 
 class ApkMetadataTest(unittest.TestCase):
+    def test_stage_unsigned_cli_takes_build_directory_before_output(self):
+        argv = ["mobile_release.py", "stage-unsigned", "--version-code", "12345",
+                "--version-name", "0.0.0-ci", "build/apk/release", "unsigned.apk"]
+        with patch.object(release.sys, "argv", argv), patch.object(release, "stage_unsigned") as stage:
+            release.main()
+        stage.assert_called_once_with(Path("build/apk/release"), Path("unsigned.apk"), 12345, "0.0.0-ci")
+
     def test_rejects_embedded_vcs_information(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / release.ASSET
