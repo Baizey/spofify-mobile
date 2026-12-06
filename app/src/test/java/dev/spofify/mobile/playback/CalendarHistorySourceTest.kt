@@ -82,6 +82,27 @@ class CalendarHistorySourceTest {
         assertEquals(HistoryPeriod(2025, 12), f.snapshot().period)
     }
 
+    @Test fun monthToPresentYearKeepsFollowingNewYearInTheAccountZone() = runTest {
+        val f = Fixture(this, Instant.parse("2026-01-01T04:59:00Z"))
+        f.serverPrefs = HistoryPreferences("America/New_York", 1)
+        f.selection.value = TopSelection(fixedPeriod = HistoryPeriod(2025, 11))
+        f.watch()
+        val currentMonth = requireNotNull(f.snapshot().currentMonth)
+        assertEquals(HistoryPeriod(2025, 12), currentMonth)
+        assertEquals(HistoryPeriod(2024), TopSelection(fixedPeriod = HistoryPeriod(2024, 11))
+            .changeUnit(HistoryUnit.YEAR, currentMonth).fixedPeriod)
+        f.selection.value = f.selection.value.changeUnit(HistoryUnit.YEAR, currentMonth)
+        runCurrent()
+        assertNull(f.selection.value.fixedPeriod)
+        assertEquals(HistoryPeriod(2025), f.requested.last().period)
+        f.instant = Instant.parse("2026-01-01T05:00:00Z")
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(HistoryPeriod(2026), f.snapshot().period)
+        assertEquals(HistoryPeriod(2026), f.requested.last().period)
+        assertFalse(f.snapshot().canGoLater)
+    }
+
     @Test fun historicalSelectionStaysPinnedAtRolloverAndWhenAccountZoneChanges() = runTest {
         val f = Fixture(this, Instant.parse("2026-03-01T04:30:00Z"))
         val fixed = HistoryPeriod(2024, 3)

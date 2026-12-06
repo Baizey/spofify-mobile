@@ -38,7 +38,7 @@ internal data class TopSelection(
         if (currentMonth == null) return copy(unit = target, fixedPeriod = null)
         val selected = period(currentMonth)
         val next = when {
-            target == HistoryUnit.YEAR -> HistoryPeriod(selected.year).takeIf { fixedPeriod != null }
+            target == HistoryUnit.YEAR -> HistoryPeriod(selected.year).takeIf { selected.year < currentMonth.year }
             selected.year == currentMonth.year -> null // latest month in the present year
             else -> HistoryPeriod(selected.year, 12) // latest month in the selected past year
         }
