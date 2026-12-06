@@ -90,14 +90,19 @@ class HistoryCalendarGoFixtureTest {
                     assertTrue(month.items.any { it.metadataMissing && it.item == null })
                     assertEquals(recentBefore, primaryRecent.read(primary.grant))
 
-                    val instant = Instant.parse("2024-04-01T03:59:59Z") // UTC April, still March for this account
+                    val instant = Instant.parse("2026-01-01T04:30:00Z") // UTC January, still December for this account
                     val source = CalendarHistorySource(primary.grant.identity, primary.sessions, clock = { instant })
                     val selection = MutableStateFlow(TopSelection())
                     assertNull(source.snapshot(selection.value).result)
                     val watch = scope.launch { source.watch(selection, emptyFlow()) }
                     try {
-                        val online = source.view(selection).first { it.result != null }
-                        assertEquals(march, online.current)
+                        val present = source.view(selection).first { it.result != null }
+                        assertEquals(HistoryPeriod(2025, 12), present.period)
+                        assertFalse(present.canGoLater)
+                        assertEquals(0L, present.result?.totalPlays)
+                        selection.value = TopSelection(fixedPeriod = march)
+                        val online = source.view(selection).first { it.result?.key?.period == march }
+                        assertEquals(march, online.period)
                         assertEquals(month.items.map { it.id to it.plays }, online.result!!.items.map { it.id to it.plays })
                         primary.sessions.setManualOffline(true)
                         assertNull(primary.sessions.onlineGrant.value)

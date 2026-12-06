@@ -35,13 +35,20 @@ data class HistoryPeriod(val year: Int, val month: Int? = null) {
     val wire: String get() = year.toString().padStart(4, '0') + (month?.let { "-${it.toString().padStart(2, '0')}" } ?: "")
     val firstDay: LocalDate get() = LocalDate.of(year, month ?: 1, 1)
     val endDay: LocalDate get() = if (month == null) firstDay.plusYears(1) else firstDay.plusMonths(1)
+    val earlierPeriods: Int get() = if (month == null) year - 1 else (year - 1) * 12 + month - 1
+
+    /** Offset 0 is the account's present; clamp to the first period accepted by the wire. */
+    fun earlierBy(offset: Int): HistoryPeriod {
+        val distance = offset.coerceIn(0, earlierPeriods)
+        if (month == null) return HistoryPeriod(year - distance)
+        val selected = YearMonth.of(year, month).minusMonths(distance.toLong())
+        return HistoryPeriod(selected.year, selected.monthValue)
+    }
 }
 
-fun historyPeriod(now: Instant, zone: String, unit: HistoryUnit, previous: Boolean): HistoryPeriod {
+fun historyPeriod(now: Instant, zone: String, unit: HistoryUnit, offset: Int = 0): HistoryPeriod {
     val local = YearMonth.from(now.atZone(ZoneId.of(zone)))
-    val month = if (previous && unit == HistoryUnit.MONTH) local.minusMonths(1) else local
-    val year = if (previous && unit == HistoryUnit.YEAR) local.year - 1 else month.year
-    return HistoryPeriod(year, month.monthValue.takeIf { unit == HistoryUnit.MONTH })
+    return HistoryPeriod(local.year, local.monthValue.takeIf { unit == HistoryUnit.MONTH }).earlierBy(offset)
 }
 
 data class HistoryTopKey(val period: HistoryPeriod, val kind: HistoryTopKind, val timeZone: String)

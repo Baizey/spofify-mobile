@@ -8,16 +8,21 @@ class CalendarHistoryTest {
     @Test fun periodsFollowTheAccountAcrossMonthAndYearBoundaries() {
         val boundary = Instant.parse("2026-03-01T08:00:00Z")
         val zone = "America/Los_Angeles"
-        assertEquals("2026-03", historyPeriod(boundary.minusNanos(1), "UTC", HistoryUnit.MONTH, false).wire)
-        assertEquals("2026-02", historyPeriod(boundary.minusNanos(1), zone, HistoryUnit.MONTH, false).wire)
-        assertEquals("2026-03", historyPeriod(boundary, zone, HistoryUnit.MONTH, false).wire)
-        assertEquals("2026-03", historyPeriod(boundary.plusNanos(1), zone, HistoryUnit.MONTH, false).wire)
-        assertEquals("2026-02", historyPeriod(boundary, zone, HistoryUnit.MONTH, true).wire)
+        assertEquals("2026-03", historyPeriod(boundary.minusNanos(1), "UTC", HistoryUnit.MONTH).wire)
+        assertEquals("2026-02", historyPeriod(boundary.minusNanos(1), zone, HistoryUnit.MONTH).wire)
+        assertEquals("2026-03", historyPeriod(boundary, zone, HistoryUnit.MONTH).wire)
+        assertEquals("2026-03", historyPeriod(boundary.plusNanos(1), zone, HistoryUnit.MONTH).wire)
+        assertEquals("2026-01", historyPeriod(boundary, zone, HistoryUnit.MONTH, 2).wire)
+        assertEquals("2025-12", historyPeriod(boundary, zone, HistoryUnit.MONTH, 3).wire)
+        assertEquals("2024-03", historyPeriod(boundary, zone, HistoryUnit.MONTH, 24).wire)
         val newYear = Instant.parse("2026-01-01T00:01:00Z")
-        assertEquals("2026", historyPeriod(newYear, "UTC", HistoryUnit.YEAR, false).wire)
-        assertEquals("2025", historyPeriod(newYear, zone, HistoryUnit.YEAR, false).wire)
-        assertEquals("2024", historyPeriod(newYear, zone, HistoryUnit.YEAR, true).wire)
-        assertEquals("0001-01", HistoryPeriod(1, 1).wire)
+        assertEquals("2026-01", historyPeriod(newYear, "UTC", HistoryUnit.MONTH).wire)
+        assertEquals("2025-12", historyPeriod(newYear, zone, HistoryUnit.MONTH).wire)
+        assertEquals("2026", historyPeriod(newYear, "UTC", HistoryUnit.YEAR).wire)
+        assertEquals("2025", historyPeriod(newYear, zone, HistoryUnit.YEAR).wire)
+        assertEquals("2023", historyPeriod(newYear, zone, HistoryUnit.YEAR, 2).wire)
+        assertEquals("0001-01", historyPeriod(newYear, zone, HistoryUnit.MONTH, Int.MAX_VALUE).wire)
+        assertEquals("2025", historyPeriod(newYear, zone, HistoryUnit.YEAR, -1).wire)
         assertThrows(IllegalArgumentException::class.java) { HistoryPeriod(9999) }
     }
 

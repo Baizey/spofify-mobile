@@ -36,11 +36,71 @@ class CalendarHistorySourceTest {
         val requestCount = f.requested.size
         assertEquals(TopStatus.OFFLINE, f.snapshot().status)
         assertEquals(0L, f.snapshot().result?.totalPlays)
-        f.selection.value = TopSelection(previous = true)
+        f.selection.value = TopSelection(fixedPeriod = HistoryPeriod(2026, 1))
         runCurrent()
         assertNull(f.snapshot().result)
         assertEquals(requestCount, f.requested.size)
         assertEquals(2, f.reads)
+    }
+
+    @Test fun periodControlsReachArbitraryMonthsAndYearsAndStopAtAccountPresent() = runTest {
+        val f = Fixture(this, Instant.parse("2026-01-01T04:30:00Z"))
+        f.serverPrefs = HistoryPreferences("America/New_York", 1)
+        f.watch()
+        fun step(earlier: Boolean) {
+            val view = f.snapshot()
+            f.selection.value = view.selection.move(earlier, requireNotNull(view.currentMonth))
+            runCurrent()
+        }
+        fun unit(target: HistoryUnit) {
+            val view = f.snapshot()
+            f.selection.value = view.selection.changeUnit(target, view.currentMonth)
+            runCurrent()
+        }
+        assertEquals(HistoryPeriod(2025, 12), f.snapshot().period)
+        assertFalse(f.snapshot().canGoLater)
+        step(earlier = false)
+        assertEquals(1, f.requested.size)
+        repeat(2) { step(earlier = true) }
+        assertEquals(HistoryPeriod(2025, 10), f.requested.last().period)
+        assertTrue(f.snapshot().canGoLater)
+        unit(HistoryUnit.YEAR)
+        assertEquals(HistoryPeriod(2025), f.requested.last().period)
+        repeat(2) { step(earlier = true) }
+        assertEquals(HistoryPeriod(2023), f.requested.last().period)
+        unit(HistoryUnit.MONTH)
+        assertEquals(HistoryPeriod(2023, 12), f.requested.last().period)
+        repeat(9) { step(earlier = true) }
+        assertEquals(HistoryPeriod(2023, 3), f.requested.last().period)
+        unit(HistoryUnit.YEAR)
+        assertEquals(HistoryPeriod(2023), f.requested.last().period)
+        repeat(3) { step(earlier = false) }
+        assertEquals(HistoryPeriod(2025), f.snapshot().period)
+        assertNull(f.selection.value.fixedPeriod)
+        assertFalse(f.snapshot().canGoLater)
+        unit(HistoryUnit.MONTH)
+        assertEquals(HistoryPeriod(2025, 12), f.snapshot().period)
+    }
+
+    @Test fun historicalSelectionStaysPinnedAtRolloverAndWhenAccountZoneChanges() = runTest {
+        val f = Fixture(this, Instant.parse("2026-03-01T04:30:00Z"))
+        val fixed = HistoryPeriod(2024, 3)
+        f.serverPrefs = HistoryPreferences("America/New_York", 1)
+        f.selection.value = TopSelection(fixedPeriod = fixed)
+        f.watch()
+        assertEquals(HistoryPeriod(2026, 2), f.snapshot().currentMonth)
+        assertEquals(fixed, f.requested.single().period)
+        f.instant = Instant.parse("2026-04-01T03:59:59Z")
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(HistoryPeriod(2026, 3), f.snapshot().currentMonth)
+        assertEquals(fixed, f.snapshot().period)
+        assertEquals(1, f.requested.size)
+        f.edits.emit(HistoryZoneEdit("UTC", f.serverPrefs))
+        runCurrent()
+        assertEquals(HistoryPeriod(2026, 4), f.snapshot().currentMonth)
+        assertEquals(fixed, f.snapshot().period)
+        assertEquals(HistoryTopKey(fixed, HistoryTopKind.TRACKS, "UTC"), f.requested.last())
     }
 
     @Test fun knownClearCancelsAnInFlightReadAndInvalidatesAcrossKinds() = runTest {
@@ -139,7 +199,8 @@ class CalendarHistorySourceTest {
         runCurrent()
     }
 
-    private class Fixture(private val test: TestScope) : HistoryCalendarApi {
+    private class Fixture(private val test: TestScope,
+        var instant: Instant = Instant.parse("2026-03-01T04:30:00Z")) : HistoryCalendarApi {
         val origin = "https://history.example"
         private val summary = SessionSummary("one", "Listener", "user", "csrf-one")
         private val store = StoredSession(origin, "__Host-spofify_session=one; Path=/; Secure; HttpOnly", summary, null)
@@ -165,7 +226,6 @@ class CalendarHistorySourceTest {
             override fun write(enabled: Boolean) = Unit
         })
         val source: CalendarHistorySource
-        private val instant = Instant.parse("2026-03-01T04:30:00Z")
         val selection = MutableStateFlow(TopSelection())
         val edits = MutableSharedFlow<HistoryZoneEdit>(extraBufferCapacity = 1)
         val requested = mutableListOf<HistoryTopKey>()

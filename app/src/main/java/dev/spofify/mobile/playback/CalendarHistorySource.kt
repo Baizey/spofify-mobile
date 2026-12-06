@@ -13,9 +13,38 @@ import kotlinx.coroutines.flow.*
 
 internal data class TopSelection(
     val unit: HistoryUnit = HistoryUnit.MONTH,
-    val previous: Boolean = false,
+    val fixedPeriod: HistoryPeriod? = null, // null follows the account's present; past choices are absolute
     val kind: HistoryTopKind = HistoryTopKind.TRACKS,
-)
+) {
+    init { require(fixedPeriod == null || (fixedPeriod.month != null) == (unit == HistoryUnit.MONTH)) }
+
+    fun currentPeriod(currentMonth: HistoryPeriod) = if (unit == HistoryUnit.MONTH) currentMonth else currentMonth.copy(month = null)
+
+    fun period(currentMonth: HistoryPeriod): HistoryPeriod {
+        val current = currentPeriod(currentMonth)
+        return fixedPeriod?.takeIf { it.earlierPeriods <= current.earlierPeriods } ?: current
+    }
+
+    fun move(earlier: Boolean, currentMonth: HistoryPeriod): TopSelection {
+        val current = currentPeriod(currentMonth)
+        val distance = current.earlierPeriods - period(currentMonth).earlierPeriods
+        val target = (distance + if (earlier) 1 else -1).coerceIn(0, current.earlierPeriods)
+        if (target == distance) return this
+        return copy(fixedPeriod = current.earlierBy(target).takeIf { target != 0 })
+    }
+
+    fun changeUnit(target: HistoryUnit, currentMonth: HistoryPeriod?): TopSelection {
+        if (unit == target) return this
+        if (currentMonth == null) return copy(unit = target, fixedPeriod = null)
+        val selected = period(currentMonth)
+        val next = when {
+            target == HistoryUnit.YEAR -> HistoryPeriod(selected.year).takeIf { fixedPeriod != null }
+            selected.year == currentMonth.year -> null // latest month in the present year
+            else -> HistoryPeriod(selected.year, 12) // latest month in the selected past year
+        }
+        return copy(unit = target, fixedPeriod = next)
+    }
+}
 
 internal data class HistoryZoneEdit(val timeZone: String, val expected: HistoryPreferences)
 internal enum class TopStatus { LOADING, OFFLINE, UNAVAILABLE, READY }
@@ -23,13 +52,16 @@ internal enum class HistoryZoneNotice { CHANGED_ELSEWHERE, NOT_CONFIRMED }
 internal data class CalendarHistoryView(
     val selection: TopSelection,
     val preferences: HistoryPreferences? = null,
-    val current: HistoryPeriod? = null,
-    val previous: HistoryPeriod? = null,
+    val currentMonth: HistoryPeriod? = null,
+    val period: HistoryPeriod? = null,
     val result: HistoryTopResult? = null,
     val status: TopStatus = TopStatus.LOADING,
     val canChangeZone: Boolean = false,
     val zoneNotice: HistoryZoneNotice? = null,
-)
+) {
+    val canGoEarlier: Boolean get() = (period?.earlierPeriods ?: 0) > 0
+    val canGoLater: Boolean get() = currentMonth?.let { period != selection.currentPeriod(it) } == true
+}
 
 /** Owned by one exact account, independent of Recent, with a resumed Top screen as its only reader. */
 internal class CalendarHistorySource(
@@ -66,11 +98,9 @@ internal class CalendarHistorySource(
         if (!sessions.isCurrent(identity)) return CalendarHistoryView(selected, status = TopStatus.OFFLINE)
         val online = grant?.identity == identity
         val zone = saved.preferences?.timeZone
-        val current = zone?.let { period(instant, it, selected.unit, false) }
-        val previous = zone?.let { period(instant, it, selected.unit, true) }
-        val key = zone?.let { timeZone ->
-            (if (selected.previous) previous else current)?.let { HistoryTopKey(it, selected.kind, timeZone) }
-        }
+        val currentMonth = zone?.let { accountMonth(instant, it) }
+        val selectedPeriod = currentMonth?.let(selected::period)
+        val key = zone?.let { timeZone -> selectedPeriod?.let { HistoryTopKey(it, selected.kind, timeZone) } }
         val result = saved.results[key]
         val status = when {
             !online -> TopStatus.OFFLINE
@@ -78,7 +108,7 @@ internal class CalendarHistorySource(
             result != null -> TopStatus.READY
             else -> TopStatus.LOADING
         }
-        return CalendarHistoryView(selected, saved.preferences, current, previous, result, status,
+        return CalendarHistoryView(selected, saved.preferences, currentMonth, selectedPeriod, result, status,
             online && saved.writable, saved.zoneNotice)
     }
 
@@ -131,6 +161,7 @@ internal class CalendarHistorySource(
                 state.update { it.copy(preferencesUnavailable = true, writable = false) }
             }
         }
+        sessions.publishIfCurrent(grant) { state.update { it.copy(zoneNotice = null) } }
         refreshPreferences()
         launch {
             combine(state, selection, now, confirmed) { saved, selected, instant, ready ->
@@ -196,12 +227,12 @@ internal class CalendarHistorySource(
 
     private fun request(saved: Saved, selected: TopSelection, instant: Instant): Request? {
         val preferences = saved.preferences ?: return null
-        val period = period(instant, preferences.timeZone, selected.unit, selected.previous) ?: return null
+        val period = accountMonth(instant, preferences.timeZone)?.let(selected::period) ?: return null
         return Request(preferences, HistoryTopKey(period, selected.kind, preferences.timeZone), saved.clearGeneration)
     }
 
-    private fun period(now: Instant, zone: String, unit: HistoryUnit, previous: Boolean) =
-        runCatching { historyPeriod(now, zone, unit, previous) }.getOrNull()
+    private fun accountMonth(now: Instant, zone: String) =
+        runCatching { historyPeriod(now, zone, HistoryUnit.MONTH) }.getOrNull()
 
     private suspend fun <T> guardedRead(read: suspend () -> T): T? {
         repeat(2) { attempt ->
@@ -223,7 +254,7 @@ internal class CalendarHistorySource(
     }
 
     private companion object {
-        const val MAX_BUCKETS = 16 // two relative periods, two units, four kinds; bounded as periods roll over
+        const val MAX_BUCKETS = 16 // arbitrary periods; keep only the most recently fetched exact keys
     }
 }
 

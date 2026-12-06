@@ -18,7 +18,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -26,7 +28,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -50,9 +54,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 private val gutter get() = MusicRowGeometry.EDGE_GUTTER.dp
 private val selectionSaver = listSaver<MutableStateFlow<TopSelection>, Any>(
-    save = { listOf(it.value.unit.name, it.value.previous, it.value.kind.name) },
-    restore = { MutableStateFlow(TopSelection(HistoryUnit.valueOf(it[0] as String), it[1] as Boolean,
-        HistoryTopKind.valueOf(it[2] as String))) },
+    save = { state -> state.value.let { listOf(it.unit.name, it.kind.name, it.fixedPeriod?.year ?: 0, it.fixedPeriod?.month ?: 0) } },
+    restore = {
+        val year = it[2] as Int
+        val month = (it[3] as Int).takeUnless { value -> value == 0 }
+        MutableStateFlow(TopSelection(HistoryUnit.valueOf(it[0] as String),
+            if (year == 0) null else HistoryPeriod(year, month), HistoryTopKind.valueOf(it[1] as String)))
+    },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,7 +114,7 @@ private fun CalendarTop(
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 10.dp))
             }
             TopStatus.UNAVAILABLE -> item("unavailable") { HistoryStatus(if (result == null) "Top unavailable" else "Couldn’t update Top") }
-            TopStatus.OFFLINE -> if (result == null) item("offline") { HistoryStatus("Top not saved for this period") }
+            TopStatus.OFFLINE -> if (result == null) item("offline") { HistoryStatus("Top not available offline") }
             TopStatus.READY -> Unit
         }
         if (result != null) {
@@ -138,16 +146,24 @@ private fun CalendarTop(
 private fun TopFilters(view: CalendarHistoryView, locale: Locale, choose: (TopSelection) -> Unit, openZone: () -> Unit) {
     val selected = view.selection
     val month = selected.unit == HistoryUnit.MONTH
-    val current = remember(view.current, locale, month) { view.current?.label(locale) ?: if (month) "This month" else "This year" }
-    val previous = remember(view.previous, locale, month) { view.previous?.label(locale) ?: if (month) "Previous month" else "Previous year" }
+    val title = remember(view.period, locale, month) { view.period?.label(locale) ?: if (month) "This month" else "This year" }
+    val unit = if (month) "month" else "year"
     Column(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 4.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HistoryFilter(if (month) "Month" else "Year", "Calendar unit", HistoryUnit.entries, selected.unit,
-                { if (it == HistoryUnit.MONTH) "Month" else "Year" }) { choose(selected.copy(unit = it)) }
-            HistoryFilter(if (selected.previous) previous else current, "Period", listOf(false, true), selected.previous,
-                { if (it) previous else current }) { choose(selected.copy(previous = it)) }
+                { if (it == HistoryUnit.MONTH) "Month" else "Year" }) { choose(selected.changeUnit(it, view.currentMonth)) }
             HistoryFilter(selected.kind.label(), "Rank by", HistoryTopKind.entries, selected.kind,
                 HistoryTopKind::label) { choose(selected.copy(kind = it)) }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PeriodStep(earlier = true, "Previous $unit", view.canGoEarlier) {
+                view.currentMonth?.let { choose(selected.move(earlier = true, it)) }
+            }
+            Text(title, Modifier.weight(1f).padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            PeriodStep(earlier = false, "Next $unit", view.canGoLater) {
+                view.currentMonth?.let { choose(selected.move(earlier = false, it)) }
+            }
         }
         view.preferences?.let { preferences ->
             TextButton(onClick = openZone, enabled = view.canChangeZone, contentPadding = PaddingValues(horizontal = 0.dp),
@@ -157,13 +173,24 @@ private fun TopFilters(view: CalendarHistoryView, locale: Locale, choose: (TopSe
 }
 
 @Composable
+private fun PeriodStep(earlier: Boolean, description: String, enabled: Boolean, onClick: () -> Unit) {
+    val pointsLeft = earlier != (LocalLayoutDirection.current == LayoutDirection.Rtl)
+    IconButton(onClick, Modifier.size(48.dp), enabled = enabled) {
+        SpofifyIcon(SpofifyGlyph.Down, description, Modifier.rotate(if (pointsLeft) 90f else -90f))
+    }
+}
+
+@Composable
 private fun <T> HistoryFilter(value: String, description: String, choices: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-            Text("$value ▾", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clearAndSetSemantics { contentDescription = "$description: $value" })
+            Row(Modifier.clearAndSetSemantics { contentDescription = "$description: $value" },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(16.dp))
+            }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.selectableGroup()) {
             choices.forEach { choice ->
