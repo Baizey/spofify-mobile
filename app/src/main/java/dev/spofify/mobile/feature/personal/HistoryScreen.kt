@@ -63,21 +63,28 @@ private val selectionSaver = listSaver<MutableStateFlow<TopSelection>, Any>(
     },
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HistoryScreen(
     personal: AccountPersonalSource, loader: ImageLoader, playback: AppPlayback?, visible: Boolean, navigate: NavigateMusic,
 ) {
     var top by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(saver = selectionSaver) { MutableStateFlow(TopSelection()) }
+    HistoryTabs(top, onSelectTop = { top = it }) {
+        if (top) CalendarTop(personal.calendarHistory, selection, loader, visible, navigate)
+        else RecentScreen(personal, loader, playback, navigate)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun HistoryTabs(top: Boolean, onSelectTop: (Boolean) -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.padding(horizontal = gutter)) { PageTitle("History") }
         PrimaryTabRow(selectedTabIndex = if (top) 1 else 0) {
-            Tab(selected = !top, onClick = { top = false }, text = { Text("Recent") })
-            Tab(selected = top, onClick = { top = true }, text = { Text("Top") })
+            Tab(selected = !top, onClick = { onSelectTop(false) }, text = { Text("Recent") })
+            Tab(selected = top, onClick = { onSelectTop(true) }, text = { Text("Top") })
         }
-        if (top) CalendarTop(personal.calendarHistory, selection, loader, visible, navigate)
-        else RecentScreen(personal, loader, playback, navigate)
+        content()
     }
 }
 
@@ -96,15 +103,28 @@ private fun CalendarTop(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { source.watch(selection, edits) }
     }
     LaunchedEffect(view.canChangeZone) { if (!view.canChangeZone) chooseZone = null }
+    CalendarTopContent(view, loader, choose = { selection.value = it }, openZone = { chooseZone = view.preferences }, navigate = navigate)
+    chooseZone?.let { expected ->
+        HistoryZonePicker(expected.timeZone, onDismiss = { chooseZone = null }) { zone ->
+            chooseZone = null
+            edits.tryEmit(HistoryZoneEdit(zone, expected))
+        }
+    }
+}
+
+@Composable
+internal fun CalendarTopContent(
+    view: CalendarHistoryView, loader: ImageLoader, choose: (TopSelection) -> Unit, openZone: () -> Unit,
+    navigate: NavigateMusic,
+) {
     val locale = LocalConfiguration.current.locales[0]
-    val choose: (TopSelection) -> Unit = { selection.value = it }
     val result = view.result
     val selected = view.selection
     val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val playCount: (Long) -> String = { "${count.format(it)} ${if (it == 1L) "play" else "plays"}" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
         item("filters") {
-            TopFilters(view, locale, choose) { chooseZone = view.preferences }
+            TopFilters(view, locale, choose, openZone)
         }
         view.zoneNotice?.let { notice -> item("zone-notice") {
             HistoryStatus(if (notice == HistoryZoneNotice.CHANGED_ELSEWHERE) "Time zone changed elsewhere" else "Time zone change not confirmed")
@@ -131,12 +151,6 @@ private fun CalendarTop(
                 } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
                     playCount(row.plays), selected.kind.musicKind)
             }
-        }
-    }
-    chooseZone?.let { expected ->
-        HistoryZonePicker(expected.timeZone, onDismiss = { chooseZone = null }) { zone ->
-            chooseZone = null
-            edits.tryEmit(HistoryZoneEdit(zone, expected))
         }
     }
 }
@@ -175,8 +189,8 @@ private fun TopFilters(view: CalendarHistoryView, locale: Locale, choose: (TopSe
 @Composable
 private fun PeriodStep(earlier: Boolean, description: String, enabled: Boolean, onClick: () -> Unit) {
     val pointsLeft = earlier != (LocalLayoutDirection.current == LayoutDirection.Rtl)
-    IconButton(onClick, Modifier.size(48.dp), enabled = enabled) {
-        SpofifyIcon(SpofifyGlyph.Down, description, Modifier.rotate(if (pointsLeft) 90f else -90f))
+    IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = description }, enabled = enabled) {
+        SpofifyIcon(SpofifyGlyph.Down, null, Modifier.rotate(if (pointsLeft) 90f else -90f))
     }
 }
 
@@ -184,9 +198,10 @@ private fun PeriodStep(earlier: Boolean, description: String, enabled: Boolean, 
 private fun <T> HistoryFilter(value: String, description: String, choices: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.heightIn(min = 48.dp),
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.heightIn(min = 48.dp)
+            .semantics { contentDescription = "$description: $value" },
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(Modifier.clearAndSetSemantics { contentDescription = "$description: $value" },
+            Row(Modifier.clearAndSetSemantics { },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(16.dp))
@@ -202,7 +217,7 @@ private fun <T> HistoryFilter(value: String, description: String, choices: List<
 }
 
 @Composable
-private fun HistoryZonePicker(current: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+internal fun HistoryZonePicker(current: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val matches = remember(query, current) {
         (listOf(current) + historyTimeZones.filterNot { it == current })
