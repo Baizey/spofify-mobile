@@ -552,6 +552,19 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun coalescedPlayAndClearStillEstablishAnEmptyOfflineView() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
+        assertNull(state.value.items)
+        val play = recentRow("briefly-listed", "track", "100000003")
+        f.source.replica.receiveChange(PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, play)))))
+        f.source.replica.receiveChange(PersonalChange(recent = RecentChange(removed = listOf(RecentKey(play.id)))))
+        runCurrent()
+        assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
+    }
+
     private fun recentRow(eventId: String, trackId: String, fraction: String) = PersonalHistoryEntry(
         eventId, "2026-01-01T00:00:00.${fraction}Z", PersonalTrack("track", trackId, "Song", true, PersonalCoverage(1, 1, 1)))
 

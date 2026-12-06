@@ -35,7 +35,7 @@ internal class RecentHistorySource(
 
     private val recent = replica.snapshots.distinctUntilChanged { a, b ->
         a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
-            (a.recentAt == null) == (b.recentAt == null)
+            a.historyReset == b.historyReset && (a.recentAt == null) == (b.recentAt == null)
     }
     val view = combine(recent,
         replica.view.map { LegacyStatus(it.ready, it.connected, it.personalUnavailable) }.distinctUntilChanged(),
