@@ -1,17 +1,21 @@
 package dev.spofify.mobile.core.offline
 
 import dev.spofify.mobile.core.auth.*
+import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.http.OkHttpAuthApi
 import dev.spofify.mobile.core.http.TransientAudioLoadFailure
+import dev.spofify.mobile.core.http.VersionedAudioTimeouts
 import dev.spofify.mobile.core.origin.ServerOrigin
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
+import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 class OfflineClientTest {
@@ -216,6 +220,62 @@ class OfflineClientTest {
                 assertNull(request.getHeader("Range"))
             }
             assertEquals(3, server.requestCount)
+        }
+    }
+
+    private suspend fun versionedAudioFixture(
+        protocol: Protocol,
+        timeouts: VersionedAudioTimeouts,
+        block: suspend (MockWebServer, suspend () -> AudioStream) -> Unit,
+    ) {
+        MockWebServer().use { server ->
+            server.protocols = listOf(protocol)
+            server.start()
+            val client = OkHttpAuthApi.defaultClient().newBuilder().protocols(listOf(protocol))
+                .readTimeout(750, TimeUnit.MILLISECONDS).build()
+            val api = OkHttpAuthApi(ServerOrigin.parse(server.url("/").toString()), client, timeouts)
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            try {
+                block(server) {
+                    api.versionedAudio(media, "spofify_session=fixture-token; Path=/; HttpOnly",
+                        FeatureAuthority(Any()) { true }) { _, _ -> }
+                }
+            } finally {
+                api.cancel()
+                client.connectionPool.evictAll(); client.dispatcher.executorService.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun versionedAudioAllowsSlowHeadersButRestoresStreamStallTimeoutOnBothProtocols() = runBlocking {
+        for (protocol in listOf(Protocol.HTTP_1_1, Protocol.H2_PRIOR_KNOWLEDGE)) {
+            versionedAudioFixture(protocol, VersionedAudioTimeouts(headersMs = 4_000)) { server, open ->
+                val tag = "\"sha256:${OfflineTestData.hash}\""
+                val body = "x".repeat(123)
+                fun audio() = MockResponse().setHeader("ETag", tag).setBody(body)
+                server.enqueue(audio().setHeadersDelay(1_500, TimeUnit.MILLISECONDS))
+                assertEquals(body, open().use { it.input.readBytes().decodeToString() })
+
+                server.enqueue(audio().setBodyDelay(1_500, TimeUnit.MILLISECONDS))
+                open().use { stream ->
+                    assertTrue("$protocol should restore the 750ms stream stall timeout",
+                        runCatching { stream.input.read() }.exceptionOrNull() is SocketTimeoutException)
+                }
+                assertEquals(2, server.requestCount)
+            }
+        }
+    }
+
+    @Test fun versioned503ErrorTrickleCannotOutliveItsAbsoluteDeadlineOnEitherProtocol() = runBlocking {
+        for (protocol in listOf(Protocol.HTTP_1_1, Protocol.H2_PRIOR_KNOWLEDGE)) {
+            versionedAudioFixture(protocol, VersionedAudioTimeouts(errorBodyMs = 200)) { server, open ->
+                server.enqueue(json(goMediaTimeout, 503).throttleBody(16, 100, TimeUnit.MILLISECONDS))
+                // A missing deadline would preserve the entire timeout envelope as an OfflineException.
+                val failure = runCatching { open().close() }.exceptionOrNull()
+                assertTrue("$protocol should discard the timed-out error body",
+                    failure is AuthFailure && failure.kind == AuthFailure.Kind.UNAVAILABLE)
+                assertEquals(1, server.requestCount)
+            }
         }
     }
 

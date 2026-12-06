@@ -36,6 +36,7 @@ class OkHttpAuthApiFactory : AuthApiFactory {
 internal class OkHttpAuthApi(
     override val origin: ServerOrigin,
     private val client: OkHttpClient = defaultClient(),
+    versionedAudioTimeouts: VersionedAudioTimeouts = VersionedAudioTimeouts(),
 ) : AuthApi, FeatureTransport {
     private val json = Json { ignoreUnknownKeys = true }
     private val calls = ConcurrentHashMap.newKeySet<Call>()
@@ -71,16 +72,21 @@ internal class OkHttpAuthApi(
                 val versionedAudio = request.tag(OriginMediaTransport.VersionedAudioRead::class.java) != null
                 val rejected = response.use {
                     val retryAfterMs = it.headers.retryAfterMs()
-                    if (it.code == 503 && (boundedJson || versionedAudio && retryAfterMs == null))
+                    val readVersionedError = it.code == 503 && versionedAudio && retryAfterMs == null
+                    if (readVersionedError || it.code == 503 && boundedJson) {
+                        if (readVersionedError) {
+                            // An absolute deadline caps trickle reads as well as a completely silent body.
+                            it.body.source().timeout().deadline(versionedAudioTimeouts.errorBodyMs.toLong(), TimeUnit.MILLISECONDS)
+                        }
                         featureErrorResponse(it, artwork = false)
-                    else FeatureResponse(it.code, byteArrayOf(), null, retryAfterMs)
+                    } else FeatureResponse(it.code, byteArrayOf(), null, retryAfterMs)
                 }
                 throw ReadStatus(rejected)
             }
             response
         }.build()
 
-    private val media = OriginMediaTransport(origin, readClient, ::cookieHeader, ::renewedCookie)
+    private val media = OriginMediaTransport(origin, readClient, ::cookieHeader, ::renewedCookie, versionedAudioTimeouts)
 
     override suspend fun socket(
         cookie: String, hello: String, authority: FeatureAuthority, onHeaders: (Int, String?) -> Unit,
