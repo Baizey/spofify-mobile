@@ -6,6 +6,10 @@ import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
 import dev.spofify.mobile.core.offline.*
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.feature.personal.PlaylistDetailState
+import dev.spofify.mobile.feature.personal.PlaylistSong
+import dev.spofify.mobile.feature.personal.activatePlaylistRow
+import dev.spofify.mobile.feature.personal.canQueuePlaylistRow
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -36,7 +40,7 @@ class AccountPersonalGoFixtureTest {
         val executable = System.getenv("SPOFIFY_GO_FIXTURE_BIN")
         assumeTrue("Run scripts/test-current-go-offline.sh to build the pinned fixture", !executable.isNullOrEmpty())
         val fixtureRoot = Files.createDirectory(folder.root.toPath().resolve("go"),
-            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath()
         val errors = File(folder.root, "go-stderr")
         val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
         val revision = requireNotNull(System.getenv("SPOFIFY_GO_FIXTURE_REVISION"))
@@ -49,7 +53,7 @@ class AccountPersonalGoFixtureTest {
             var verified = false
             try {
                 val ready = Json.parseToJsonElement(checkNotNull(process.inputStream.bufferedReader().readLine()) {
-                    "Pinned Go fixture exited before its ready descriptor"
+                    "Pinned Go fixture exited before its ready descriptor: ${errors.readText().trim()}"
                 }).jsonObject
                 fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
                 assertEquals("ready", ready.string("event"))
@@ -104,15 +108,18 @@ class AccountPersonalGoFixtureTest {
                         AccountPersonalSource(cacheDir, identity, sessions, scope, replica = AccountPersonalReplica(clock),
                             monotonicMs = { System.nanoTime() / 1_000_000 }, wantedOfflinePlaylists = { wanted })
                     }
+                    val audio = object : AudioExecutor {
+                        override val observations = emptyFlow<AudioObservation>()
+                        override fun facts() = AudioFacts()
+                        override fun pause() = Unit
+                        override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = AudioResult.OK
+                        override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+                            desiredPlaying: Boolean, isAuthorized: () -> Boolean) = AudioResult.OK
+                    }
                     val channel = withContext(looper) {
-                        AccountChannel(sessions.playbackTransport(identity), object : AudioExecutor {
-                            override val observations = emptyFlow<AudioObservation>()
-                            override fun facts() = AudioFacts()
-                            override fun pause() = Unit
-                            override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = AudioResult.OK
-                            override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-                                desiredPlaying: Boolean, isAuthorized: () -> Boolean) = AudioResult.OK
-                        }, scope).also {
+                        AccountChannel(sessions.playbackTransport(identity), audio, scope,
+                            canPlaySharedPlaylist = source.replica::canPlaySharedPlaylist,
+                            canRevalidateManualOccurrence = source.replica::canRevalidateManualOccurrence).also {
                             source.attach(it)
                             it.connect("Android JVM fixture", "fixture-jvm", grant)
                         }
@@ -144,6 +151,43 @@ class AccountPersonalGoFixtureTest {
                         assertTrue(channel.playTrack(reference, context))
                     }
                     channel.state.first { it.current?.let { row -> row.entryId == chosen.id && isPublishedQueueKey(row.key) } == true }
+
+                    // Model the available playback socket preceding its personal snapshot. Cached
+                    // membership (including duplicate IDs) already exists, but live personal edits
+                    // and downloads are not confirmed. No local audio has been downloaded yet.
+                    val cachedFirst = completeRows.first()
+                    withContext(looper) {
+                        source.attach(null)
+                        val view = source.replica.view.value
+                        assertFalse(view.connected)
+                        assertFalse(source.replica.canPlaySharedPlaylist(complete))
+                        assertTrue(PlayerPresentation(channel.state.value).onlineReady)
+                        val cachedRows = view.details.getValue(complete).rows.map {
+                            PlaylistSong(it.id, it.position, it.track, entryId = it.id)
+                        }
+                        val state = PlaylistDetailState(view.playlists.single { it.id == complete }, cachedRows, context,
+                            canRevalidateOnlineRow = complete in view.revalidatableManualPlaylistIds)
+                        val onlinePlayer = PlayerPresentation(channel.state.value)
+                        assertNull(activatePlaylistRow(state, cachedRows.first(), onlinePlayer,
+                            downloaded = false, play = channel::playTrack, openDetails = { error("Not a playback submission") }))
+                        assertTrue(canQueuePlaylistRow(state, cachedRows[1], onlinePlayer, downloaded = false))
+                        assertFalse(channel.playCollection(context))
+                        assertFalse(channel.playCollection(context, shuffle = true))
+                        assertFalse(channel.queueCollection(context))
+                        assertFalse(channel.playTrack(reference.copy(entryId = "not-a-cached-entry"), context))
+                    }
+                    channel.state.first { it.current?.let { row -> row.entryId == cachedFirst.id && isPublishedQueueKey(row.key) } == true }
+                    assertEquals(completeRows.map { it.id }, channel.state.value.queue.map { it.entryId })
+                    sessions.audio(identity, cachedFirst.track.id, 0, 4).use {
+                        assertEquals("RIFF", it.input.readNBytes(4).decodeToString())
+                    }
+                    withContext(looper) { assertTrue(channel.queueTrack(reference, context)) }
+                    channel.state.first { view -> view.queue.count { it.entryId == chosen.id && isPublishedQueueKey(it.key) } == 2 }
+                    withContext(looper) {
+                        source.attach(channel)
+                        assertTrue(channel.syncPersonal())
+                    }
+                    source.replica.view.first { it.connected }
                     stamp.addAndGet(300_001)
                     withContext(looper) { source.refreshAccount(); source.refreshAccount() }
                     source.replica.snapshots.first { it.listsAt == stamp.get() && it.recentAt == stamp.get() }
@@ -400,6 +444,36 @@ class AccountPersonalGoFixtureTest {
                         assertEquals(1, second.selectedIndex)
                         assertEquals(chosen.id, second.tracks[second.selectedIndex].entryId)
                     }
+                    val offlineStart = CompletableDeferred<String?>()
+                    val offlineAudio = object : AudioExecutor by audio {
+                        override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+                            desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
+                            check(isAuthorized())
+                            offlineStart.complete(track?.entryId)
+                            return AudioResult.OK
+                        }
+                    }
+                    val local = withContext(looper) {
+                        AccountChannel(PlaybackTransport { _, _ -> error("Unexpected offline socket") }, offlineAudio, scope,
+                            library = object : LocalPlaybackLibrary {
+                                override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) =
+                                    context?.let { reopenedSource.resolveCachedPlaylist(it, track, survivingIds) }
+                                override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) =
+                                    reopenedPlaylistStore.pin(SongKey(key.owner, track.id), downloadOnly = true, isAuthorized)
+                                        ?.use { true } ?: false
+                            }).also { local ->
+                            local.setOffline(true)
+                            val missingRef = PlaybackTrackReference(displayOnly, entryId = completeRows.last().id)
+                            assertTrue(local.playTrack(missingRef, context)) // Selected, not verified or admitted for output.
+                        }
+                    }
+                    val denied = local.state.first { it.playback?.error == "unavailable" }
+                    assertEquals(completeRows.last().id, denied.current?.entryId)
+                    assertFalse(offlineStart.isCompleted)
+                    assertTrue(runCatching { sessions.audio(identity, displayOnly, 0, 4) }.exceptionOrNull() is CancellationException)
+                    withContext(looper) { assertTrue(local.playTrack(reference, context)) }
+                    assertEquals(chosen.id, offlineStart.await())
+                    withContext(looper) { local.close() }
                 }
                 verified = true
             } finally {

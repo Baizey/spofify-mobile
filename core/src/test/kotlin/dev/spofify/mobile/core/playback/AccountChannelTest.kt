@@ -62,7 +62,8 @@ class AccountChannelTest {
         }
     }
 
-    private class Fixture(val test: TestScope, confirmedPlaylist: (String) -> Boolean = { true }) {
+    private class Fixture(val test: TestScope, confirmedPlaylist: (String) -> Boolean = { true },
+        revalidate: (String, String?, String) -> Boolean = { _, _, _ -> false }) {
         val audio = Audio()
         var socket = Socket()
         var opens = 0
@@ -79,7 +80,7 @@ class AccountChannelTest {
         }, audio, test.backgroundScope, clock, library = object : LocalPlaybackLibrary {
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = isAuthorized()
             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = LocalPlaybackRows(rows)
-        }, canPlaySharedPlaylist = confirmedPlaylist)
+        }, canPlaySharedPlaylist = confirmedPlaylist, canRevalidateManualOccurrence = revalidate)
         val view get() = channel.state.value
         fun connect() { channel.connect("Phone", "self"); test.runCurrent() }
         fun snapshot(owner: String? = "self", generation: Long = 1, revision: Long = 1,
@@ -128,6 +129,36 @@ class AccountChannelTest {
         assertTrue(f.channel.playTrack(PlaybackTrackReference("catalog-track")))
         assertEquals("play", f.socket.commands().single().action.kind)
         assertEquals(1, f.opens)
+    }
+
+    @Test fun onlyExactManualRowsCanBeSubmittedWhilePersonalConfirmationLags() = runTest {
+        var checks = 0
+        val f = Fixture(this, confirmedPlaylist = { false }, revalidate = { id, entry, track ->
+            checks++
+            id == "cached" && entry == "second" && track == "duplicate"
+        })
+        val context = PlaybackContext("playlist", "cached", "Cached")
+        val choice = PlaybackTrackReference("duplicate", entryId = "second")
+        f.connect(); f.snapshot(owner = "other")
+        assertFalse(f.channel.playCollection(context, shuffle = true))
+        assertFalse(f.channel.queueCollection(context))
+        assertFalse(f.channel.playTrack(choice.copy(entryId = "first"), context))
+        assertTrue(f.channel.playTrack(choice, context))
+        assertTrue(f.channel.queueTrack(choice, context))
+        assertEquals(3, checks)
+        val commands = f.socket.commands()
+        assertEquals(listOf("play", "add"), commands.map { it.action.kind })
+        for (command in commands) {
+            val selection = command.action.getValue("selection").jsonObject
+            assertEquals(choice, playbackJson.decodeFromJsonElement<PlaybackTrackReference>(selection.getValue("track")))
+            assertEquals(context, playbackJson.decodeFromJsonElement<PlaybackContext>(selection.getValue("context")))
+        }
+        f.channel.setOffline(true)
+        f.channel.playTrack(choice, context)
+        f.channel.queueTrack(choice, context)
+        runCurrent()
+        assertEquals(3, checks) // Manual Offline never consults the shared selection gate.
+        assertEquals(commands, f.socket.commands())
     }
 
     @Test fun followerProjectsRapidRepeatAcrossWatermarkedResultsWithoutNativeCommands() = runTest {
@@ -493,7 +524,7 @@ class AccountChannelTest {
 
     @Test fun onlinePlaylistSelectionRequiresCurrentMembershipButLocalSelectionDoesNot() = runTest {
         var confirmed = false
-        val f = Fixture(this) { it == "p" && confirmed }
+        val f = Fixture(this, confirmedPlaylist = { it == "p" && confirmed })
         val context = PlaybackContext("playlist", "p", "Cached")
         val track = PlaybackTrackReference(rows.first().id)
         f.connect(); f.snapshot()
