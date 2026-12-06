@@ -44,6 +44,8 @@ internal fun SearchScreen(
     model: SearchViewModel, loader: ImageLoader, focusIntent: Int, onOpen: (MusicItem) -> Unit,
     playback: AppPlayback? = null,
     onMore: ((MusicItem) -> Unit)? = null,
+    onNavigate: NavigateMusic,
+    onBack: (() -> Unit)? = null,
 ) {
     // The loader changes with the source; seed only the collection anew, not the list or focus.
     val state by key(model, loader) { model.state.collectAsStateWithLifecycle() }
@@ -98,17 +100,20 @@ internal fun SearchScreen(
             if (loadNext) model.more()
         }
     }
-    BackHandler(editing) {
-        focus.clearFocus()
-        keyboard?.hide()
+    BackHandler(editing || onBack != null) {
+        if (editing) {
+            focus.clearFocus()
+            keyboard?.hide()
+        } else onBack?.invoke()
     }
+    val artistsOnly = model.kind == MusicKind.ARTIST
     Column(Modifier.fillMaxSize()) {
-        if (!editing) Box(Modifier.padding(horizontal = 20.dp)) { PageTitle("Search") }
+        if (!editing) Box(Modifier.padding(horizontal = 20.dp)) { PageTitle(if (artistsOnly) "Search artists" else "Search") }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, reverseLayout = true,
             contentPadding = PaddingValues(top = 8.dp)) {
             items(state.items, key = MusicItem::key) { item ->
                 val playable = ready && if (item.kind == MusicKind.TRACK) item.hasAudio else item.availableTracks > 0
-                MusicRow(item, loader,
+                MusicRow(item, loader, onNavigate = onNavigate,
                     onQueue = if (playable) ({ queue(item, false) }) else null,
                     onMore = onMore?.let { more -> { more(item) } },
                     currentTrack = currentTrack,
@@ -138,7 +143,7 @@ internal fun SearchScreen(
             BasicTextField(state.query, model::query, Modifier.weight(1f).heightIn(min = 54.dp)
                 .padding(horizontal = 8.dp, vertical = 12.dp)
                 .focusRequester(requester).onFocusChanged { editing = it.isFocused }
-                .semantics { contentDescription = "Search music" },
+                .semantics { contentDescription = if (artistsOnly) "Search artists" else "Search music" },
                 textStyle = searchTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                 singleLine = true,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -146,7 +151,7 @@ internal fun SearchScreen(
                 keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
                 decorationBox = { input ->
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                        if (state.query.isEmpty()) Text("Search your music",
+                        if (state.query.isEmpty()) Text(if (artistsOnly) "Search artists" else "Search your music",
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = searchTextStyle)
                         input()
                     }

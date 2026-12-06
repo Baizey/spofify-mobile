@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -25,12 +26,17 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
+import dev.spofify.mobile.feature.library.MusicCredits
+import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.artistCredits
 
 private val PlayerTouchTarget = 48.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun MiniPlayer(controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit) {
+internal fun MiniPlayer(
+    controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
+) {
     val state = controller.observe()
     val actionContext = state.gestureContext
     val queue = state.queue
@@ -89,14 +95,8 @@ internal fun MiniPlayer(controller: AppPlayback, loader: ImageLoader, onExpand: 
                             .semantics {
                                 contentDescription = "Open player for ${track.name}"
                             }
-                            .onPreviewKeyEvent {
-                                if (it.type != KeyEventType.KeyDown) false
-                                else when (it.key) {
-                                    Key.DirectionLeft -> nextSwipe?.let { it(); true } ?: false
-                                    Key.DirectionRight -> previousSwipe?.let { it(); true } ?: false
-                                    else -> false
-                                }
-                            }.combinedClickable(onClick = onExpand, onLongClick = { actions = true }))
+                            .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
+                            .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate)
                     }
                 }
                 PlayerOutputButton(state.outputState(), onDevices)
@@ -116,13 +116,27 @@ internal fun MiniPlayer(controller: AppPlayback, loader: ImageLoader, onExpand: 
     }
 }
 
+/** Install immediately before the miniplayer's own focusable click target. */
+@Composable
+internal fun Modifier.miniPlayerDirectionKeys(previous: (() -> Unit)?, next: (() -> Unit)?): Modifier {
+    var selfFocused by remember { mutableStateOf(false) }
+    return onFocusChanged { selfFocused = it.isFocused }.onPreviewKeyEvent { event ->
+        if (!selfFocused || event.type != KeyEventType.KeyDown) false
+        else when (event.key) {
+            Key.DirectionLeft -> next?.let { it(); true } ?: false
+            Key.DirectionRight -> previous?.let { it(); true } ?: false
+            else -> false
+        }
+    }
+}
+
 internal fun miniPlayerProgress(elapsed: Double, duration: Double): Float? =
     if (elapsed.isFinite() && duration.isFinite() && duration > 0.0) {
         (elapsed.coerceIn(0.0, duration) / duration).toFloat()
     } else null
 
 @Composable
-private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier) {
+private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, onNavigate: NavigateMusic? = null) {
     // The identity stays tappable when large text hides artwork, and can grow with the text.
     Row(
         modifier.heightIn(min = PlayerTouchTarget).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(vertical = 4.dp),
@@ -133,8 +147,8 @@ private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Mo
         Column(Modifier.weight(1f)) {
             Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.9.sp, lineHeight = 16.77.sp, fontWeight = FontWeight.SemiBold))
-            Text(track.artists.joinToString(", ") { it.name }, Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            val credits = remember(track.artists) { track.artistCredits() }
+            MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp), maxLines = 1,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.95.sp, lineHeight = 15.33.sp))
         }
     }

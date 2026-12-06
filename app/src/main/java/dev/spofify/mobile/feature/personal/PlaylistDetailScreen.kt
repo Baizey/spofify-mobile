@@ -21,6 +21,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.feature.library.MusicDestination
+import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
@@ -37,7 +39,7 @@ internal fun PlaylistDetailScreen(
     playback: AppPlayback?,
     music: dev.spofify.mobile.playback.AccountMusic?,
     onBack: () -> Unit,
-    onNavigate: (MusicKind, String) -> Unit,
+    onNavigate: NavigateMusic,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: PlaylistDetailViewModel = viewModel(owner, key = "playlist-${System.identityHashCode(api)}-$id",
@@ -70,7 +72,7 @@ internal fun PlaylistDetailScreen(
         actionError = activatePlaylistRow(state, row, playback?.presentation,
             downloaded = music?.hasDownloadedTrack(row.track.id),
             play = { track, playlist -> playback?.playTrack(track, playlist) == true },
-            openDetails = { onNavigate(MusicKind.TRACK, row.track.id) })
+            openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) })
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
         if (playable && row in state.rows) row.reference(context)?.let { reference -> send { playback?.queueTrack(reference, context) } }
@@ -113,7 +115,7 @@ internal fun PlaylistDetailScreen(
             // Index 0 is at the visual bottom. Reverse the lazy indices, not the playlist order.
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(visibleRows.asReversed(), key = { it.identity }) { row ->
-                    PersonalSongRow(row.track, loader, onPlay = { playRow(row) }, onMore = { songMenu = row },
+                    PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
                         onQueue = if (playable && row.reference(context) != null) ({ queueRow(row) }) else null,
                         gestureBinding = playback to personalGestureBinding(row, context, player?.view),
                         downloaded = row.track.id in downloaded, downloading = row.track.id in downloading,

@@ -101,6 +101,7 @@ internal fun MusicRow(
     containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
     availability: String? = null,
     currentTrack: CurrentTrackCue? = null,
+    onNavigate: NavigateMusic,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key) { mutableStateOf(false) }
@@ -111,7 +112,7 @@ internal fun MusicRow(
         excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
         Surface(color = containerColor) {
             // The parent owns the full-row press indication, including both gutters and More's column.
-            // IconButton consumes its own click; it never bubbles a second Play/Open to this parent.
+            // Credit links and IconButton consume their own clicks; neither bubbles Play/Open.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
@@ -131,14 +132,14 @@ internal fun MusicRow(
                         Text(item.name.ifBlank { "Unknown title" }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                        val credit = item.artists.joinToString(", ") { it.name }
-                        val subtitle = when (item.kind) {
+                        val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
+                        val suffix = when (item.kind) {
                             MusicKind.ARTIST -> "Artist"
-                            MusicKind.ALBUM -> if (credit.isBlank()) "Album" else "$credit · Album"
-                            MusicKind.TRACK -> credit
+                            MusicKind.ALBUM -> if (credits.none { it.label.isNotBlank() }) "Album" else " · Album"
+                            MusicKind.TRACK -> ""
                         }
-                        Text(subtitle, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, suffix = suffix)
                     }
                     availability?.let {
                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
