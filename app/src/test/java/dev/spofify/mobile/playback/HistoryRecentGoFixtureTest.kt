@@ -34,11 +34,13 @@ class HistoryRecentGoFixtureTest {
         val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
         val root = Files.createDirectory(folder.root.toPath().resolve("go"),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath()
+        val errors = File(folder.root, "go-stderr")
         val process = ProcessBuilder(executable!!, "--history-recent", "--root", root.toString(), "--listen", "127.0.0.1:$port")
-            .redirectError(File(folder.root, "go-stderr")).start()
+            .redirectError(errors).start()
+        var verified = false
         try {
             val ready = Json.parseToJsonElement(checkNotNull(process.inputStream.bufferedReader().readLine()) {
-                "Go fixture exited before the ready descriptor"
+                "Go fixture exited before the ready descriptor: ${errors.readText().trim().takeLast(2048)}"
             }).jsonObject
             assertEquals("ready", ready.string("event"))
             assertEquals(revision, ready.string("sourceRevision"))
@@ -124,9 +126,26 @@ class HistoryRecentGoFixtureTest {
                     }
                 } finally { scope.cancel(); scope.coroutineContext.job.join() }
             }
+            verified = true
         } finally {
-            process.destroy()
-            if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS)
+            process.outputStream.close() // EOF requests the fixture's joined, graceful shutdown.
+            val graceful = process.waitFor(20, TimeUnit.SECONDS)
+            if (!graceful) {
+                process.destroy()
+                if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS)
+            }
+            if (verified) {
+                assertTrue("Go fixture did not shut down after EOF", graceful)
+                assertEquals(0, process.exitValue())
+                val stopped = errors.readLines().mapNotNull { line ->
+                    runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull()
+                }.single { it["event"]?.jsonPrimitive?.content == "stopped" }
+                assertEquals(revision, stopped.string("sourceRevision"))
+                assertEquals(root.resolve("offline-fixture").toString(), stopped.string("stateRoot"))
+                assertTrue(stopped.getValue("stopped").jsonPrimitive.boolean)
+                assertTrue(stopped.getValue("clean").jsonPrimitive.boolean)
+                assertTrue(stopped.getValue("stateRetained").jsonPrimitive.boolean)
+            }
         }
         Unit
     }
