@@ -35,6 +35,13 @@ jobs:
         run: >-
           ./gradlew --no-daemon
           -PmobileReleaseVersionCode=12345 -PmobileReleaseVersionName=0.0.0-ci
-          :core:test :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug :app:assembleRelease
+          :core:test :app:testDebugUnitTest :app:testReleaseUnitTest
+          :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
       - name: Verify debug identity and dry-run release signing
         run: bash scripts/test-mobile-signing.sh
+      - name: Test credit interactions on a disposable Android emulator
+        run: bash scripts/test-mobile-credit-interactions.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-credit-render
+          path: ${{ runner.temp }}/mobile-credit-render/

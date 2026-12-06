@@ -2,13 +2,21 @@ package dev.spofify.mobile.designsystem
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -57,6 +65,26 @@ fun SheetAction(label: String, glyph: SpofifyGlyph, enabled: Boolean = true, onC
 }
 
 @Composable
+internal fun SheetMetadataAction(label: String, glyph: SpofifyGlyph, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Column {
+        SheetActionContent(label, glyph, true,
+            Modifier.clickable(interactionSource = source, role = Role.Button, onClick = onClick),
+            textColor = metadataActionColor(source))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+internal fun metadataActionColor(source: InteractionSource): Color {
+    val focused by source.collectIsFocusedAsState()
+    val hovered by source.collectIsHoveredAsState()
+    val pressed by source.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
+    return if (focused || hovered || pressed) colors.primary else colors.onSurfaceVariant
+}
+
+@Composable
 internal fun SheetListAction(label: String, glyph: SpofifyGlyph, enabled: Boolean, onClick: () -> Unit) {
     Column {
         ListRowIndication(onClick, enabled, Role.Button) { target ->
@@ -67,12 +95,15 @@ internal fun SheetListAction(label: String, glyph: SpofifyGlyph, enabled: Boolea
 }
 
 @Composable
-private fun SheetActionContent(label: String, glyph: SpofifyGlyph, enabled: Boolean, target: Modifier, modifier: Modifier = Modifier) {
+private fun SheetActionContent(
+    label: String, glyph: SpofifyGlyph, enabled: Boolean, target: Modifier, modifier: Modifier = Modifier,
+    textColor: Color = Color.Unspecified,
+) {
     Row(modifier.fillMaxWidth().heightIn(min = 54.dp).alpha(if (enabled) 1f else .5f)
         .then(target).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         SpofifyIcon(glyph, null, Modifier.size(22.dp))
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = textColor)
     }
 }
 

@@ -20,6 +20,9 @@ import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.duration
+import dev.spofify.mobile.feature.library.MusicCredits
+import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.artistCredits
 
 private data class LyricsFrame(val timed: Boolean, val index: Int?, val elapsedSecond: Long)
 
@@ -29,6 +32,7 @@ internal fun PlayerLyricsSheet(
     track: PlaybackTrack,
     content: State<TrackContentState>,
     playback: State<PlayerPresentation>,
+    onNavigate: NavigateMusic,
     onDismiss: () -> Unit,
 ) {
     val boundContent = content.value
@@ -62,8 +66,7 @@ internal fun PlayerLyricsSheet(
             stickyHeader("heading") {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(bottom = 16.dp)) {
                     SheetHeading(track.name)
-                    Text(track.artists.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    MusicCredits(track.artistCredits(), onNavigate)
                 }
             }
             when (lyrics.state) {
