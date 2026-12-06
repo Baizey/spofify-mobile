@@ -286,21 +286,25 @@ private fun PeriodStep(earlier: Boolean, description: String, enabled: Boolean, 
 
 @Composable
 private fun RankSheet(selectedKind: HistoryTopKind, onDismiss: () -> Unit, choose: (HistoryTopKind) -> Unit) {
+    val contentDensity = LocalDensity.current
     SpofifySheet(onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = gutter, end = gutter, bottom = 16.dp)
-            .selectableGroup()) {
-            SheetHeading("Rank by")
-            HistoryTopKind.entries.forEach { kind ->
-                val active = kind == selectedKind
-                val colors = MaterialTheme.colorScheme
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(SpofifySurfaces.control)
-                    .background(if (active) colors.primary.copy(alpha = .14f) else colors.surface)
-                    .selectable(active, role = Role.RadioButton, onClick = { choose(kind) })
-                    .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(kind.label(), Modifier.weight(1f), color = if (active) colors.primary else colors.onSurface)
-                    if (active) SpofifyIcon(SpofifyGlyph.Check, null, tint = colors.primary)
+        // The modal opens in a separate window. Keep its text scale consistent with History.
+        CompositionLocalProvider(LocalDensity provides contentDensity) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = gutter, end = gutter, bottom = 16.dp)
+                .selectableGroup()) {
+                SheetHeading("Rank by")
+                HistoryTopKind.entries.forEach { kind ->
+                    val active = kind == selectedKind
+                    val colors = MaterialTheme.colorScheme
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(SpofifySurfaces.control)
+                        .background(if (active) colors.primary.copy(alpha = .14f) else colors.surface)
+                        .selectable(active, role = Role.RadioButton, onClick = { choose(kind) })
+                        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(kind.label(), Modifier.weight(1f), color = if (active) colors.primary else colors.onSurface)
+                        if (active) SpofifyIcon(SpofifyGlyph.Check, null, tint = colors.primary)
+                    }
+                    if (!active && kind != HistoryTopKind.GENRES) ListRowDivider(Modifier.padding(horizontal = 8.dp))
                 }
-                if (!active && kind != HistoryTopKind.GENRES) ListRowDivider(Modifier.padding(horizontal = 8.dp))
             }
         }
     }

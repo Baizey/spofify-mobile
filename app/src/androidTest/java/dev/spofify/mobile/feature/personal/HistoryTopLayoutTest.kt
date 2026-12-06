@@ -71,7 +71,7 @@ class HistoryTopLayoutTest {
 
         openRank("Tracks")
         compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
-        saveSheet("history-rank-sheet.png")
+        saveSheet("history-rank-sheet.png", expectedScale = 1f)
         compose.onNodeWithText("Artists").assertIsDisplayed().performClick()
         compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed().performClick()
         compose.runOnIdle {
@@ -99,7 +99,7 @@ class HistoryTopLayoutTest {
         saveScreenshot("history-top-short-large-text.png", compose.onNodeWithTag("history-viewport"))
         openRank("Tracks")
         compose.onNode(hasText("Tracks") and isSelected()).assertIsDisplayed()
-        saveSheet("history-rank-sheet-large-text.png")
+        saveSheet("history-rank-sheet-large-text.png", expectedScale = 1.65f)
         compose.onNodeWithText("Genres").performScrollTo().assertIsDisplayed().performClick()
         val fact = compose.onNodeWithText("Synthetic genre 1").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val count = compose.onNodeWithText("12,345 plays").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -177,7 +177,7 @@ class HistoryTopLayoutTest {
     }
 
     private fun openRank(kind: String) {
-        compose.onNodeWithContentDescription("Rank by: $kind").performClick()
+        compose.onNodeWithContentDescription("Rank by: $kind").performTouchInput { click() }
         compose.onNodeWithText("Rank by").assertIsDisplayed()
     }
 
@@ -239,22 +239,31 @@ class HistoryTopLayoutTest {
             period?.endDay?.atStartOfDay(ZoneOffset.UTC)?.toInstant(), instant, rows.sumOf { it.plays }, rows)
     }
 
-    private fun assertNotEllipsized(text: String) {
+    private fun textLayout(text: String): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
+        return layouts.single()
+    }
+
+    private fun assertNotEllipsized(text: String) {
+        val layout = textLayout(text)
         assertTrue("$text should be readable at large font", (0 until layout.lineCount).none(layout::isLineEllipsized))
     }
 
     private fun saveScreenshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) =
         saveBitmap(name, node.captureToImage().asAndroidBitmap())
 
-    private fun saveSheet(name: String) {
+    private fun saveSheet(name: String, expectedScale: Float) {
+        compose.onNodeWithText("Genres").assertIsDisplayed()
+        assertEquals(expectedScale, textLayout("Rank by").layoutInput.density.fontScale, .01f)
         compose.waitForIdle()
-        // ModalBottomSheet is a separate Android window. Capture the composed display, not the activity surface behind it.
-        val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-        saveBitmap(name, screen)
+        // Compose's test clock does not settle the real Android window transition used by a display capture.
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.waitForIdleSync()
+        val display = instrumentation.uiAutomation
+        display.waitForIdle(750, 5_000)
+        saveBitmap(name, checkNotNull(display.takeScreenshot()))
     }
 
     private fun saveBitmap(name: String, image: Bitmap) {
