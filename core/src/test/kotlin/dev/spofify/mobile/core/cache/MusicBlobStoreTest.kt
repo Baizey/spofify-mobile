@@ -246,6 +246,24 @@ class MusicBlobStoreTest {
         assertEquals(1, releases)
     }
 
+    @Test fun retainedPinRejectsAppendedOrTruncatedFilesWhenReopeningARangeWithoutFallback() {
+        for (replacement in listOf(bytes + 0.toByte(), bytes.copyOf(2))) {
+            val file = root.newFile().apply { writeBytes(bytes) }
+            var pins = 0
+            var releases = 0
+            MusicSourceChoice({ pins++; PinnedSong(file, bytes.size.toLong(), { true }) { releases++ } }).use { choice ->
+                choice.openLocal("a", 0)!!.use { assertArrayEquals(bytes, it.input.readBytes()) }
+                file.writeBytes(replacement)
+                // The offset is valid even for the truncated file. Reject the descriptor's size,
+                // rather than returning null (the signal to fall back to HTTP).
+                assertThrows(IOException::class.java) { choice.openLocal("a", 1) }
+                assertEquals(1, pins)
+                assertEquals(0, releases)
+            }
+            assertEquals(1, releases)
+        }
+    }
+
     @Test fun interruptedPinAcquisitionDoesNotLatchAnHttpMiss() = runBlocking {
         val store = MusicBlobStore(root.root).also { it.put() }
         var first = true

@@ -21,7 +21,10 @@ class PinnedSong internal constructor(private val file: File, private val size: 
         if (retired || !allowed()) throw IOException("Music range unavailable")
         if (position !in 0..size) throw MusicPositionOutOfBounds()
         val input = file.inputStream()
-        try { input.channel.position(position) } catch (e: Exception) { input.close(); throw e }
+        try {
+            if (input.channel.size() != size) throw IOException("Music file size changed")
+            input.channel.position(position)
+        } catch (e: Exception) { input.close(); throw e }
         ranges++
         return AudioStream(input, size - position, permitted = ::allowed) {
             try { input.close() } finally { synchronized(this) { if (--ranges == 0 && retired) release() } }
