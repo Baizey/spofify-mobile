@@ -13,6 +13,7 @@ import dev.spofify.mobile.core.playback.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.*
@@ -416,6 +417,7 @@ class AccountPersonalSourceTest {
         val first = recentRow("first", "same-track", "100000003")
         val older = recentRow("older", "same-track", "100000001")
         f.open()
+        f.source.availability(true, emptySet())
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(first, older))))
         advanceTimeBy(30_000)
         assertEquals(0, calls)
