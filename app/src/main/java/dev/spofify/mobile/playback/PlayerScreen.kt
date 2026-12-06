@@ -37,19 +37,34 @@ import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCreditLabel
+import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.artistCredits
+import java.io.Serializable
 import kotlin.math.abs
 import kotlin.math.max
 
-internal data class PlayerTrackSelection(val track: PlaybackTrack, val binding: String)
+internal data class PlayerTrackSelection(val track: PlaybackTrack, val binding: String, val occurrenceId: String?) {
+    fun creditReturn(place: PlayerCreditPlace): PlayerCreditReturn? = occurrenceId?.takeIf(String::isNotBlank)?.let {
+        PlayerCreditReturn(it, track.id, place)
+    }
+}
+
+internal enum class PlayerCreditPlace { NOW_PLAYING, QUEUE, LYRICS }
+
+/** Saved with the destination entry, from the player selection that rendered the credit. */
+internal data class PlayerCreditReturn(val occurrenceId: String, val trackId: String, val place: PlayerCreditPlace) : Serializable {
+    fun placeFor(selection: PlayerTrackSelection?): PlayerCreditPlace? =
+        place.takeIf { selection?.occurrenceId == occurrenceId && selection.track.id == trackId }
+}
 
 internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
     val track = queue?.current ?: return null
-    val binding = "${view.sessionId}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:${queue?.occurrence?.eventId}:${track.key}"
-    return PlayerTrackSelection(track, binding)
+    val occurrence = queue?.occurrence?.eventId
+    val binding = "${view.sessionId}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:$occurrence:${track.key}"
+    return PlayerTrackSelection(track, binding, occurrence)
 }
 
 private data class TransportState(val ready: Boolean, val wantsPause: Boolean, val shuffle: Boolean, val repeat: String)
@@ -68,7 +83,9 @@ internal fun FullPlayer(
     loader: ImageLoader,
     contentApi: TrackContentApi,
     localContent: Boolean,
-    onNavigate: NavigateMusic,
+    creditReturn: PlayerCreditReturn?,
+    onCreditReturnUsed: () -> Unit,
+    onNavigate: (MusicDestination, PlayerCreditReturn?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val playback = controller.observeState()
@@ -84,7 +101,16 @@ internal fun FullPlayer(
     LaunchedEffect(contentModel, binding, track.id) { contentModel.select(track.id, binding) }
     DisposableEffect(contentModel) { onDispose { contentModel.select(null, "") } }
 
-    var overlay by remember(controller, contentApi) { mutableStateOf<PlayerOverlay?>(null) }
+    var overlay by remember(controller, contentApi) {
+        mutableStateOf(when (creditReturn?.placeFor(selection)) {
+            PlayerCreditPlace.QUEUE -> PlayerOverlay.Queue
+            PlayerCreditPlace.LYRICS -> PlayerOverlay.Lyrics(track.id, binding)
+            else -> null
+        })
+    }
+    LaunchedEffect(creditReturn) { if (creditReturn != null) onCreditReturnUsed() }
+    fun creditNavigation(place: PlayerCreditPlace): NavigateMusic = { onNavigate(it, selection.creditReturn(place)) }
+    val headerNavigation = creditNavigation(PlayerCreditPlace.NOW_PLAYING)
     LaunchedEffect(binding, track.id) {
         if ((overlay as? PlayerOverlay.Lyrics)?.matches(selection) == false) overlay = null
     }
@@ -108,9 +134,9 @@ internal fun FullPlayer(
                         .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { onDismiss(); true }) },
                     header = {
                         val header = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        val album = albumCredit(track.albumName, track.albumId)
+                        val album = albumCredit(track.albumName, track.albumId, fallbackLabel = "Open album")
                         if (album == null) Spacer(header)
-                        else MusicCreditLabel(album, onNavigate, header,
+                        else MusicCreditLabel(album, headerNavigation, header,
                             style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                     },
                     artwork = { size ->
@@ -128,7 +154,7 @@ internal fun FullPlayer(
                         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(track.name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp,
                                 lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))
-                            if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, onNavigate, Modifier.fillMaxWidth().padding(top = 2.dp),
+                            if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, headerNavigation, Modifier.fillMaxWidth().padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
@@ -149,10 +175,10 @@ internal fun FullPlayer(
             }
         }
         when (val panel = overlay) {
-            PlayerOverlay.Queue -> QueueSheet(controller, loader, onNavigate) { overlay = null }
+            PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE)) { overlay = null }
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
-                PlayerLyricsSheet(track, currentContent, playback, onNavigate) { overlay = null }
+                PlayerLyricsSheet(track, currentContent, playback, creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
             }
             null -> Unit
         }

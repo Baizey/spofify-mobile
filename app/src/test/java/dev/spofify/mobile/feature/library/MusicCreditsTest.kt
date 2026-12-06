@@ -13,7 +13,9 @@ class MusicCreditsTest {
         assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, "provider:42"),
             MusicDestination.ArtistSearch("The Artist"), MusicDestination.Detail(MusicKind.ARTIST, "opaque/id?"), null),
             credits.map { it.destination })
-        assertNull(artistCredit("", "catalog-id").destination)
+        assertNull(artistCredit("", "").destination)
+        assertEquals(MusicCredit("Unknown artist", MusicDestination.Detail(MusicKind.ARTIST, "catalog-id")),
+            artistCredit("", "catalog-id"))
         assertEquals(MusicDestination.ArtistSearch("Name & ゲスト / ?"), artistCredit("Name & ゲスト / ?", null).destination)
     }
 
@@ -26,8 +28,11 @@ class MusicCreditsTest {
         assertTrue(validSearchQuery(query))
     }
 
-    @Test fun albumCreditRequiresARealLabelAndNeverGuessesAnId() {
-        assertNull(albumCredit(" ", "album-id"))
+    @Test fun albumCreditUsesKnownIdsWithoutInventingActionsForMissingMetadata() {
+        assertNull(albumCredit(" ", ""))
+        val album = MusicDestination.Detail(MusicKind.ALBUM, "album-id")
+        assertEquals(MusicCredit("Album", album), albumCredit(" ", "album-id"))
+        assertEquals(MusicCredit("Open album", album), albumCredit(" ", "album-id", fallbackLabel = "Open album"))
         assertEquals(MusicCredit("A release", null), albumCredit("A release", ""))
         assertEquals(MusicDestination.Detail(MusicKind.ALBUM, "album-id"), albumCredit("A release", "album-id")?.destination)
     }

@@ -40,6 +40,7 @@ fi
 export ANDROID_SERIAL="$serial"
 ./gradlew --no-daemon :app:connectedDebugAndroidTest
 mkdir -p "$RUNNER_TEMP/mobile-credit-render"
-"$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat cache/track-credit-rows.png \
-    > "$RUNNER_TEMP/mobile-credit-render/track-credit-rows.png"
-test -s "$RUNNER_TEMP/mobile-credit-render/track-credit-rows.png"
+for name in track-credit-rows.png track-credit-rows-large-text.png; do
+    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$RUNNER_TEMP/mobile-credit-render/$name"
+    test -s "$RUNNER_TEMP/mobile-credit-render/$name"
+done

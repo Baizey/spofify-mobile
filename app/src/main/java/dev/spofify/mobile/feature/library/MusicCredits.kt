@@ -42,10 +42,11 @@ internal fun Artist.musicCredit(): MusicCredit = artistCredit(name, id)
 
 internal fun PlaybackTrack.artistCredits(): List<MusicCredit> = artists.map { artistCredit(it.name, it.id) }
 
-internal fun artistCredit(name: String, id: String?): MusicCredit = MusicCredit(name, when {
-    name.isBlank() -> null // A synthesized "Unknown artist" label must never become a search query.
-    !id.isNullOrBlank() -> MusicDestination.Detail(MusicKind.ARTIST, id)
-    else -> {
+internal fun artistCredit(name: String, id: String?): MusicCredit {
+    if (!id.isNullOrBlank()) return MusicCredit(name.ifBlank { "Unknown artist" }, MusicDestination.Detail(MusicKind.ARTIST, id))
+    // Decide from the raw metadata, never from a generated label.
+    if (name.isBlank()) return MusicCredit(name, null)
+    val destination = run {
         // Metadata can contain newlines or exceed the search input limit. Keep a bounded name
         // query, with no syntactic filters, candidate lookup, or inferred entity identity.
         val normalized = name.replace(Regex("[\\p{Cc}]+"), " ").trim()
@@ -53,10 +54,13 @@ internal fun artistCredit(name: String, id: String?): MusicCredit = MusicCredit(
         val query = normalized.take(end).trimEnd()
         query.takeIf { it.isNotBlank() && validSearchQuery(it) }?.let { MusicDestination.ArtistSearch(it) }
     }
-})
+    return MusicCredit(name, destination)
+}
 
-internal fun albumCredit(name: String, id: String): MusicCredit? = name.takeIf(String::isNotBlank)?.let {
-    MusicCredit(it, id.takeIf(String::isNotBlank)?.let { albumId -> MusicDestination.Detail(MusicKind.ALBUM, albumId) })
+internal fun albumCredit(name: String, id: String, fallbackLabel: String = "Album"): MusicCredit? = when {
+    id.isNotBlank() -> MusicCredit(name.ifBlank { fallbackLabel }, MusicDestination.Detail(MusicKind.ALBUM, id))
+    name.isNotBlank() -> MusicCredit(name, null)
+    else -> null
 }
 
 @Composable

@@ -2,17 +2,23 @@ package dev.spofify.mobile.feature.library
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -21,6 +27,7 @@ import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.playback.miniPlayerDirectionKeys
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
@@ -44,6 +51,7 @@ class MusicCreditsInteractionTest {
                 }
             }
         }
+        saveScreenshot("track-credit-rows.png")
         val artists = compose.onNodeWithText("Aster, Guest", useUnmergedTree = true)
         tapText(artists, 1)
         tapText(artists, 8)
@@ -87,13 +95,48 @@ class MusicCreditsInteractionTest {
             }
         }
         val artists = compose.onNodeWithText("Aster, Guest", useUnmergedTree = true)
-        artists.performFirstLinkClick { (it as? LinkAnnotation.Clickable)?.tag == "credit-1" }
+        artists.performFirstLinkClick { (it.item as? LinkAnnotation.Clickable)?.tag == "credit-1" }
         compose.runOnIdle { assertEquals(listOf(MusicDestination.ArtistSearch("Guest")), destinations) }
         val layout = textLayout(compose.onNodeWithText(longName, useUnmergedTree = true))
         assertEquals(1, layout.lineCount)
         assertTrue(layout.isLineEllipsized(0))
+        saveScreenshot("track-credit-rows-large-text.png")
+    }
+
+    @Test fun miniPlayerArrowsDoNotDispatchTransportWhenACreditOwnsFocus() {
+        var previous = 0
+        var next = 0
+        var credited = 0
+        compose.setContent {
+            SpofifyTheme {
+                val input = LocalInputModeManager.current
+                SideEffect { input.requestInputMode(InputMode.Keyboard) }
+                Column(Modifier.fillMaxWidth().testTag("mini-identity")
+                    .miniPlayerDirectionKeys(previous = { previous++ }, next = { next++ })
+                    .combinedClickable(onClick = {})) {
+                    MusicCredits(track.artists.map(Artist::musicCredit), { credited++ })
+                }
+            }
+        }
+        val identity = compose.onNodeWithTag("mini-identity")
+        identity.requestFocus().assertIsFocused().performKeyInput {
+            pressKey(Key.DirectionRight)
+            pressKey(Key.DirectionLeft)
+        }
+        val artist = compose.onAllNodes(hasClickAction() and hasAnyAncestor(hasText("Aster, Guest")), useUnmergedTree = true)[0]
+        artist.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        artist.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }
+        artist.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        compose.runOnIdle {
+            assertEquals(1, previous)
+            assertEquals(1, next)
+            assertEquals(1, credited)
+        }
+    }
+
+    private fun saveScreenshot(name: String) {
         val image = compose.onRoot().captureToImage().asAndroidBitmap()
-        File(compose.activity.cacheDir, "track-credit-rows.png").outputStream().use {
+        File(compose.activity.cacheDir, name).outputStream().use {
             check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
     }

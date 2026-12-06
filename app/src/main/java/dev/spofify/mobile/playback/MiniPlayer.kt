@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,14 +95,8 @@ internal fun MiniPlayer(
                             .semantics {
                                 contentDescription = "Open player for ${track.name}"
                             }
-                            .onPreviewKeyEvent {
-                                if (it.type != KeyEventType.KeyDown) false
-                                else when (it.key) {
-                                    Key.DirectionLeft -> nextSwipe?.let { it(); true } ?: false
-                                    Key.DirectionRight -> previousSwipe?.let { it(); true } ?: false
-                                    else -> false
-                                }
-                            }.combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate)
+                            .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
+                            .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate)
                     }
                 }
                 PlayerOutputButton(state.outputState(), onDevices)
@@ -117,6 +112,20 @@ internal fun MiniPlayer(
             SheetHeading(track.name)
             SheetAction("Next", SpofifyGlyph.Next, nextSwipe != null) { actions = false; nextSwipe?.invoke() }
             SheetAction("Previous", SpofifyGlyph.Previous, previousSwipe != null) { actions = false; previousSwipe?.invoke() }
+        }
+    }
+}
+
+/** Install immediately before the miniplayer's own focusable click target. */
+@Composable
+internal fun Modifier.miniPlayerDirectionKeys(previous: (() -> Unit)?, next: (() -> Unit)?): Modifier {
+    var selfFocused by remember { mutableStateOf(false) }
+    return onFocusChanged { selfFocused = it.isFocused }.onPreviewKeyEvent { event ->
+        if (!selfFocused || event.type != KeyEventType.KeyDown) false
+        else when (event.key) {
+            Key.DirectionLeft -> next?.let { it(); true } ?: false
+            Key.DirectionRight -> previous?.let { it(); true } ?: false
+            else -> false
         }
     }
 }

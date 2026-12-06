@@ -42,6 +42,7 @@ import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
 
 private const val ArtistSearchRoute = "search/artist?query={query}"
+private const val PlayerCreditReturnKey = "playerCreditReturn"
 
 private enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
     HISTORY("history", "History", SpofifyGlyph.History),
@@ -80,6 +81,7 @@ internal fun MusicRoot(
     var focusIntent by rememberSaveable { mutableIntStateOf(0) }
     val currentFocusIntent = rememberUpdatedState(focusIntent)
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var pendingPlayerReturn by rememberSaveable { mutableStateOf<PlayerCreditReturn?>(null) }
     var devices by rememberSaveable { mutableStateOf(false) }
     var actions by remember { mutableStateOf<MusicActionSelection?>(null) }
     val entry by navigation.currentBackStackEntryAsState()
@@ -88,21 +90,22 @@ internal fun MusicRoot(
     val imeOcclusion = WindowInsets.ime.getBottom(LocalDensity.current)
     val popMusic: () -> Unit = remember(navigation) {
         {
-            val occurrence = navigation.currentBackStackEntry?.savedStateHandle?.get<String>("returnPlayerOccurrence")
-            navigation.popBackStack()
-            if (occurrence != null && occurrence == currentController.value?.presentation?.queue?.occurrence?.eventId)
+            val returnTo = navigation.currentBackStackEntry?.savedStateHandle?.get<PlayerCreditReturn>(PlayerCreditReturnKey)
+            if (navigation.popBackStack() && returnTo?.placeFor(currentController.value?.presentation?.trackSelection()) != null) {
+                pendingPlayerReturn = returnTo
                 expanded = true
+            }
         }
     }
-    val navigate: NavigateMusic = remember(navigation, focus, keyboard) {
-        { destination ->
+    val openMusicRoute: (MusicDestination, Boolean) -> Unit = remember(navigation, focus, keyboard) {
+        { destination, keepBackEntry ->
             val current = navigation.currentBackStackEntry
             val route = when (destination) {
                 is MusicDestination.Detail -> {
                     val same = current?.destination?.route == "music/{kind}/{id}" &&
                         current.arguments?.getString("kind") == destination.kind.name &&
                         current.arguments?.getString("id") == destination.id
-                    if (same) null else "music/${destination.kind.name}/${Uri.encode(destination.id)}"
+                    if (same && !keepBackEntry) null else "music/${destination.kind.name}/${Uri.encode(destination.id)}"
                 }
                 is MusicDestination.ArtistSearch -> "search/artist?query=${Uri.encode(destination.query)}"
             }
@@ -114,6 +117,7 @@ internal fun MusicRoot(
             }
         }
     }
+    val navigate: NavigateMusic = remember(openMusicRoute) { { openMusicRoute(it, false) } }
     val openActions: (MusicItem, PlaybackContext?) -> Unit = remember(focus, keyboard) {
         { item, collection ->
             focus.clearFocus()
@@ -196,7 +200,7 @@ internal fun MusicRoot(
     }
     val hasTrack = target?.observeState()?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
-    LaunchedEffect(hasTrack) { if (!hasTrack) expanded = false }
+    LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)
@@ -217,6 +221,7 @@ internal fun MusicRoot(
                         focus.clearFocus()
                         keyboard?.hide()
                         expanded = false
+                        pendingPlayerReturn = null
                         actions = null
                         rowPlaybackNotice = null
                         tab = destination
@@ -243,13 +248,16 @@ internal fun MusicRoot(
     }
     stores.Content {
       target?.let { active ->
-        if (expanded) FullPlayer(active, loader, source.content, source.local, onNavigate = { destination ->
-            val before = navigation.currentBackStackEntry
-            val occurrence = active.presentation.queue?.occurrence?.eventId
-            expanded = false
-            navigate(destination)
-            navigation.currentBackStackEntry?.takeIf { it != before }?.savedStateHandle?.set("returnPlayerOccurrence", occurrence)
-        }) { expanded = false }
+        if (expanded) FullPlayer(active, loader, source.content, source.local,
+            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null },
+            onNavigate = { destination, returnTo ->
+                val before = navigation.currentBackStackEntry
+                pendingPlayerReturn = null
+                expanded = false
+                // Even if the entity is already underneath the player, Back must return to the panel.
+                openMusicRoute(destination, true)
+                navigation.currentBackStackEntry?.takeIf { it != before }?.savedStateHandle?.set(PlayerCreditReturnKey, returnTo)
+            }) { expanded = false; pendingPlayerReturn = null }
         if (devices) DevicesSheet(active.controller) { devices = false }
       }
       actions?.let { selection ->
