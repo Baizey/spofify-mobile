@@ -23,6 +23,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.MusicRowGeometry
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
@@ -60,12 +61,14 @@ internal fun PlaylistDetailScreen(
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
-    val send: (() -> Boolean?) -> Unit = { action -> action(); actionError = null }
+    val send: (() -> Boolean?) -> Unit = { action ->
+        actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
+    }
     val playRow: (PlaylistSong) -> Unit = { row ->
-        val reference = row.takeIf { it in state.rows }?.reference(context)
-        if (playable && reference != null) send { playback?.playTrack(reference, context) }
-        else if (row.track.hasAudio && !ready && row in state.rows) onNavigate(MusicKind.TRACK, row.track.id)
-        else actionError = if (player?.view?.offline == true) "This song isn’t downloaded." else "Audio unavailable"
+        actionError = activatePlaylistRow(state, row, playback?.presentation,
+            downloaded = music?.downloadedIds?.value?.contains(row.track.id),
+            play = { track, playlist -> playback?.playTrack(track, playlist) == true },
+            openDetails = { onNavigate(MusicKind.TRACK, row.track.id) })
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
         if (playable && row in state.rows) row.reference(context)?.let { reference -> send { playback?.queueTrack(reference, context) } }
