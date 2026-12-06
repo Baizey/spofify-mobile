@@ -66,7 +66,7 @@ internal fun PlaylistDetailScreen(
     }
     val playRow: (PlaylistSong) -> Unit = { row ->
         actionError = activatePlaylistRow(state, row, playback?.presentation,
-            downloaded = music?.downloadedIds?.value?.contains(row.track.id),
+            downloaded = music?.hasDownloadedTrack(row.track.id),
             play = { track, playlist -> playback?.playTrack(track, playlist) == true },
             openDetails = { onNavigate(MusicKind.TRACK, row.track.id) })
     }
@@ -97,7 +97,7 @@ internal fun PlaylistDetailScreen(
                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary?.name ?: "playlist"}", Modifier.size(24.dp))
             }
         }
-        val failure = state.message ?: actionError ?: player?.error
+        val failure = playlistPlaybackNotice(state, actionError, player?.error)
         if (failure != null) Box(Modifier.padding(horizontal = 20.dp)) { PersonalStatus(false, failure) }
         if (state.rows.isNotEmpty() || state.filter.isNotBlank()) PersonalSongFilter(state.filter, model::filter)
         Box(Modifier.weight(1f).fillMaxWidth()) {

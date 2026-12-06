@@ -49,6 +49,18 @@ class PlaylistRowActionsTest {
             play = { _, _ -> false }, openDetails = { error("Unexpected fallback") }))
     }
 
+    @Test fun unavailableDownloadInventoryCannotEstablishAnOfflineMiss() {
+        val unprojected = selected.copy(track = track.copy(hasAudio = false))
+        assertEquals("Audio unavailable", activatePlaylistRow(state.copy(rows = listOf(first, unprojected)),
+            unprojected, offline, downloaded = null,
+            play = { _, _ -> error("Unexpected play") }, openDetails = { error("Unexpected fallback") }))
+    }
+
+    @Test fun recentPlayRefusalIsVisibleOverTheRetainedPlaylistStatus() {
+        assertEquals(PLAYBACK_ACTION_UNAVAILABLE, playlistPlaybackNotice(
+            state.copy(message = "Account library unavailable."), PLAYBACK_ACTION_UNAVAILABLE, null))
+    }
+
     @Test fun loadingLocalIndexCannotEstablishAnOfflineMiss() {
         val loading = PlayerPresentation(offline.view, localIndexReady = false)
         val unprojected = selected.copy(track = track.copy(hasAudio = false))

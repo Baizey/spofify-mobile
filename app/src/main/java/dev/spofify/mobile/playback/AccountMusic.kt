@@ -22,6 +22,14 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         .mapTo(hashSetOf()) { it.key.id }
     private val ids = MutableStateFlow<Set<String>>(emptySet())
     val downloadedIds = ids.asStateFlow()
+
+    /** Null means the account’s verified download inventory is unavailable, not empty. */
+    fun hasDownloadedTrack(id: String): Boolean? {
+        if (!sessions.isCurrent(identity)) return null
+        val key = SongKey(owner, id)
+        return storage.ready.value?.songs?.value?.any { it.key == key && it.offline }
+    }
+
     val catalog = LocalMusicCatalog(java.io.File(app.noBackupFilesDir, "offline-v2"), identity,
         commit = { replace -> sessions.commitLocalIfCurrent(identity, replace) }) {
         storage.initialized.await()?.songs?.value?.let(::storedIds).orEmpty()

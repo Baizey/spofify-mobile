@@ -5,6 +5,10 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.playback.PlayerPresentation
 
+internal fun playlistPlaybackNotice(state: PlaylistDetailState, action: String?, player: String?): String? =
+    if (state.summary?.invalidRecipe == true) state.message ?: action ?: player
+    else action ?: state.message ?: player
+
 /** A refusal to play a playlist occurrence does not establish that its recording is missing. */
 internal fun activatePlaylistRow(
     state: PlaylistDetailState,
