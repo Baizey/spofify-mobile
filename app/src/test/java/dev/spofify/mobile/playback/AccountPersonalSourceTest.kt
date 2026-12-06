@@ -11,8 +11,10 @@ import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.*
 import java.time.Clock
 import java.time.Instant
@@ -406,8 +408,105 @@ class AccountPersonalSourceTest {
         assertArrayEquals(byteArrayOf(4), reopened.artwork(dev.spofify.mobile.core.library.MusicKind.TRACK, "track"))
     }
 
+    @Test fun recentOnlyReadsWhileWatchedAndRetainsLastCompleteSnapshotOnFailure() = runTest {
+        var calls = 0
+        var reply: suspend () -> RecentHistorySnapshot? = { null } // old-server 404
+        val f = Fixture(this, temporary.root, stale = false, recentRead = { calls++; reply() })
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        val first = recentRow("first", "same-track", "100000003")
+        val older = recentRow("older", "same-track", "100000001")
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(first, older))))
+        advanceTimeBy(30_000)
+        assertEquals(0, calls)
+        assertEquals(listOf(first.id), state.value.items?.map { it.id })
+        val watch = f.source.watchRecent()
+        advanceTimeBy(600)
+        assertEquals(1, calls)
+        assertEquals(listOf(first.id), state.value.items?.map { it.id })
+        assertNull(f.recentDisk.read())
+
+        val full = RecentHistorySnapshot(listOf(first, recentRow("new-feed-only", "only-full", "050000001")))
+        reply = { full }
+        repeat(5) { f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(first, older)))) }
+        advanceTimeBy(600)
+        assertEquals(2, calls)
+        assertEquals(full, f.recentDisk.read())
+        assertEquals(full.items.map { it.id }, state.value.items?.map { it.id })
+        assertEquals(listOf(first, older), f.saved.read().recent) // WS authority remains raw and unchanged.
+
+        val newest = recentRow("newest-legacy", "same-track", "100000004")
+        reply = { throw RecentHistoryUnavailable(null) }
+        f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, newest))))))
+        advanceTimeBy(3_000)
+        assertEquals(4, calls) // One bounded retry, never a polling loop.
+        assertEquals(full, f.recentDisk.read())
+        assertEquals(listOf(newest.id, "new-feed-only"), state.value.items?.map { it.id })
+        reply = { null }
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
+        advanceTimeBy(600)
+        assertEquals(5, calls)
+        assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Empty legacy isn't a clear.
+        watch.close()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList())))
+        advanceTimeBy(60_000)
+        assertEquals(5, calls)
+
+        f.sessions.setManualOffline(true)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val reopened = AccountPersonalSource(temporary.root, requireNotNull((f.sessions.state.value as AuthState.Authenticated).identity),
+            f.sessions, backgroundScope, io = dispatcher, monotonicMs = { testScheduler.currentTime },
+            recentRead = { calls++; error("Unexpected offline GET") })
+        val offline = reopened.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        reopened.availability(false, setOf("only-full"))
+        reopened.watchRecent().use {
+            advanceTimeBy(60_000)
+            assertEquals(full.items.map { it.id }, offline.value.items?.map { it.id })
+            assertEquals(listOf(false, true), offline.value.items?.map { it.track.hasAudio })
+            assertEquals(5, calls)
+        }
+    }
+
+    @Test fun confirmedClearInvalidatesDiskAndFencesAnInFlightRecentRead() = runTest {
+        val old = recentRow("old", "visible", "100000001")
+        val full = RecentHistorySnapshot(listOf(old, recentRow("older", "past-the-window", "100000000")))
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val f = Fixture(this, temporary.root, stale = false, recentRead = {
+            when (++calls) {
+                1 -> full
+                2 -> withContext(NonCancellable) { release.await(); full }
+                else -> null
+            }
+        })
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(old))))
+        f.source.watchRecent().use {
+            advanceTimeBy(600)
+            assertEquals(full, f.recentDisk.read())
+            val second = recentRow("second", "another", "100000002").copy(origin = "offline")
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, second))))))
+            advanceTimeBy(600)
+            assertEquals(2, calls)
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(
+                removed = listOf(RecentKey(old.id), RecentKey(second.id, "offline"))))))
+            assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
+            assertNull(f.recentDisk.read())
+            release.complete(Unit)
+            advanceTimeBy(600)
+            assertEquals(3, calls)
+            assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
+            assertNull(f.recentDisk.read())
+        }
+    }
+
+    private fun recentRow(eventId: String, trackId: String, fraction: String) = PersonalHistoryEntry(
+        eventId, "2026-01-01T00:00:00.${fraction}Z", PersonalTrack("track", trackId, "Song", true, PersonalCoverage(1, 1, 1)))
+
     private inner class Fixture(private val test: TestScope, root: java.io.File, stale: Boolean,
-        initial: PersonalCacheSnapshot? = null, beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {}) {
+        initial: PersonalCacheSnapshot? = null, beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {},
+        recentRead: suspend (OnlineGrant) -> RecentHistorySnapshot? = { error("Unexpected Recent HTTP") }) {
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
         var clock = Clock.fixed(at, ZoneOffset.UTC)
         private val clockProxy = object : Clock() {
@@ -438,6 +537,7 @@ class AccountPersonalSourceTest {
             override fun write(enabled: Boolean) = Unit
         })
         val saved = PersonalCacheFile(root, identity)
+        val recentDisk = RecentHistoryCache(root, identity)
         var socket = TestSocket()
         private val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
             override val observations = emptyFlow<AudioObservation>()
@@ -479,7 +579,7 @@ class AccountPersonalSourceTest {
             assertEquals(identity, sessions.onlineGrant.value?.identity)
             source = AccountPersonalSource(root, identity, sessions, test.backgroundScope,
                 replica = AccountPersonalReplica(clockProxy), io = dispatcher,
-                monotonicMs = { test.testScheduler.currentTime }, beforePersist = beforePersist)
+                monotonicMs = { test.testScheduler.currentTime }, beforePersist = beforePersist, recentRead = recentRead)
             source.attach(channel)
         }
     }
