@@ -264,6 +264,18 @@ class MusicBlobStoreTest {
         }
     }
 
+    @Test fun firstRangeSizeMismatchReleasesThePinWithoutPublishingDownloadAuthority() {
+        val file = root.newFile().apply { writeBytes(bytes + 0.toByte()) }
+        var choices = 0
+        var releases = 0
+        MusicSourceChoice({ PinnedSong(file, bytes.size.toLong(), { true }, downloadRetained = { true }) { releases++ } }).use { choice ->
+            assertNull(choice.openLocal("a", 0, onChoice = { choices++ }))
+            assertEquals(0, choices)
+            assertEquals(1, releases)
+        }
+        assertEquals(1, releases)
+    }
+
     @Test fun interruptedPinAcquisitionDoesNotLatchAnHttpMiss() = runBlocking {
         val store = MusicBlobStore(root.root).also { it.put() }
         var first = true

@@ -64,7 +64,8 @@ internal fun MusicCacheScreen(
             Text("${storageSize(storage.cacheBytes)} · ${storage.cachedSongCount} " +
                 if (storage.cachedSongCount == 1) "song" else "songs")
         }
-        TextButton(onClear, enabled = storage != null && clear != CacheClearState.CLEARING) {
+        TextButton(onClear, enabled = storage != null && clear != CacheClearState.CLEARING,
+            contentPadding = PaddingValues(0.dp)) {
             Text(if (clear == CacheClearState.CLEARING) "Clearing…" else "Clear cache")
         }
         if (clear == CacheClearState.FAILED) {

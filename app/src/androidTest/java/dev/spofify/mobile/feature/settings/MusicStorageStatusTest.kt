@@ -65,6 +65,9 @@ class MusicStorageStatusTest {
         compose.runOnIdle { status.value = MusicStorageStatus.Ready(usage) }
         text(total).assertIsDisplayed()
         compose.onNodeWithText("Clear cache").assertIsEnabled()
+        val groupLeft = text("Automatic cache").fetchSemanticsNode().boundsInRoot.left
+        val actionLeft = text("Clear cache").fetchSemanticsNode().boundsInRoot.left
+        assertEquals(groupLeft, actionLeft, 0.1f)
         save("music-storage-ready.png")
 
         compose.runOnIdle { status.value = MusicStorageStatus.Unavailable(usage.totalBytes) }

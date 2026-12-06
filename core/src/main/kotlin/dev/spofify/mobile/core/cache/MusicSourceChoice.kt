@@ -50,8 +50,10 @@ class MusicSourceChoice(private val acquire: (String) -> PinnedSong?, private va
         allowTemporary: () -> Boolean = { true }, onChoice: (isDownloaded: () -> Boolean) -> Unit = {}): AudioStream? {
         if (closed || id != null && track != id) throw IOException("Music source retired")
         fun open(held: PinnedSong): AudioStream {
-            onChoice(held::isDownloaded)
-            return held.open(position) { held.isDownloaded() || allowTemporary() }
+            val stream = held.open(position) { held.isDownloaded() || allowTemporary() }
+            try { onChoice(held::isDownloaded) }
+            catch (e: Exception) { stream.close(); throw e }
+            return stream
         }
         if (id != null) return pin?.let(::open)
         // Cancellation while acquiring a pin is not an authoritative miss.
