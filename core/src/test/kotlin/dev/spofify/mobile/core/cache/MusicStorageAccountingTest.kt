@@ -20,36 +20,6 @@ import org.junit.rules.TemporaryFolder
 class MusicStorageAccountingTest {
     @get:Rule val root = TemporaryFolder()
 
-    @Test fun startupEstimateUsesRecordedSizesBeforeOpeningOrRecoveringAudio() = runBlocking {
-        val dir = root.root
-        val owner = MusicOwner("https://one.example", "account")
-        val other = MusicOwner("https://two.example", "account")
-        val draft = SongKey(owner, "draft")
-        val auto = SongKey(other, "auto")
-        val size = bytes.size.toLong()
-        val store = MusicBlobStore(dir)
-        store.stage("draft", draft, draft.id, 10, { true }, { descriptor(draft.id) }) { _, consume ->
-            consume(bytes.inputStream())
-        }
-        val draftBlob = dir.listFiles()!!.single { it.extension == "blob" }
-        store.fill(auto, auto.id, 10, emptyList(), { true }, { descriptor(auto.id) }) { _, consume ->
-            consume(bytes.inputStream())
-        }
-        val autoBlob = dir.listFiles()!!.single { it.extension == "blob" && it != draftBlob }
-        assertTrue(draftBlob.delete())
-        autoBlob.writeBytes(ByteArray(bytes.size)) // Same-size corruption must still fail recovery.
-        val reopened = MusicBlobStore.recover(dir) { totals ->
-            assertEquals(mapOf(owner to size, other to size), totals)
-            assertFalse(draftBlob.exists())
-            draftBlob.writeBytes(bytes) // This cannot be opened until after the recorded total is emitted.
-        }
-        assertEquals(setOf(draft), reopened.resumePlaylist(owner, "draft", setOf(draft)) {})
-        assertNull(reopened.pin(draft, downloadOnly = true) { true })
-        assertNull(reopened.pin(auto) { true })
-        assertEquals(size, reopened.storageUsage(owner).first().totalBytes)
-        assertEquals(0L, reopened.storageUsage(other).first().totalBytes)
-    }
-
     @Test fun failedUnlinkKeepsBytesVisibleAndClearRetriesWithoutReclaimingDraftAudio() = runBlocking {
         val dir = root.root
         val owner = MusicOwner("https://one.example", "account")

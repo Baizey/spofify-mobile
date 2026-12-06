@@ -66,21 +66,31 @@ class PlaylistStorageRenderingTest {
         }
         val loader = ImageLoader.Builder(activity).build()
         try {
+            val audio = "synthetic audio".toByteArray()
             runBlocking(Dispatchers.IO) {
-                val audio = "synthetic audio".toByteArray()
                 val sha = MessageDigest.getInstance("SHA-256").digest(audio).joinToString("") { "%02x".format(it) }
                 val media = OfflineMediaDescriptor(track.id, "sha256:$sha", sha, audio.size.toLong(), "mp3", "audio/mpeg", "unused")
                 MusicBlobStore(File(files, "music-blobs-v2")).download(
                     SongKey(MusicOwner(identity.origin, identity.accountId), track.id), track.name, 10,
                     { true }, { media }, { it(); true }) { _, consume -> consume(audio.inputStream()) }
             }
-            val music = compose.runOnIdle {
+            val (cache, music) = compose.runOnIdle {
                 val storage = MusicStorage(app, scope)
-                AccountMusic(app, identity, sessions, storage, AutomaticMusicCache(app, sessions, identity, storage, scope), scope)
+                val cache = AutomaticMusicCache(app, sessions, identity, storage, scope)
+                cache to AccountMusic(app, identity, sessions, storage, cache, scope)
                     .also { it.trackDownloads.value = setOf(waiting.id) }
             }
-            compose.waitUntil(5_000) { music.offlinePlaylists.wanted.value != null && track.id in music.directDownloads.value }
-            compose.runOnIdle { music.offlinePlaylists.set(summary.id, true) }
+            compose.waitUntil(5_000) {
+                music.offlinePlaylists.wanted.value != null && track.id in music.directDownloads.value &&
+                    cache.usage.value is MusicStorageStatus.Ready
+            }
+            compose.runOnIdle {
+                // A fresh cache facade reads the persisted app preference before storage opens.
+                val closed = CoroutineScope(Job().apply { cancel() })
+                val reopened = AutomaticMusicCache(app, sessions, identity, MusicStorage(app, closed), scope)
+                assertEquals(MusicStorageStatus.Estimating(audio.size.toLong()), reopened.usage.value)
+                music.offlinePlaylists.set(summary.id, true)
+            }
             compose.setContent {
                 SpofifyTheme {
                     Surface(Modifier.fillMaxSize()) {

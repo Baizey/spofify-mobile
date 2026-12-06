@@ -23,16 +23,12 @@ import kotlinx.coroutines.flow.*
 internal class MusicStorage(app: Application, private val scope: CoroutineScope) {
     val ready = MutableStateFlow<MusicBlobStore?>(null)
     val initialized = CompletableDeferred<MusicBlobStore?>()
-    private val mutableRecordedTotals = MutableStateFlow<Map<MusicOwner, Long>?>(null)
-    val recordedTotals = mutableRecordedTotals.asStateFlow()
     fun release(pin: PinnedSong) { scope.launch(Dispatchers.IO) { pin.close() } }
     init { scope.launch(Dispatchers.IO) {
         val diagnostics = playlistDownloadDiagnostics
         val start = diagnostics?.let { SystemClock.elapsedRealtime() }
         diagnostics?.event(OfflineDiagnosticEvent.CACHE_RECOVERY_START)
-        ready.value = try {
-            MusicBlobStore.recover(File(app.noBackupFilesDir, "music-blobs-v2")) { mutableRecordedTotals.value = it }
-        }
+        ready.value = try { MusicBlobStore(File(app.noBackupFilesDir, "music-blobs-v2")) }
         catch (e: Exception) {
             diagnostics?.event(OfflineDiagnosticEvent.CACHE_RECOVERY_UNAVAILABLE,
                 elapsedMs = start?.let { SystemClock.elapsedRealtime() - it }, error = e)
@@ -95,8 +91,7 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
     private val totalKey = prefix + "lastTotalBytes"
     private var lastTotal = prefs.getLong(totalKey, -1).takeIf { it >= 0 }
     val usage = observeMusicStorage(scope,
-        lastTotal = lastTotal ?: storage.recordedTotals.value?.getOrDefault(owner, 0),
-        recordedTotal = storage.recordedTotals.map { it?.getOrDefault(owner, 0) }.distinctUntilChanged(),
+        lastTotal = lastTotal,
         openUsage = { storage.initialized.await()?.storageUsage(owner) },
         rememberTotal = { total ->
             if (total != lastTotal) {
