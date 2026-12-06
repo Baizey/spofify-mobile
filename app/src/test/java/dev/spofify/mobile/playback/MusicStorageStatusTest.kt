@@ -5,7 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -13,40 +13,47 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MusicStorageStatusTest {
-    @Test fun startupIsPendingUntilStorageActuallyFails() = runTest {
+    @Test fun startupUsesRecordedBytesBeforeRecoveryAndOnlyReportsActualFailure() = runTest {
+        val recorded = MutableStateFlow<Long?>(null)
         val initialized = CompletableDeferred<Flow<MusicStorageUsage>?>()
-        val status = observeMusicStorage(backgroundScope) { initialized.await() }
-        val page = backgroundScope.launch { status.collect {} }
+        val status = observeMusicStorage(backgroundScope, null, recorded, { initialized.await() }) {}
         runCurrent()
-        assertEquals(MusicStorageStatus.Loading, status.value)
+        assertEquals(MusicStorageStatus.Estimating(null), status.value)
+
+        recorded.value = 42
+        runCurrent()
+        assertEquals(MusicStorageStatus.Estimating(42), status.value)
+        initialized.complete(null)
+        runCurrent()
+        assertEquals(MusicStorageStatus.Unavailable(42), status.value)
+    }
+
+    @Test fun measuredBytesAreRememberedWithoutAScreenAndAvailableBeforeRecoveryOnRestart() = runTest {
+        val actual = MutableStateFlow(MusicStorageUsage(offlineBytes = 4096))
+        var remembered: Long? = null
+        val status = observeMusicStorage(backgroundScope, null, flowOf(null), { actual }) { remembered = it }
+        runCurrent()
+        assertEquals(MusicStorageStatus.Ready(actual.value), status.value)
+        assertEquals(4096L, remembered)
+
+        actual.value = MusicStorageUsage()
+        runCurrent()
+        assertEquals(0L, remembered)
+        val initialized = CompletableDeferred<Flow<MusicStorageUsage>?>()
+        val reopened = observeMusicStorage(backgroundScope, remembered, flowOf(null), { initialized.await() }) {}
+        assertEquals(MusicStorageStatus.Estimating(0), reopened.value)
+        runCurrent()
+        assertEquals(MusicStorageStatus.Estimating(0), reopened.value)
 
         initialized.complete(null)
         runCurrent()
-        assertEquals(MusicStorageStatus.Unavailable, status.value)
-
-        page.cancel()
-        runCurrent()
-        assertEquals(MusicStorageStatus.Unavailable, status.value)
+        assertEquals(MusicStorageStatus.Unavailable(0), reopened.value)
     }
 
-    @Test fun previousTotalStaysVisibleUntilTheNextReadingAfterReturning() = runTest {
-        val first = MusicStorageUsage()
-        val next = MusicStorageUsage(offlineBytes = 4096)
-        val usage = MutableStateFlow(first)
-        val status = observeMusicStorage(backgroundScope) { usage }
-        val page = backgroundScope.launch { status.collect {} }
+    @Test fun firstLoadFailureCanReportUnavailableWithoutAnyNumber() = runTest {
+        val status = observeMusicStorage(backgroundScope, null, flowOf(null), { null }) {}
+        assertEquals(MusicStorageStatus.Estimating(null), status.value)
         runCurrent()
-        assertEquals(MusicStorageStatus.Ready(first), status.value)
-
-        page.cancel()
-        runCurrent()
-        assertEquals(0, usage.subscriptionCount.value)
-        usage.value = next
-        runCurrent()
-        assertEquals(MusicStorageStatus.Ready(first), status.value)
-
-        backgroundScope.launch { status.collect {} }
-        runCurrent()
-        assertEquals(MusicStorageStatus.Ready(next), status.value)
+        assertEquals(MusicStorageStatus.Unavailable(null), status.value)
     }
 }

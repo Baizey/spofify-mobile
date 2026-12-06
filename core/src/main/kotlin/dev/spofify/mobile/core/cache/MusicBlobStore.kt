@@ -59,7 +59,8 @@ data class MusicStorageUsage(
  * Only .playlist files publish playlist membership; download holds never authorize playback.
  */
 class MusicBlobStore internal constructor(private val dir: File, private val freeBytes: () -> Long,
-    private val unlink: (Path) -> Boolean, syncDirectory: (File) -> Unit) {
+    private val unlink: (Path) -> Boolean, syncDirectory: (File) -> Unit,
+    onRecordedTotals: ((Map<MusicOwner, Long>) -> Unit)? = null) {
     internal constructor(dir: File, freeBytes: () -> Long, unlink: (Path) -> Boolean) :
         this(dir, freeBytes, unlink, ::syncPlaylistDirectory)
     constructor(dir: File, freeBytes: () -> Long = { dir.usableSpace }) : this(dir, freeBytes, Files::deleteIfExists)
@@ -109,10 +110,21 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         check(dir.isDirectory || dir.mkdirs())
         val files = dir.listFiles() ?: throw IOException("Music store unavailable")
         playlists.recover(files)
-        files.filter { it.extension == "meta" }.forEach { meta ->
-            val file = File(dir, meta.nameWithoutExtension + ".blob")
+        val totals = onRecordedTotals?.let { mutableMapOf<MusicOwner, Long>() }
+        val recorded = files.filter { it.extension == "meta" }.map { meta ->
             // An unreadable store is unavailable, not permission to destroy another reference.
             val row = Json.decodeFromString<Row>(meta.readText())
+            if (totals != null && (row.auto || offline(row) || row.drafts.isNotEmpty())) {
+                val previous = totals.getOrDefault(row.key.owner, 0L)
+                totals[row.key.owner] = previous + row.size.coerceIn(0L, Long.MAX_VALUE - previous)
+            }
+            meta to row
+        }
+        // Presentation only. Reuse the recovery metadata read; don't open audio, publish
+        // availability, or change any retention decisions to calculate this estimate.
+        if (totals != null) onRecordedTotals?.invoke(totals)
+        recorded.forEach { (meta, row) ->
+            val file = File(dir, meta.nameWithoutExtension + ".blob")
             if (!row.auto && row.refs.isEmpty() && row.drafts.isEmpty() && Files.notExists(file.toPath())) {
                 // A newer blob may now satisfy this key's playlist references. Check required
                 // keys after recovery, separately from retrying this stale metadata unlink.
@@ -649,12 +661,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         }
     }
 
-    private companion object {
-        const val DIRECT_DOWNLOAD = "offline-v2-direct"
-        const val MAX_BLOB = 512L * 1024 * 1024
-        const val RESERVE = 64L * 1024 * 1024
-        fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
-        fun digest(input: InputStream): String {
+    companion object {
+        /** Report retained bytes from metadata before independent integrity and crash recovery. */
+        fun recover(dir: File, onRecordedTotals: (Map<MusicOwner, Long>) -> Unit) =
+            MusicBlobStore(dir, { dir.usableSpace }, Files::deleteIfExists, ::syncPlaylistDirectory, onRecordedTotals)
+
+        private const val DIRECT_DOWNLOAD = "offline-v2-direct"
+        private const val MAX_BLOB = 512L * 1024 * 1024
+        private const val RESERVE = 64L * 1024 * 1024
+        private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+        private fun digest(input: InputStream): String {
             val hash = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(64 * 1024)
             while (true) { val n = input.read(buf); if (n < 0) break; hash.update(buf, 0, n) }
             return hash.digest().hex()
