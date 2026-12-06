@@ -36,6 +36,7 @@ class OkHttpAuthApiFactory : AuthApiFactory {
 internal class OkHttpAuthApi(
     override val origin: ServerOrigin,
     private val client: OkHttpClient = defaultClient(),
+    versionedAudioTimeouts: VersionedAudioTimeouts = VersionedAudioTimeouts(),
 ) : AuthApi, FeatureTransport {
     private val json = Json { ignoreUnknownKeys = true }
     private val calls = ConcurrentHashMap.newKeySet<Call>()
@@ -63,20 +64,29 @@ internal class OkHttpAuthApi(
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
             if (response.code in NO_FOLLOW_UP) {
-                // JSON services use bounded 503 codes (for example search index readiness).
-                // Throw before OkHttp's status follow-up logic, without losing that safe body.
+                // Throw before OkHttp's status follow-up logic. Only opted-in JSON reads and
+                // versioned audio without a cooldown need the bounded 503 error envelope.
+                val request = chain.request()
+                val boundedJson = request.header("Accept") == "application/json" &&
+                    request.tag(UnavailableBodyPolicy::class.java) == UnavailableBodyPolicy.BOUNDED_JSON
+                val versionedAudio = request.tag(OriginMediaTransport.VersionedAudioRead::class.java) != null
                 val rejected = response.use {
-                    if (it.code == 503 && chain.request().header("Accept") == "application/json" &&
-                        chain.request().tag(UnavailableBodyPolicy::class.java) == UnavailableBodyPolicy.BOUNDED_JSON)
+                    val retryAfterMs = it.headers.retryAfterMs()
+                    val readVersionedError = it.code == 503 && versionedAudio && retryAfterMs == null
+                    if (readVersionedError || it.code == 503 && boundedJson) {
+                        if (readVersionedError) {
+                            // An absolute deadline caps trickle reads as well as a completely silent body.
+                            it.body.source().timeout().deadline(versionedAudioTimeouts.errorBodyMs.toLong(), TimeUnit.MILLISECONDS)
+                        }
                         featureErrorResponse(it, artwork = false)
-                    else FeatureResponse(it.code, byteArrayOf(), null, it.headers.retryAfterMs())
+                    } else FeatureResponse(it.code, byteArrayOf(), null, retryAfterMs)
                 }
                 throw ReadStatus(rejected)
             }
             response
         }.build()
 
-    private val media = OriginMediaTransport(origin, readClient, ::cookieHeader, ::renewedCookie)
+    private val media = OriginMediaTransport(origin, readClient, ::cookieHeader, ::renewedCookie, versionedAudioTimeouts)
 
     override suspend fun socket(
         cookie: String, hello: String, authority: FeatureAuthority, onHeaders: (Int, String?) -> Unit,

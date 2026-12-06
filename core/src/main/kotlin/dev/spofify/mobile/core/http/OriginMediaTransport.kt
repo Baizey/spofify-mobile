@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.FeatureAuthority
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineFailure
+import dev.spofify.mobile.core.offline.OfflineParser
 import dev.spofify.mobile.core.offline.isRetryableOfflineRejection
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.PlaybackConnection
@@ -17,16 +18,28 @@ import okhttp3.*
 import okio.ByteString
 import okio.utf8Size
 
+internal class VersionedAudioTimeouts(
+    val headersMs: Int = 40_000, // Go allows 2s admission + 30s for lookup/open/hash before headers.
+    val errorBodyMs: Int = 2_000,
+)
+
 /** Owns long-lived resources; retiring the originating authenticated API closes every resource. */
 internal class OriginMediaTransport(
     private val origin: ServerOrigin,
     client: OkHttpClient,
     private val cookieHeader: (String) -> String,
     private val renewedCookie: (Response) -> String?,
+    timeouts: VersionedAudioTimeouts,
 ) {
+    internal object VersionedAudioRead
+
     private val socketClient = client.newBuilder().retryOnConnectionFailure(false).build()
     // Media3 owns the bounded retry budget; don't replay a failed audio GET underneath it.
+    private val streamReadTimeoutMs = client.readTimeoutMillis
     private val fillClient = client.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val versionedAudioClient = fillClient.newBuilder()
+        .readTimeout(maxOf(streamReadTimeoutMs, timeouts.headersMs).toLong(), TimeUnit.MILLISECONDS)
+        .build()
     private val audioClient = fillClient.newBuilder().retryOnConnectionFailure(false).build()
     // One owner from pending headers through transfer and final close. Before transfer
     // Call.cancel() suffices; after transfer the entry can also finish the response body.
@@ -111,16 +124,17 @@ internal class OriginMediaTransport(
         val end = length?.let { Math.addExact(position, it - 1) }
         val ranged = position > 0 || length != null
         if (media != null) {
-            require(!ranged && dev.spofify.mobile.core.offline.OfflineParser.validSegment(trackId))
+            require(!ranged && OfflineParser.validSegment(trackId))
             require(media.byteLength > 0 && media.mediaVersion == "sha256:${media.sha256}" && SHA.matches(media.sha256))
         }
         val path = if (media == null) listOf("api", "library", "tracks", trackId, "audio")
             else listOf("api", "me", "offline", "v1", "tracks", trackId, "audio")
         val request = request(path, cookie, media?.mediaVersion)
             .header("Accept-Encoding", "identity").apply {
+            if (media != null) tag(VersionedAudioRead::class.java, VersionedAudioRead)
             if (ranged) header("Range", "bytes=$position-${end ?: ""}")
         }.build()
-        val call = (if (media == null) audioClient else fillClient).newCall(request)
+        val call = (if (media == null) audioClient else versionedAudioClient).newCall(request)
         audioCalls[call] = {}
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel(); audioCalls.remove(call) }
@@ -130,11 +144,15 @@ internal class OriginMediaTransport(
                     if (!continuation.isActive) return
                     val status = (e as? OkHttpAuthApi.ReadStatus)?.response
                     val live = !call.isCanceled() && authority.isCurrent
-                    val backpressure = if (media != null && live && status != null)
-                        offlineAudioBackpressure(status.status, status.retryAfterMs) else null
+                    val rejection = if (media != null && live && status != null) {
+                        if (status.status == 503 && status.retryAfterMs == null &&
+                            OfflineParser.errorCode(status.bytes) == "MEDIA_TIMEOUT")
+                            OfflineException(OfflineFailure.TIMEOUT, 503, versionedAudioTimeout = true)
+                        else offlineAudioBackpressure(status.status, status.retryAfterMs)
+                    } else null
                     val interrupted = status?.status?.isTransientAudioStatus() ?: e.isAudioInterruption()
                     continuation.resumeWithException(when {
-                        backpressure != null -> backpressure
+                        rejection != null -> rejection
                         media == null && interrupted && live -> TransientAudioLoadFailure(e)
                         else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
                     })
@@ -161,6 +179,9 @@ internal class OriginMediaTransport(
                         var bytes = body.contentLength()
                         if (media != null) {
                             require(!ranged && bytes == media.byteLength && response.headers.values("ETag") == listOf("\"${media.mediaVersion}\""))
+                            // OkHttp 5.5.1 forwards this to HTTP/1's socket source AsyncTimeout
+                            // or HTTP/2's stream read timeout. No overall deadline for audio bytes.
+                            body.source().timeout().timeout(streamReadTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                         }
                         var totalLength = bytes.takeIf { it >= 0 }
                         if (ranged) {

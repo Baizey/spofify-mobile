@@ -87,14 +87,30 @@ class OfflineCancellationTest {
         assertEquals(42, pending.await())
     }
 
+    @Test fun versionedAudioTimeoutExhaustsOneBoundedRetryBudget() = runTest {
+        val f = fixture()
+        val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+        val failure = mediaTimeout()
+        f.transport.openAudio = { throw failure }
+        val started = testScheduler.currentTime
+
+        assertSame(failure, runCatching { f.sessions.versionedAudio(f.identity, media) }.exceptionOrNull())
+        assertEquals(3, f.transport.audioReads)
+        assertEquals(6_000L, testScheduler.currentTime - started)
+        assertNull(failure.retryAfterMs)
+        assertTrue(failure.isBackpressure) // Outer playlist workers must not start another budget.
+    }
+
     @Test fun callerCancellationAndGrantRetirementBothStopVersionedAudioBackoff() = runTest {
-        for (retireGrant in listOf(false, true)) {
+        val rejections = listOf(OfflineException(OfflineFailure.BUSY, 429, 1_000), mediaTimeout())
+        for (failure in rejections) for (retireGrant in listOf(false, true)) {
             val f = fixture()
+            f.transport.openAudio = { throw failure }
             val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
             val pending = async { f.sessions.versionedAudio(f.identity, media) }
             runCurrent()
             assertEquals(1, f.transport.audioReads)
-            assertTrue(pending.isActive) // Suspended in Retry-After, not in the transport.
+            assertTrue(pending.isActive) // Suspended in backoff, not in the transport.
             if (retireGrant) {
                 f.sessions.useManualLogin()
                 f.sessions.signIn(f.transport.origin.value, "fixture-user", "fixture-password")
@@ -104,6 +120,8 @@ class OfflineCancellationTest {
             assertEquals(1, f.transport.audioReads)
         }
     }
+
+    private fun mediaTimeout() = OfflineException(OfflineFailure.TIMEOUT, 503, versionedAudioTimeout = true)
 
     private fun failures(): List<Exception> = listOf(
         OfflineException(OfflineFailure.LIMIT_EXCEEDED),
