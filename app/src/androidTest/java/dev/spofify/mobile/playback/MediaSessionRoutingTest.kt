@@ -70,10 +70,8 @@ class MediaSessionRoutingTest {
 
             // The framework fallback checks the published ACTION_PAUSE, not the native deck or
             // the modern Media3 command list. Observe that handoff before sending the key.
-            val legacyAtReady = main { legacy.playbackState?.actions }
             val pauseDetails = {
-                "legacyAtReady=$legacyAtReady, legacyNow=${legacy.playbackState}, " +
-                    "controller=${describe(controller)}; ${fixture.describe()}"
+                "platform=${legacy.playbackState}, controller=${describe(controller)}; ${fixture.describe()}"
             }
             await("platform PAUSE action after Play", details = pauseDetails) {
                 (legacy.playbackState?.actions ?: 0L) and PlaybackState.ACTION_PAUSE != 0L
@@ -202,8 +200,6 @@ class MediaSessionRoutingTest {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var starts = 0
         val keys = mutableListOf<Int>()
-        private val requestedCommands = mutableListOf<Int>()
-        private val routingScopes = mutableListOf<Boolean>()
         private val audio = object : AudioExecutor {
             private var facts = AudioFacts()
             override val observations = emptyFlow<AudioObservation>()
@@ -253,17 +249,10 @@ class MediaSessionRoutingTest {
             val player = RoutingPlayer(deck, target) {
                 // Production RoutingPlayer with the NativePlayer request-scope check.
                 // This fixture never swaps its one deck or AppPlayback target.
-                (sessionRef?.controllerForCurrentRequest != null).also { routingScopes += it }
+                sessionRef?.controllerForCurrentRequest != null
             }
             return MediaSession.Builder(context, player).setId("routing-probe-${UUID.randomUUID()}")
                 .setCallback(object : MediaSession.Callback {
-                    @Deprecated("Observe the pinned Media3 command admission hook without altering it")
-                    override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo,
-                        playerCommand: Int): Int {
-                        requestedCommands += playerCommand
-                        return super.onPlayerCommandRequest(session, controller, playerCommand)
-                    }
-
                     override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
                         intent: Intent): Boolean {
                         val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -274,8 +263,7 @@ class MediaSessionRoutingTest {
         }
 
         fun describe() = "queue=${target.presentation.queue?.current?.id}, intent=${target.presentation.view.desiredPlaying}, " +
-            "starts=$starts, keys=$keys, requested=$requestedCommands, routingScopes=$routingScopes, " +
-            "deck=${this@MediaSessionRoutingTest.describe(deck)}"
+            "starts=$starts, keys=$keys, deck=${this@MediaSessionRoutingTest.describe(deck)}"
 
         fun expect(id: String?, playing: Boolean, starts: Int, details: () -> String = ::describe) {
             await("queue ${id ?: "empty"}, desiredPlaying=$playing, $starts start(s)", details = details) {
