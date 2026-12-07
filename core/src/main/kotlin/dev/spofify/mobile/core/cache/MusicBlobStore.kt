@@ -20,6 +20,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
@@ -89,10 +90,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
-    private val committedPlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
-    internal fun completePlaylistIds(owner: MusicOwner) = committedPlaylists.map { playlists ->
-        playlists.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
+    private val committedPlaylists = MutableStateFlow<Map<Pair<MusicOwner, String>, Any>>(emptyMap())
+    private val completePlaylists = MutableStateFlow<Set<Pair<MusicOwner, String>>>(emptySet())
+    internal fun completePlaylistIds(owner: MusicOwner) = completePlaylists.map { ids ->
+        ids.filter { it.first == owner }.mapTo(hashSetOf()) { it.second }
     }.distinctUntilChanged()
+    internal fun observeCommitted(owner: MusicOwner): Flow<List<OfflineManifest>> = committedPlaylists
+        .map { tokens -> tokens.filterKeys { it.first == owner } }.distinctUntilChanged().map {
+            // While the index changes only on publication/removal, readiness can change on audio loss.
+            lock.withLock { playlists.complete(owner) }
+        }.distinctUntilChanged()
     private val usageByOwner = mutableMapOf<MusicOwner, Usage>()
     private val mutableUsage = MutableStateFlow<Map<MusicOwner, MusicStorageUsage>>(emptyMap())
     fun storageUsage(owner: MusicOwner): Flow<MusicStorageUsage> =
@@ -113,7 +120,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                 staleMetadata[meta.toPath()] = row.key
                 return@forEach
             }
-            val valid = canOpen(file, row, verifyDigest = true)
+            val valid = matchesRecordedFile(file, row)
             if (valid && (row.auto || offline(row) || row.drafts.isNotEmpty())) {
                 check(row.key !in entries)
                 entries[row.key] = Entry(file, row, file.lastModified())
@@ -172,7 +179,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs)
         }
         mutableUsage.value = usageByOwner.mapValues { it.value.snapshot() }
-        committedPlaylists.value = complete
+        completePlaylists.value = complete
+        committedPlaylists.value = playlists.committedTokens()
     }
 
     // A playlist can stage many verified tracks without changing the playable inventory.
@@ -274,10 +282,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         finally { lock.unlock() }
     }
 
-    private fun canOpen(entry: Entry, verifyDigest: Boolean = false): Boolean = canOpen(entry.file, entry.row, verifyDigest)
+    // A published .meta attests to transfer verification. Recovery checks file metadata
+    // only: same-size changes to a private, already committed blob are not rehashed.
+    private fun matchesRecordedFile(file: File, row: Row): Boolean = runCatching {
+        val path = file.toPath()
+        val attrs = Files.readAttributes(path, BasicFileAttributes::class.java)
+        attrs.isRegularFile && row.size in 1..MAX_BLOB && attrs.size() == row.size && Files.isReadable(path)
+    }.getOrDefault(false)
 
-    private fun canOpen(file: File, row: Row, verifyDigest: Boolean): Boolean = runCatching {
-        file.isFile && file.inputStream().use { it.channel.size() == row.size && (!verifyDigest || digest(it) == row.sha) }
+    private fun canOpen(entry: Entry): Boolean = runCatching {
+        entry.file.isFile && entry.file.inputStream().use { it.channel.size() == entry.row.size }
     }.getOrDefault(false)
 
     private fun invalidate(entry: Entry, publish: Boolean = true) {
@@ -289,7 +303,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
 
     fun verifyDownloads(owner: MusicOwner, current: () -> Boolean) = lock.withLock {
         if (!current()) return@withLock
-        val invalid = entries.values.filter { it.row.key.owner == owner && offline(it.row) && !canOpen(it) }
+        val invalid = entries.values.filter { it.row.key.owner == owner && offline(it.row) && !matchesRecordedFile(it.file, it.row) }
         invalid.forEach { invalidate(it, publish = false) }
         if (invalid.isNotEmpty()) refresh()
     }
@@ -647,10 +661,5 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         const val MAX_BLOB = 512L * 1024 * 1024
         const val RESERVE = 64L * 1024 * 1024
         fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
-        fun digest(input: InputStream): String {
-            val hash = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(64 * 1024)
-            while (true) { val n = input.read(buf); if (n < 0) break; hash.update(buf, 0, n) }
-            return hash.digest().hex()
-        }
     }
 }

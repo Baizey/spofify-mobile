@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackContext
@@ -45,7 +46,7 @@ internal fun DetailScreen(
     onBack: () -> Unit,
     onOpen: (MusicItem) -> Unit,
     playback: AppPlayback? = null,
-    onNavigate: ((MusicKind, String) -> Unit)? = null,
+    onNavigate: NavigateMusic,
     onMore: ((MusicItem, PlaybackContext?) -> Unit)? = null,
 ) {
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
@@ -103,19 +104,16 @@ internal fun DetailScreen(
                         DetailActionError(actionError)
                     }
                 }
-                if (item.kind == MusicKind.TRACK) {
+                if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId)?.let { album ->
                     item("track-metadata") {
-                        if (item.albumName.isNotBlank() && onNavigate != null && item.albumId.isNotBlank()) {
-                            TextButton({ onNavigate(MusicKind.ALBUM, item.albumId) },
-                                Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp), contentPadding = PaddingValues(0.dp)) {
-                                Text(item.albumName)
-                            }
-                        }
+                        MusicCreditLabel(album, onNavigate,
+                            Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp).heightIn(min = 48.dp),
+                            style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
             itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
-                MusicRow(row, loader,
+                MusicRow(row, loader, onNavigate = onNavigate,
                     onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context) } }) else null,
                     trackNumber = index + 1,
                     reservePopularity = true,
@@ -134,9 +132,10 @@ internal fun DetailScreen(
         val isTrack = selected.kind == MusicKind.TRACK
         val playable = ready && selected.canPlay()
         val selectedContext = selected.collectionContext(state.revision)
+        val openCredit: NavigateMusic = { menuItem = null; onNavigate(it) }
         SpofifySheet(onDismiss = { menuItem = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
-                if (isTrack) DetailSongMenuHeading(selected, loader)
+                if (isTrack) DetailSongMenuHeading(selected, loader, openCredit)
                 else SheetHeading(selected.name.ifBlank { "Unknown title" })
                 if (isTrack) SheetGroup("Listen")
                 SheetAction("Play now", SpofifyGlyph.Play, playable) {
@@ -153,20 +152,14 @@ internal fun DetailScreen(
                         else playback?.queueTrack(PlaybackTrackReference(selected.id), context)
                     }
                 }
-                if (isTrack && onNavigate != null && (selected.artists.isNotEmpty() || selected.albumId.isNotBlank())) {
-                    SheetGroup("Go to")
-                    selected.artists.filter { it.id.isNotBlank() }.forEach { artist ->
-                        SheetAction(artist.name, SpofifyGlyph.Artist) {
-                            menuItem = null
-                            onNavigate(MusicKind.ARTIST, artist.id)
-                        }
-                    }
-                    if (selected.albumId.isNotBlank() && selected.albumName.isNotBlank()) {
-                        SheetAction(selected.albumName, SpofifyGlyph.Album) {
-                            menuItem = null
-                            onNavigate(MusicKind.ALBUM, selected.albumId)
-                        }
-                    }
+                if (isTrack) {
+                    // Detail headers also open this local More sheet; the root row sheet cannot handle those.
+                    val credits = selected.artists.map(Artist::musicCredit)
+                    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(selected.albumArtist, credits))
+                    val album = albumCredit(selected.albumName, selected.albumId)
+                    if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
+                    artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
+                    if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
                 }
             }
         }
@@ -174,7 +167,7 @@ internal fun DetailScreen(
 }
 
 @Composable
-private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: ((MusicKind, String) -> Unit)?) {
+private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic) {
     val largeText = LocalDensity.current.fontScale > 1.4f
     Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalAlignment = if (largeText) Alignment.Top else Alignment.CenterVertically) {
@@ -186,16 +179,10 @@ private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: ((Mu
             if (item.kind != MusicKind.ARTIST) {
                 item.artists.forEach { artist ->
                     val creditStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.6.sp, lineHeight = 17.01.sp)
-                    if (onNavigate != null && artist.id.isNotBlank()) {
-                        TextButton({ onNavigate(MusicKind.ARTIST, artist.id) },
-                            Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            Text(artist.name.ifBlank { "Unknown artist" }, style = creditStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        Text(artist.name.ifBlank { "Unknown artist" }, style = creditStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-                    }
+                    val credit = artist.musicCredit().let { it.copy(label = it.label.ifBlank { "Unknown artist" }) }
+                    MusicCreditLabel(credit, onNavigate,
+                        if (credit.destination != null) Modifier.heightIn(min = 48.dp) else Modifier,
+                        style = creditStyle, contentModifier = Modifier.padding(vertical = 8.dp))
                 }
             }
             val year = releaseYear(item.releaseDate)
@@ -216,7 +203,7 @@ private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: ((Mu
 }
 
 @Composable
-private fun DetailSongMenuHeading(item: MusicItem, loader: ImageLoader) {
+private fun DetailSongMenuHeading(item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic) {
     Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         MusicArtwork(item, loader, Modifier.size(48.dp))
@@ -224,8 +211,8 @@ private fun DetailSongMenuHeading(item: MusicItem, loader: ImageLoader) {
             Text(item.name.ifBlank { "Unknown title" }, style = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
             if (item.artists.isNotEmpty()) {
-                Text(item.artists.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                MusicCredits(item.artists.map(Artist::musicCredit), onNavigate, Modifier.padding(top = 3.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp))
             }
         }
     }

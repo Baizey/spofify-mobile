@@ -88,7 +88,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
             override fun monotonicMs() = SystemClock.elapsedRealtime()
             override fun wallTimeMs() = System.currentTimeMillis()
         }, current, library = music.library, recordPlay = music.personal::recordLocal,
-            canPlaySharedPlaylist = music.personal.replica::canPlaySharedPlaylist)
+            canPlaySharedPlaylist = music.personal.replica::canPlaySharedPlaylist,
+            canRevalidateManualOccurrence = music.personal.replica::canRevalidateManualOccurrence)
         val selected = AppPlayback(controller, music.indexReady) { current() && mutable.value?.controller === controller }
         controller.setOffline(manual)
         music.personal.attach(controller)
@@ -159,7 +160,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         audio.player === player && target.value === selected && mediaSession?.controllerForCurrentRequest != null
     }
 
-    fun foreground() {
+    fun foreground(returned: Boolean) {
+        if (returned) reconnect?.foregroundReturned()
         music.verifyDownloads()
         music.personal.checkFreshness()
         maintenance?.refreshNow()

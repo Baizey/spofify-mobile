@@ -3,6 +3,7 @@ package dev.spofify.mobile.feature.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.spofify.mobile.core.library.MusicItem
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.library.validSearchQuery
 import dev.spofify.mobile.core.search.SearchApi
 import dev.spofify.mobile.core.search.SearchErrorCode
@@ -38,7 +39,11 @@ internal data class SearchState(
 }
 
 /** One ranked snapshot; cursor continuation never mixes it with a fresh search. */
-internal class SearchViewModel(private var api: SearchApi) : ViewModel() {
+internal class SearchViewModel(
+    private var api: SearchApi,
+    val kind: MusicKind? = null,
+    initialQuery: String = "",
+) : ViewModel() {
     private var local = false
     private var owner: LibraryReadOwner? = null
 
@@ -61,7 +66,8 @@ internal class SearchViewModel(private var api: SearchApi) : ViewModel() {
     // Retain the spent recovery allowance across destination pauses.
     private data class Attempt(val request: Request, val recovered: Boolean = false, val wait: Boolean = false)
 
-    private val mutable = MutableStateFlow(SearchState())
+    private val mutable = MutableStateFlow(if (initialQuery.isNotBlank() && validSearchQuery(initialQuery))
+        SearchState(query = initialQuery, queryGeneration = 1, paused = true) else SearchState())
     val state = mutable.asStateFlow()
     private var generation = 0L
     private var consumedAnchorGeneration = 0L
@@ -230,7 +236,7 @@ internal class SearchViewModel(private var api: SearchApi) : ViewModel() {
     }
 
     private suspend fun readFirst(query: String): SearchResultSnapshot {
-        val page = api.search(query)
+        val page = api.search(query, kind)
         currentCoroutineContext().ensureActive()
         return SearchResultSnapshot.first(page)
     }

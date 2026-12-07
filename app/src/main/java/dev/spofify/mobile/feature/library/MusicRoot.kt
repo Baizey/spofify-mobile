@@ -36,10 +36,12 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
-import dev.spofify.mobile.feature.personal.RecentScreen
+import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
+
+private const val PlayerCreditReturnKey = "playerCreditReturn"
 
 private enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
     HISTORY("history", "History", SpofifyGlyph.History),
@@ -78,24 +80,42 @@ internal fun MusicRoot(
     var focusIntent by rememberSaveable { mutableIntStateOf(0) }
     val currentFocusIntent = rememberUpdatedState(focusIntent)
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var pendingPlayerReturn by rememberSaveable { mutableStateOf<PlayerCreditReturn?>(null) }
     var devices by rememberSaveable { mutableStateOf(false) }
     var actions by remember { mutableStateOf<MusicActionSelection?>(null) }
     val entry by navigation.currentBackStackEntryAsState()
     var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
-    val search = entry?.destination?.route == "search"
+    val search = entry?.destination?.route == MusicTab.SEARCH.route
     val imeOcclusion = WindowInsets.ime.getBottom(LocalDensity.current)
-    val navigate: (MusicKind, String) -> Unit = remember(navigation) {
-        { kind, id ->
-            val current = navigation.currentBackStackEntry
-            val sameDetail = current?.destination?.route == "music/{kind}/{id}" &&
-                current.arguments?.getString("kind") == kind.name && current.arguments?.getString("id") == id
-            // Different entities share a destination pattern, not a model or Back-stack entry.
-            if (!sameDetail) {
-                rowPlaybackNotice = null
-                navigation.navigate("music/${kind.name}/${Uri.encode(id)}")
+    val popMusic: () -> Unit = remember(navigation) {
+        {
+            val returnTo = navigation.currentBackStackEntry?.savedStateHandle?.get<PlayerCreditReturn>(PlayerCreditReturnKey)
+            if (navigation.popBackStack() && returnTo?.placeFor(currentController.value?.presentation?.trackSelection()) != null) {
+                pendingPlayerReturn = returnTo
+                expanded = true
             }
         }
     }
+    val openMusicRoute: (MusicDestination, Boolean) -> Unit = remember(navigation, focus, keyboard) {
+        { destination, keepBackEntry ->
+            val current = navigation.currentBackStackEntry
+            val route = when (destination) {
+                is MusicDestination.Detail -> {
+                    val same = current?.destination?.route == "music/{kind}/{id}" &&
+                        current.arguments?.getString("kind") == destination.kind.name &&
+                        current.arguments?.getString("id") == destination.id
+                    if (same && !keepBackEntry) null else "music/${destination.kind.name}/${Uri.encode(destination.id)}"
+                }
+            }
+            if (route != null) {
+                focus.clearFocus()
+                keyboard?.hide()
+                rowPlaybackNotice = null
+                navigation.navigate(route)
+            }
+        }
+    }
+    val navigate: NavigateMusic = remember(openMusicRoute) { { openMusicRoute(it, false) } }
     val openActions: (MusicItem, PlaybackContext?) -> Unit = remember(focus, keyboard) {
         { item, collection ->
             focus.clearFocus()
@@ -109,26 +129,28 @@ internal fun MusicRoot(
             keyboard?.hide()
             if (item.kind == MusicKind.TRACK) activateTrackRow(item.id, item.hasAudio && target?.presentation?.canLoadTrack == true,
                 play = { target?.playTrack(it) },
-                openDetails = { navigate(item.kind, item.id) },
+                openDetails = { navigate(MusicDestination.Detail(item.kind, item.id)) },
                 notice = { text -> rowPlaybackNotice = text?.let { message ->
                     navigation.currentBackStackEntry?.id?.let { it to message }
                 } })
-            else navigate(item.kind, item.id)
+            else navigate(MusicDestination.Detail(item.kind, item.id))
         }
     }
     // The graph and its models must not be replaced by playback ticks or IME recomposition.
     val currentOpen by rememberUpdatedState(open)
-    val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions) {
+    val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
+    val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
+    val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic) {
         {
             composable("history") {
-                RecentScreen(currentSource.personal, currentLoader, currentController.value, navigate)
+                HistoryScreen(currentPlayer.value.music, currentLoader, currentController.value, workOffline, historyVisible, navigate)
             }
             composable("search") { owner ->
                 val api = currentSource.search
                 val model: SearchViewModel = viewModel(owner, factory = viewModelFactory { initializer { SearchViewModel(api) } })
                 model.bind(api, currentSource.local, currentSource.readOwner)
                 SearchScreen(model, currentLoader, currentFocusIntent.value, currentOpen, currentController.value,
-                    onMore = { openActions(it, null) })
+                    onMore = { openActions(it, null) }, onNavigate = navigate)
             }
             composable("playlists") {
                 PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
@@ -148,16 +170,12 @@ internal fun MusicRoot(
                 currentStores.Content { models ->
                     val model: DetailViewModel = viewModel(models, key = "detail-${kind.name}-$id",
                         factory = viewModelFactory { initializer { DetailViewModel(source.library, kind, id, source.readOwner) } })
-                    DetailScreen(model, currentLoader, {
-                        val returnOccurrence = owner.savedStateHandle.get<String>("returnPlayerOccurrence")
-                        navigation.popBackStack()
-                        if (returnOccurrence != null && returnOccurrence == currentController.value?.presentation?.queue?.occurrence?.eventId)
-                            expanded = true
-                    }, currentOpen, playback = currentController.value, onNavigate = navigate, onMore = openActions)
+                    DetailScreen(model, currentLoader, popMusic, currentOpen,
+                        playback = currentController.value, onNavigate = navigate, onMore = openActions)
                 }
             }
             composable("settings") {
-                SettingsScreen(identity, currentPlayer.value.cache,
+                SettingsScreen(identity, currentPlayer.value.cache.usage,
                     modeSetting = { ManualModeSetting(identity, sessions, playbackOwner) },
                     onCache = { navigation.navigate("music-cache") }, onAccount = { navigation.navigate("account") },
                     onCredits = { navigation.navigate("credits") },
@@ -172,7 +190,7 @@ internal fun MusicRoot(
     }
     val hasTrack = target?.observeState()?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
-    LaunchedEffect(hasTrack) { if (!hasTrack) expanded = false }
+    LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)
@@ -182,7 +200,7 @@ internal fun MusicRoot(
                     focus.clearFocus()
                     keyboard?.hide()
                     expanded = true
-                }, { devices = true })
+                }, { devices = true }, navigate)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
@@ -193,6 +211,7 @@ internal fun MusicRoot(
                         focus.clearFocus()
                         keyboard?.hide()
                         expanded = false
+                        pendingPlayerReturn = null
                         actions = null
                         rowPlaybackNotice = null
                         tab = destination
@@ -219,12 +238,16 @@ internal fun MusicRoot(
     }
     stores.Content {
       target?.let { active ->
-        if (expanded) FullPlayer(active, loader, source.content, source.local, onNavigate = { kind, id ->
-            val occurrence = active.presentation.queue?.occurrence?.eventId
-            expanded = false
-            navigate(kind, id)
-            navigation.currentBackStackEntry?.savedStateHandle?.set("returnPlayerOccurrence", occurrence)
-        }) { expanded = false }
+        if (expanded) FullPlayer(active, loader, source.content, source.local,
+            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null },
+            onNavigate = { destination, returnTo ->
+                val before = navigation.currentBackStackEntry
+                pendingPlayerReturn = null
+                expanded = false
+                // Even if the entity is already underneath the player, Back must return to the panel.
+                openMusicRoute(destination, true)
+                navigation.currentBackStackEntry?.takeIf { it != before }?.savedStateHandle?.set(PlayerCreditReturnKey, returnTo)
+            }) { expanded = false; pendingPlayerReturn = null }
         if (devices) DevicesSheet(active.controller) { devices = false }
       }
       actions?.let { selection ->

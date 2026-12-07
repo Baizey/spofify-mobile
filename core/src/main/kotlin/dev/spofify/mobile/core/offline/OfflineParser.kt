@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.json.StrictJsonObject
 import dev.spofify.mobile.core.personal.PersonalArtist
 import dev.spofify.mobile.core.personal.PersonalCoverage
 import dev.spofify.mobile.core.personal.PersonalTrack
+import dev.spofify.mobile.core.library.OptionalAlbumArtistSerializer
 import kotlinx.serialization.json.*
 
 internal object OfflineParser {
@@ -82,7 +83,7 @@ internal object OfflineParser {
 
     private fun track(root: JsonObject, incomplete: Boolean): PersonalTrack {
         require(root.keys.all { it in setOf("kind", "id", "name", "hasAudio", "coverage", "artists", "genres",
-            "albumId", "albumName", "albumType", "releaseDate", "relation", "durationMs", "discNumber", "trackNumber") })
+            "albumId", "albumName", "albumType", "releaseDate", "relation", "durationMs", "discNumber", "trackNumber", "albumArtist") })
         val hasAudio = root.bool("hasAudio")
         require(root.string("kind") == "track" && (hasAudio || incomplete))
         val id = root.string("id").also { require(OfflineValidation.id(it)) }
@@ -93,7 +94,9 @@ internal object OfflineParser {
         val artists = root["artists"]?.let { root.array("artists").map { value ->
             val artist = value as? JsonObject ?: error("Invalid artist")
             artist.fields("id", "name")
-            PersonalArtist(artist.string("id").also { require(OfflineValidation.id(it)) }, artist.display("name"))
+            // Go can send a display-only credit without a linked catalog artist.
+            val artistId = artist.string("id").also { require(it.isEmpty() || OfflineValidation.id(it)) }
+            PersonalArtist(artistId, artist.display("name"))
         } }.orEmpty()
         val genres = root["genres"]?.let { root.array("genres").map { value -> displayText(value.stringValue()) } }.orEmpty()
         val albumId = root.optionalDisplay("albumId").also { require(it.isEmpty() || OfflineValidation.id(it)) }
@@ -101,7 +104,8 @@ internal object OfflineParser {
             PersonalCoverage(tracks, available, coverage.count("albums")), artists, genres, albumId,
             root.optionalDisplay("albumName"), root.optionalDisplay("albumType"), root.optionalDisplay("releaseDate"),
             root.optionalDisplay("relation"), root.optionalCount("durationMs"),
-            Math.toIntExact(root.optionalCount("discNumber")), Math.toIntExact(root.optionalCount("trackNumber")))
+            Math.toIntExact(root.optionalCount("discNumber")), Math.toIntExact(root.optionalCount("trackNumber")),
+            root["albumArtist"]?.let(OptionalAlbumArtistSerializer::parse))
     }
 
     fun media(bytes: ByteArray, requestedId: String): OfflineMediaDescriptor {

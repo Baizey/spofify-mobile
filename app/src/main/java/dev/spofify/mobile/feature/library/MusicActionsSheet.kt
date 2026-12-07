@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
@@ -29,7 +30,7 @@ internal fun MusicActionsSheet(
     controller: AppPlayback?,
     personal: LivePersonal,
     loader: ImageLoader,
-    onNavigate: (MusicKind, String) -> Unit,
+    onNavigate: NavigateMusic,
     onDismiss: () -> Unit,
 ) {
     val item = selection.item
@@ -43,6 +44,10 @@ internal fun MusicActionsSheet(
         AddTrackToPlaylistSheet(personal, item, onDismiss)
         return
     }
+    val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
+    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
+    val album = if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId) else null
+    val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
@@ -52,8 +57,7 @@ internal fun MusicActionsSheet(
                     MusicArtwork(item, loader)
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, lineHeight = 26.sp))
-                        Text(item.artists.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MusicCredits(credits)
                     }
                 }
                 SheetGroup("Listen")
@@ -71,19 +75,10 @@ internal fun MusicActionsSheet(
             if (item.kind == MusicKind.TRACK) {
                 SheetGroup("Library")
                 SheetAction("Add to playlist", SpofifyGlyph.Plus, personal.replica.view.value.connected && item.hasAudio) { adding = true }
-                val navigableArtists = item.artists.filter { it.id.isNotBlank() }
-                if (navigableArtists.isNotEmpty() || item.albumId.isNotBlank()) SheetGroup("Go to")
-                navigableArtists.forEach { artist ->
-                    SheetAction(artist.name, SpofifyGlyph.Artist) {
-                        onDismiss()
-                        onNavigate(MusicKind.ARTIST, artist.id)
-                    }
-                }
-                if (item.albumId.isNotBlank()) SheetAction(item.albumName, SpofifyGlyph.Album) {
-                    onDismiss()
-                    onNavigate(MusicKind.ALBUM, item.albumId)
-                }
             }
+            if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
+            artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
+            if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
         }
     }
 }

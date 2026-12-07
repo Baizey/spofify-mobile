@@ -21,7 +21,10 @@ class PinnedSong internal constructor(private val file: File, private val size: 
         if (retired || !allowed()) throw IOException("Music range unavailable")
         if (position !in 0..size) throw MusicPositionOutOfBounds()
         val input = file.inputStream()
-        try { input.channel.position(position) } catch (e: Exception) { input.close(); throw e }
+        try {
+            if (input.channel.size() != size) throw IOException("Music file size changed")
+            input.channel.position(position)
+        } catch (e: Exception) { input.close(); throw e }
         ranges++
         return AudioStream(input, size - position, permitted = ::allowed) {
             try { input.close() } finally { synchronized(this) { if (--ranges == 0 && retired) release() } }
@@ -47,8 +50,10 @@ class MusicSourceChoice(private val acquire: (String) -> PinnedSong?, private va
         allowTemporary: () -> Boolean = { true }, onChoice: (isDownloaded: () -> Boolean) -> Unit = {}): AudioStream? {
         if (closed || id != null && track != id) throw IOException("Music source retired")
         fun open(held: PinnedSong): AudioStream {
-            onChoice(held::isDownloaded)
-            return held.open(position) { held.isDownloaded() || allowTemporary() }
+            val stream = held.open(position) { held.isDownloaded() || allowTemporary() }
+            try { onChoice(held::isDownloaded) }
+            catch (e: Exception) { stream.close(); throw e }
+            return stream
         }
         if (id != null) return pin?.let(::open)
         // Cancellation while acquiring a pin is not an authoritative miss.

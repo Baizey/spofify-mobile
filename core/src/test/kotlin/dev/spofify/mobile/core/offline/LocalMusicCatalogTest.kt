@@ -7,6 +7,7 @@ import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackContentException
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.content.WaveformState
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.LibraryException
 import dev.spofify.mobile.core.library.MusicItem
@@ -69,6 +70,50 @@ class LocalMusicCatalogTest {
         }
         assertTrue(catalog.albumTracks("nonexistent").items.isEmpty())
         assertTrue(catalog.detail(MusicKind.TRACK, "lib-1").hasAudio)
+    }
+
+    @Test fun persistedAlbumArtistIsSeparateFromSameNamedPerformersAndDoesNotGrantPlayback() = runBlocking {
+        val owner = AlbumArtist("exact-owner", "Shared")
+        val guest = Artist("", "Shared")
+        val performer = Artist("different-id", "Shared")
+        val personal = track("lib", "Song").copy(artists = listOf(PersonalArtist(guest.id, guest.name)))
+        val library = libraryTrack("lib", "Song").copy(artists = listOf(performer), albumArtist = owner)
+        available = setOf(personal.id, "queue")
+        open().rememberTracks(listOf(LocalTrackMetadata.Personal(personal), LocalTrackMetadata.Library(library),
+            LocalTrackMetadata.Cached("queue", "Song from queue", "another-album", "Another album", albumArtist = owner)))
+        val restored = open()
+        val restoredTrack = restored.detail(MusicKind.TRACK, personal.id)
+        assertEquals(listOf(guest, performer), restoredTrack.artists)
+        assertEquals(owner, restoredTrack.albumArtist)
+        assertEquals(owner, restored.detail(MusicKind.TRACK, "queue").albumArtist)
+        assertNull(restored.personalTrack("queue"))
+        assertEquals(0L, restored.detail(MusicKind.ARTIST, owner.id).availableTracks)
+        assertEquals(setOf("album-1", "another-album"), restored.artistAlbums(owner.id).items.map { it.id }.toSet())
+        assertEquals(1L, restored.detail(MusicKind.ARTIST, performer.id).availableTracks)
+        assertNull(CatalogTrackRecord(library = library.catalogWire(), personal = personal.copy(albumId = "different-album"))
+            .project().albumArtist)
+    }
+
+    @Test fun legacyLibraryCanFillAnExplicitQueueOwnerOnlyForTheExactTrackAndAlbum() = runBlocking {
+        val owner = AlbumArtist("exact-owner", "Shared")
+        val library = libraryTrack("lib", "Library title").copy(artists = listOf(Artist("", owner.name)))
+        val cached = LocalTrackMetadata.Cached(library.id, "Queue title", library.albumId, "Queue label", albumArtist = owner)
+        available = setOf(library.id)
+        open().rememberTracks(listOf(LocalTrackMetadata.Library(library), cached))
+        val restored = open().detail(MusicKind.TRACK, library.id)
+        assertEquals(owner, restored.albumArtist)
+        assertEquals(library.name, restored.name)
+        assertEquals(library.artists, restored.artists)
+        fun project(queue: LocalTrackMetadata.Cached, item: MusicItem = library) =
+            CatalogTrackRecord(library = item.catalogWire(), cached = queue).project().albumArtist
+        assertNull(project(cached.copy(albumId = "other-album", album = library.albumName)))
+        assertNull(project(cached.copy(id = "other-track")))
+        assertNull(project(cached.copy(albumId = ""), library.copy(albumId = "")))
+        assertNull(project(cached.copy(albumArtist = null)))
+        val current = AlbumArtist("linked-owner", "Shared")
+        assertEquals(current, project(cached, library.copy(albumArtist = current)))
+        val personal = track(library.id, "Personal title").copy(albumId = "")
+        assertNull(CatalogTrackRecord(library = library.catalogWire(), personal = personal, cached = cached).project().albumArtist)
     }
 
     @Test fun prefetchedQueueCreditsAndLegacyTitlesSurviveRestartWithoutDetailOrListeningItems() = runBlocking {

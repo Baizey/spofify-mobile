@@ -2,10 +2,15 @@ package dev.spofify.mobile.playback
 
 import android.util.Log
 import dev.spofify.mobile.core.auth.*
+import dev.spofify.mobile.core.offline.OfflineManifest
+import dev.spofify.mobile.core.offline.OfflinePlaylistKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.AccountChannel
+import dev.spofify.mobile.core.playback.PlaybackContext
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
@@ -14,6 +19,8 @@ import kotlinx.serialization.json.encodeToJsonElement
 
 internal interface LivePersonal {
     val replica: AccountPersonalReplica
+    val recent: Flow<RecentHistoryView>
+    fun watchRecent(): AutoCloseable
     fun command(intent: PersonalIntent): Boolean
     fun watch(id: String): AutoCloseable
     fun refreshAccount()
@@ -27,9 +34,14 @@ internal class AccountPersonalSource(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {},
+    private val wantedOfflinePlaylists: () -> Set<String>? = { null },
+    recentRead: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
+    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, recentRead)
+    override val recent = recentHistory.view
+    val calendarHistory = CalendarHistorySource(identity, sessions, io = io)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
     private val transfers = mutableMapOf<String, PlaylistTransfer>()
@@ -55,9 +67,20 @@ internal class AccountPersonalSource(
                 withContext(io) {
                     try {
                         beforePersist(snapshot)
-                        file.write(snapshot) { commit -> sessions.commitLocalIfCurrent(identity, commit) }
-                        last = snapshot
-                        if (sessions.isCurrent(identity)) persisted.value = snapshot
+                        var published = false
+                        file.write(snapshot) { commit ->
+                            sessions.commitLocalIfCurrent(identity) {
+                                // A stopped/staged write must not replace a confirmed clear.
+                                if (replica.snapshots.value.historyReset == snapshot.historyReset) {
+                                    commit()
+                                    published = true
+                                }
+                            }
+                        }
+                        if (published) {
+                            last = snapshot
+                            if (sessions.isCurrent(identity)) persisted.value = snapshot
+                        }
                     } catch (e: java.io.IOException) { Log.w("SpofifyPersonal", "Could not persist saved views") }
                     catch (e: IllegalArgumentException) { Log.w("SpofifyPersonal", "Saved views exceed storage bounds") }
                 }
@@ -70,7 +93,15 @@ internal class AccountPersonalSource(
         }
     }
 
-    fun availability(online: Boolean, ids: Set<String>) = replica.availability(online, ids)
+    fun availability(online: Boolean, ids: Set<String>) {
+        recentHistory.availability(online, ids)
+        replica.availability(online, ids)
+    }
+
+    override fun watchRecent(): AutoCloseable {
+        refreshAccount()
+        return recentHistory.watch()
+    }
 
     fun attach(next: AccountChannel?) {
         if (next === channel) return
@@ -118,6 +149,7 @@ internal class AccountPersonalSource(
                     waitingForAccount = false
                     val watchedVersions = watching.keys.associateWith(replica::version)
                     try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) { return@publishIfCurrent }
+                    recentHistory.historyChanged()
                     nextAccountReadAt = 0L
                     connectionGrant = owner
                     for ((id, version) in watchedVersions) {
@@ -127,7 +159,12 @@ internal class AccountPersonalSource(
                 } else if (connectionGrant === owner) {
                     update.change?.let { change ->
                         try {
-                            replica.receiveChange(change)?.let { id ->
+                            val before = replica.snapshots.value
+                            val repair = replica.receiveChange(change)
+                            val after = replica.snapshots.value
+                            if (before.historyReset != after.historyReset) calendarHistory.clear()
+                            if (before.recent != after.recent) recentHistory.historyChanged()
+                            repair?.let { id ->
                                 failedUntil.remove(id)
                                 requestDetail(id)
                             }
@@ -235,10 +272,24 @@ internal class AccountPersonalSource(
             throw CancellationException("Download authority retired")
     }
 
-    fun retainDownload(summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>, owner: OnlineGrant?) = afterRestore {
-        if (owner != null) sessions.publishIfCurrent(owner) { replica.retainDownload(summary, rows) }
-        else if (sessions.isCurrent(identity)) replica.retainDownload(summary, rows)
+    fun offlineMembership(manifests: List<OfflineManifest>) {
+        if (!sessions.isCurrent(identity)) return
+        replica.offlineMembership(manifests.map { manifest ->
+            val collection = manifest.collection
+            val kind = if (collection.playlistKind == OfflinePlaylistKind.MANUAL) PersonalPlaylistKind.MANUAL else PersonalPlaylistKind.DERIVED
+            val revision = requireNotNull(collection.revision)
+            PersonalPlaylistSummary(collection.reference.id, collection.name, collection.description.orEmpty(), kind,
+                PersonalCountState.EXACT, manifest.total, manifest.recordedAudioTotal,
+                PersonalPlaylistCapabilities(false, false, false, true, false, false, false), revision, "", "") to
+                ReplicaPlaylist(revision, manifest.items.map { PersonalManualEntry(it.occurrenceId, it.position, it.track) })
+        })
     }
+
+    fun resolveCachedPlaylist(context: PlaybackContext, selected: PlaybackTrackReference?, downloads: Set<String>,
+        forOnlineProjection: Boolean = false) =
+        (if (forOnlineProjection) replica.snapshots.value.details[context.id]
+        else replica.offlinePlaylistDetail(context.id, wantedOfflinePlaylists()?.contains(context.id)))
+            ?.let { cachedPlaylistRows(it.rows, context, selected, downloads) }
 
     fun recordLocal(entry: PersonalHistoryEntry) = afterRestore {
         if (sessions.isCurrent(identity)) replica.recordLocal(entry)

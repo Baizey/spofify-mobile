@@ -35,6 +35,7 @@ internal class PlaybackHistory(private val clock: PlaybackClock, private val rec
             credited = true
             val metadata = PersonalTrack("track", row.id, row.name, true, PersonalCoverage(1, 1, 0),
                 artists = row.artists.map { PersonalArtist(it.id.orEmpty(), it.name) }, albumId = row.albumId,
+                albumArtist = row.albumArtist,
                 albumName = row.albumName, durationMs = (row.duration * 1000).toLong())
             record(PersonalHistoryEntry(serverId ?: "mobile:$event", Instant.ofEpochMilli(clock.wallTimeMs()).toString(),
                 metadata, origin = "offline".takeIf { offline && serverId == null }))

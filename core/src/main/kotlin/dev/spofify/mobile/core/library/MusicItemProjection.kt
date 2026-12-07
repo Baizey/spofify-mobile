@@ -1,11 +1,14 @@
 package dev.spofify.mobile.core.library
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 /** Shared catalog metadata only. The legacy administrator path never enters MusicItem. */
 @Serializable internal class MusicArtistWire(val id: String, val name: String)
 @Serializable internal class MusicCoverageWire(val tracks: Long, val inLibrary: Long)
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable internal class MusicItemWire(
     val kind: String, val id: String, val name: String = "",
     val artists: List<MusicArtistWire> = emptyList(), val albumId: String = "", val albumName: String = "",
@@ -13,6 +16,8 @@ import kotlinx.serialization.json.*
     val hasAudio: Boolean? = null, private val libraryPath: String? = null, val coverage: MusicCoverageWire,
     val genres: List<String> = emptyList(),
     val albumType: String = "", val relation: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = OptionalAlbumArtistSerializer::class) val albumArtist: AlbumArtist? = null,
 ) {
     fun audio(legacyAdministratorFallback: Boolean): Boolean = hasAudio ?: if (legacyAdministratorFallback)
         !libraryPath.isNullOrEmpty() else throw IllegalArgumentException("Missing audio availability")
@@ -25,6 +30,7 @@ internal fun validMusicEntityId(value: String): String = value.also {
 /** Legacy fallback is opt-in at the old Library endpoint only; new clients default to positive facts. */
 internal fun projectMusicItem(wire: MusicItemWire, legacyAdministratorFallback: Boolean = false): MusicItem {
     val kind = MusicKind.entries.single { it.plural == wire.kind + "s" }
+    require(wire.albumArtist == null || kind == MusicKind.TRACK)
     require(wire.durationMs >= 0 && wire.trackNumber >= 0)
     require(wire.coverage.inLibrary >= 0 && wire.coverage.tracks >= wire.coverage.inLibrary)
     val audio = wire.audio(legacyAdministratorFallback)
@@ -34,7 +40,7 @@ internal fun projectMusicItem(wire: MusicItemWire, legacyAdministratorFallback: 
     return MusicItem(kind, validMusicEntityId(wire.id), wire.name, artists, wire.albumId, wire.albumName,
         wire.releaseDate, wire.durationMs, wire.trackNumber, audio,
         wire.coverage.inLibrary, wire.coverage.tracks, wire.genres,
-        albumType = wire.albumType, relation = wire.relation)
+        albumType = wire.albumType, relation = wire.relation, albumArtist = wire.albumArtist)
 }
 
 /** Strict positive wire types, followed by the same metadata rules as Library browsing. */

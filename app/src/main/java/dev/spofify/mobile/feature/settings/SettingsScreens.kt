@@ -16,12 +16,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.feature.library.PageTitle
-import dev.spofify.mobile.playback.AutomaticMusicCache
+import dev.spofify.mobile.playback.MusicStorageStatus
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 internal fun SettingsScreen(
     identity: AccountIdentity,
-    cache: AutomaticMusicCache?,
+    musicStorage: StateFlow<MusicStorageStatus>,
     modeSetting: @Composable () -> Unit,
     onCache: () -> Unit,
     onAccount: () -> Unit,
@@ -29,6 +30,7 @@ internal fun SettingsScreen(
     playbackSetting: @Composable () -> Unit = {},
     updates: @Composable () -> Unit = {},
 ) {
+    val storageStatus by musicStorage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val versionName = remember(context) {
         // Read the packaged version, including any release output override from Gradle.
@@ -42,7 +44,7 @@ internal fun SettingsScreen(
         playbackSetting()
         SettingsGroup("Storage")
         modeSetting()
-        SettingsLink("Music storage", musicStorageSummary(cache?.usage?.collectAsStateWithLifecycle()?.value), onCache)
+        SettingsLink("Music storage", musicStorageSummary(storageStatus), onCache)
         SettingsGroup("About")
         SettingsRow("Version", versionName)
         updates()

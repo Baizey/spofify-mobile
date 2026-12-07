@@ -31,7 +31,7 @@ internal class PlaylistFiles(private val dir: File, private val forceDirectory: 
             return OfflineManifest(header, fence, rows, rows.size.toLong(), rows.size.toLong())
         }
     }
-    private data class Saved(val file: File, val tracks: Set<SongKey>)
+    private class Saved(val file: File, val tracks: Set<SongKey>, val token: Any = Any())
     private data class Pending(val key: Pair<MusicOwner, String>, val next: Saved, val previous: ByteArray?)
     data class Publication(val owner: MusicOwner, val id: String, val superseded: Set<SongKey>, val required: Set<SongKey>)
     private var pending: Pending? = null
@@ -39,6 +39,8 @@ internal class PlaylistFiles(private val dir: File, private val forceDirectory: 
     private val counts = mutableMapOf<SongKey, Int>()
     val required: Set<SongKey> get() = counts.keys
     fun committedIds(): Set<Pair<MusicOwner, String>> = saved.keys.toSet()
+    // A replacement may change order/occurrences without changing the playlist or track IDs.
+    fun committedTokens(): Map<Pair<MusicOwner, String>, Any> = saved.mapValues { it.value.token }
     fun readyIds(available: Set<SongKey>): Set<Pair<MusicOwner, String>> =
         saved.entries.mapNotNullTo(hashSetOf()) { (id, playlist) -> id.takeIf { available.containsAll(playlist.tracks) } }
 

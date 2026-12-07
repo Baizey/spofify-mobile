@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Hosted CI only. Never discover or connect to a workstation device or ADB server.
+: "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}"
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+state=$(mktemp -d "$RUNNER_TEMP/mobile-credit-avd.XXXXXX")
+export ANDROID_AVD_HOME="$state/avd" ANDROID_EMULATOR_HOME="$state/emulator"
+export ANDROID_ADB_SERVER_PORT=5038
+unset ADB_SERVER_SOCKET ANDROID_SERIAL
+adb="$ANDROID_HOME/platform-tools/adb"
+serial=emulator-5564
+emu_pid=''
+cleanup() {
+    if [[ -n "$emu_pid" ]]; then kill "$emu_pid" 2>/dev/null || true; wait "$emu_pid" 2>/dev/null || true; fi
+    "$adb" kill-server || true
+    rm -rf -- "$state"
+}
+trap cleanup EXIT
+
+image='system-images;android-35;google_apis;x86_64'
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'emulator' 'platform-tools' "$image"
+mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
+printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name mobile-credit --package "$image" --device pixel_6
+sudo chmod a+rw /dev/kvm
+"$adb" start-server
+"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu swiftshader_indirect \
+    -no-window -no-audio -no-snapshot -no-boot-anim > "$state/emulator.log" 2>&1 &
+emu_pid=$!
+for ((i = 0; i < 90; i++)); do
+    if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then break; fi
+    if ! kill -0 "$emu_pid" 2>/dev/null; then break; fi
+    sleep 2
+done
+if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) != 1 ]]; then
+    tail -100 "$state/emulator.log" >&2
+    exit 1
+fi
+
+outputs="$RUNNER_TEMP/mobile-credit-render"
+mkdir -p "$outputs"
+"$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
+"$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
+status=0
+"$adb" -s "$serial" shell am instrument -w -r dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner \
+    | tee "$outputs/instrumentation.txt" || status=$?
+renders=(track-credit-rows.png track-credit-rows-large-text.png
+    playlist-credit-sheet.png track-credit-dropdown-large-text.png
+    settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
+    music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png
+    recent-short.png recent-100-top.png recent-100-bottom.png
+    history-top-full.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
+    history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png
+    history-recent-ordered-play.png history-top-ordered-play.png
+    artist-loading-normal-identity.png artist-loading-normal-releases.png
+    artist-loading-compact-large-text-identity.png artist-loading-compact-large-text-releases.png
+    artist-loading-sparse-guests.png artist-loading-sparse-single.png artist-loading-sparse-complete.png)
+"$adb" -s "$serial" logcat -d -s ArtistLoadingTest:I > "$outputs/artist-loading-measurements.txt"
+for name in "${renders[@]}"; do
+    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+    fi
+done
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
+    exit 1
+fi
+for name in "${renders[@]}"; do
+    test -s "$outputs/$name"
+done
