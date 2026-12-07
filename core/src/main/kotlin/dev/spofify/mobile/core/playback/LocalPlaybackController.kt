@@ -358,33 +358,43 @@ class LocalPlaybackController(
         }
     }
 
+    private class NaturalAdvance(val originKey: Long, val originVisit: PlaybackOccurrence?, val originDuration: Double) {
+        val tried = mutableSetOf<Long>()
+        var deferredHighKeys = emptyList<Long>()
+    }
+
     /** Each occurrence is considered at most once, including repeat-one/all. */
     internal fun advanceAvailable(previous: PlaybackQueueState) {
         val originKey = previous.current?.key ?: return finishNaturalEnd(state.value)
-        advanceAvailable(originKey, previous.occurrence, previous.duration, mutableSetOf())
+        advanceAvailable(NaturalAdvance(originKey, previous.occurrence, previous.duration))
     }
 
-    private fun advanceAvailable(originKey: Long, originVisit: PlaybackOccurrence?, originDuration: Double, tried: MutableSet<Long>) {
+    private fun advanceAvailable(advance: NaturalAdvance) {
         // Missing-audio checks suspend. Start from the live candidate and honor edits to its
         // upcoming rows; neither old indices nor track IDs identify an occurrence.
         val live = state.value
-        fun originIndex() = live.queue.indexOfFirst { it.key == originKey }
+        fun originIndex() = live.queue.indexOfFirst { it.key == advance.originKey }
         val candidates = when (live.repeat) {
             "one" -> sequenceOf(originIndex()).filter { it >= 0 }
             "all" -> (1..live.queue.size).asSequence().map { (live.position + it) % live.queue.size }
             else -> (live.position + 1..live.queue.lastIndex).asSequence()
         }
-        val index = candidates.firstOrNull { tried.add(live.queue[it].key) }
+        val index = candidates.firstOrNull { advance.tried.add(live.queue[it].key) }
+        // Priority pruned by a tentative selection belongs to its current/past rows, which
+        // upcoming edits cannot change. Keep those keys separately until a candidate commits.
+        val highKeys = (live.highKeys + advance.deferredHighKeys).toHashSet()
+        fun priorityAfter(position: Int) = live.queue.drop(position + 1).mapNotNull { it.key.takeIf(highKeys::contains) }
         if (index != null) {
-            start(newVisit(live, index), natural = true, onUnavailable = {
-                advanceAvailable(originKey, originVisit, originDuration, tried)
-            })
+            val selected = newVisit(live, index).copy(highKeys = priorityAfter(index))
+            // A wrap may return some of those keys to upcoming. Once visible there, edits
+            // to live priority (including removal) win; do not keep a second copy.
+            advance.deferredHighKeys = live.queue.take(index + 1).mapNotNull { it.key.takeIf(highKeys::contains) }
+            start(selected, natural = true, onUnavailable = { advanceAvailable(advance) })
         } else {
             // Rewind the completed visit if it still exists, but do not restore an old queue.
             val rewind = originIndex()
-            finishNaturalEnd(if (rewind < 0) live else live.copy(
-                position = rewind, duration = originDuration, occurrence = originVisit,
-            ))
+            finishNaturalEnd(if (rewind < 0) live else live.copy(position = rewind, duration = advance.originDuration,
+                occurrence = advance.originVisit, highKeys = priorityAfter(rewind)))
         }
     }
 
@@ -408,9 +418,14 @@ class LocalPlaybackController(
             }
             if (promoted) {
                 mutableState.value = next
-                op.ready = true
                 arm(op)
-                sampleReady(op, audio.facts())
+                val facts = audio.facts()
+                // The caller must finish reporting its transition to this binding before
+                // this binding's own EOF can trigger another transition.
+                if (facts.binding == op.binding && facts.ended) {
+                    if (op.earlyEnd == null) op.earlyEnd = facts
+                } else sample(op, facts)
+                op.ready = true
                 return
             }
             audio.pause()
@@ -434,7 +449,7 @@ class LocalPlaybackController(
                     AudioResult.OK -> {
                         op.ready = true
                         if (next.desiredPlaying) arm(op)
-                        sampleReady(op, op.earlyEnd ?: audio.facts())
+                        sampleReady(op, audio.facts())
                     }
                     AudioResult.BLOCKED -> fail(op, "blocked")
                     AudioResult.MEDIA -> {
@@ -472,7 +487,8 @@ class LocalPlaybackController(
 
     private fun sampleReady(op: Operation, facts: AudioFacts) {
         // The native EOF latch survives a dropped or delayed observation.
-        if (facts.ended) ended(op, facts) else sample(op, facts)
+        val current = op.earlyEnd ?: facts
+        if (current.ended) ended(op, current) else sample(op, current)
     }
 
     private fun sample(op: Operation, facts: AudioFacts) {

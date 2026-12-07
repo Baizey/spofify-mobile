@@ -565,6 +565,70 @@ class LocalPlaybackControllerTest {
         assertFalse(h.state.isPlaying)
     }
 
+    @Test fun exhaustedFallbackRestoresSurvivingPlayNextPriorityAfterLiveEdits() = runTest {
+        val h = Harness(this)
+        h.library.tracks = listOf("a", "b", "c", "d", "e", "f", "g").map { track(it) }
+        h.controller.playTrack(PlaybackTrackReference("a")); runCurrent()
+        for (id in listOf("d", "e", "c", "b")) assertTrue(h.controller.queueTrack(PlaybackTrackReference(id), next = id != "d"))
+        val complete = h.state.occurrence
+        val removed = h.state.queue.single { it.id == "e" }.key
+        val hold = Gate().also { h.library.hold = it }
+        h.audio.end(h.audio.starts.single()); runCurrent()
+        assertTrue(hold.waiting)
+        assertEquals("b", h.state.current?.id)
+        assertTrue(h.controller.queueTrack(PlaybackTrackReference("f"), next = true))
+        h.controller.remove(removed)
+        assertTrue(h.controller.queueTrack(PlaybackTrackReference("g")))
+        h.controller.setShuffle(true)
+        val edited = h.state.queue
+        assertEquals(listOf("a", "b", "f", "c"), edited.take(4).map { it.id })
+        h.library.missing += edited.drop(1).map { it.id }
+        h.library.hold = null
+        hold.release(); runCurrent()
+        assertEquals(edited, h.state.queue)
+        assertEquals(complete, h.state.occurrence)
+        assertEquals(0, h.state.position)
+        assertEquals(0.0, h.state.elapsed, 0.0)
+        assertFalse(h.state.desiredPlaying)
+        assertTrue(h.state.shuffle)
+        val priority = edited.subList(1, 4).map { it.key }
+        assertEquals(priority, h.state.highKeys)
+        h.controller.setShuffle(false)
+        h.controller.setShuffle(true)
+        assertEquals(priority, h.state.queue.drop(1).take(3).map { it.key })
+        assertFalse(removed in h.state.highKeys)
+    }
+
+    @Test fun supersededMediaRecheckCanNeitherSkipNorFailTheNewOperation() = runTest {
+        for (missing in listOf(false, true)) {
+            val h = Harness(this)
+            h.controller.playCollection(playlist); runCurrent()
+            val hold = Gate().also { h.library.hold = it }
+            h.library.holdAtProbe = 3 // Only B's check after native MEDIA, not the initial admission.
+            h.audio.failPreparation = true
+            h.audio.end(h.audio.starts.single()); runCurrent()
+            assertEquals(listOf("a", "b", "b"), h.library.probes)
+            assertTrue(hold.waiting)
+            val staleAuthority = requireNotNull(h.library.authorization)
+            val b = requireNotNull(h.audio.actual.binding)
+            h.audio.failPreparation = false
+            h.controller.next(); runCurrent()
+            assertFalse(staleAuthority())
+            val c = h.state
+            val cBinding = h.audio.starts.last()
+            assertEquals("c", c.current?.id)
+            assertEquals(c.occurrence?.eventId, cBinding.eventId)
+            assertTrue(c.isPlaying)
+            if (missing) h.library.missing += "b"
+            hold.release()
+            h.audio.end(b); runCurrent()
+            assertEquals(c, h.state)
+            assertEquals(cBinding, h.audio.actual.binding)
+            assertEquals(listOf("a", "b", "b", "c"), h.library.probes)
+            h.controller.retire()
+        }
+    }
+
     @Test fun repeatOneExhaustionKeepsTheEditedQueueAndCompletedVisitAtZero() = runTest {
         val h = Harness(this)
         h.controller.setRepeat("one")
@@ -655,6 +719,7 @@ class LocalPlaybackControllerTest {
         val missing = mutableSetOf<String>()
         val probes = mutableListOf<String>()
         var hold: Gate? = null
+        var holdAtProbe: Int? = null
         var authorization: (() -> Boolean)? = null
 
         override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
@@ -672,7 +737,7 @@ class LocalPlaybackControllerTest {
             assertTrue(isAuthorized())
             probes += track.id
             authorization = isAuthorized
-            hold?.await()
+            if (holdAtProbe == null || holdAtProbe == probes.size) hold?.await()
             return track.id !in missing
         }
     }
