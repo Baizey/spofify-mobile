@@ -96,8 +96,9 @@ class ForegroundReconnectTest {
             { view.connection == PlaybackConnectionState.READY && repository.onlineGrant.value != null },
             { renewals++; repository.renew(requireNotNull(exact).identity) }, {})
         fun start() { repository.start(); maintenance.start(); test.runCurrent(); snapshot() }
-        fun snapshot() {
-            requireNotNull(socket).frames.trySend(accountSnapshot("c$attempts", false, nowMs = clock.wallTimeMs())).getOrThrow()
+        fun snapshot(revision: Long = 1) {
+            requireNotNull(socket).frames.trySend(accountSnapshot("c$attempts", false,
+                nowMs = clock.wallTimeMs(), revision = revision)).getOrThrow()
             test.runCurrent()
             assertEquals(PlaybackConnectionState.READY, view.connection)
         }
@@ -121,7 +122,9 @@ class ForegroundReconnectTest {
         val frames = Channel<String>(Channel.UNLIMITED)
         override val messages = frames.receiveAsFlow()
         override var isOpen = true
-        override fun send(text: String) = isOpen
+        private val sent = mutableListOf<String>()
+        fun commands() = sent.filter { "\"type\":\"command\"" in it }
+        override fun send(text: String) = isOpen && sent.add(text)
         override fun close() { isOpen = false; frames.close() }
     }
 
@@ -226,6 +229,32 @@ class ForegroundReconnectTest {
             repeat(3) { f.loop?.networkImproved() }; f.tick(9_999)
             assertEquals(attempts + 1, f.attempts)
             f.snapshot(); assertFalse(f.policy)
+        }
+    }
+
+    @Test fun unansweredPlaybackRepairReconnectsWithoutForegroundHintOrResendingAdd() = runTest {
+        Fixture(this).use { f ->
+            f.start()
+            val grant = f.repository.onlineGrant.value
+            val oldSocket = requireNotNull(f.socket)
+            assertTrue(f.controller.queueTrack(PlaybackTrackReference("in-flight")))
+            oldSocket.frames.trySend("""{"type":"result","id":"c1:1","status":"accepted","revision":1}""").getOrThrow()
+            oldSocket.frames.trySend("""{"type":"state","generation":1,"revision":3,"delta":{"repeat":"all"}}""").getOrThrow()
+            f.tick(4_999)
+            assertFalse(f.controller.queueTrack(PlaybackTrackReference("after"), next = true))
+            assertEquals(1, f.attempts)
+            f.tick(1)
+            assertFalse(oldSocket.isOpen)
+            assertEquals(2, f.attempts)
+            assertEquals(PlaybackConnectionState.CONNECTING, f.view.connection)
+            assertFalse(f.controller.queueTrack(PlaybackTrackReference("after"), next = true))
+            f.snapshot(revision = 3)
+            val newSocket = requireNotNull(f.socket)
+            assertTrue(newSocket.commands().isEmpty())
+            assertTrue(f.controller.queueTrack(PlaybackTrackReference("after"), next = true))
+            assertTrue("\"id\":\"c2:1\"" in newSocket.commands().single())
+            assertTrue("\"id\":\"c1:1\"" in oldSocket.commands().single())
+            assertSame(grant, f.repository.onlineGrant.value)
         }
     }
 
