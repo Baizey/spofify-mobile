@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
@@ -144,8 +145,8 @@ class HistoryTopLayoutTest {
         val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1").assertIsDisplayed()
         more.performTouchInput { click() }
         compose.onNodeWithText("Go to").assertIsDisplayed()
-        val manual = compose.onNode(hasText("Manual artist") and hasClickAction()).assertIsDisplayed()
-        val provider = compose.onNode(hasText("Provider artist") and hasClickAction()).assertIsDisplayed()
+        val manual = compose.onNode(hasText("Shared artist · Album artist") and hasClickAction()).assertIsDisplayed()
+        val provider = compose.onNode(hasText("Shared artist") and hasClickAction()).assertIsDisplayed()
         compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
         val manualBounds = manual.fetchSemanticsNode().boundsInRoot
         val providerBounds = provider.fetchSemanticsNode().boundsInRoot
@@ -254,11 +255,13 @@ class HistoryTopLayoutTest {
             val name = "Synthetic ${kind.wire.dropLast(1)} ${index + 1}"
             val item = kind.musicKind?.let {
                 val available = kind != HistoryTopKind.TRACKS || index != 2
-                val credits = if (index == 0 && kind == HistoryTopKind.TRACKS) listOf(
-                    Artist(manualArtistId, "Manual artist"), Artist("provider-artist", "Provider artist"), Artist("", "Unidentified guest"),
+                val owned = index == 0 && kind == HistoryTopKind.TRACKS
+                val credits = if (owned) listOf(
+                    Artist("", "Shared artist"), Artist("provider-artist", "Shared artist"), Artist("", "Unidentified guest"),
                 ) else emptyList()
                 MusicItem(it, id, name, credits, "", "", "", 40_000, 1,
-                    hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1)
+                    hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1,
+                    albumArtist = if (owned) AlbumArtist(manualArtistId, "Shared artist") else null)
             }
             val plays = if (kind == HistoryTopKind.GENRES && index == 0) 12_345L else (31 - index).toLong()
             HistoryTopRow(id, name, plays, item, metadataMissing = false)

@@ -10,7 +10,7 @@ internal fun cachedPlaylistRows(entries: List<PersonalManualEntry>, context: Pla
     val rows = entries.map { (entry, _, track) ->
         PlaybackTrack(track.id, track.name, track.artists.map { PlaybackArtist(it.name, it.id) }, track.albumName,
             track.albumId, track.durationMs / 1000.0, 0, 0, "", entryId = entry.takeUnless { derived },
-            targetId = context.id.takeIf { derived }, occurrenceId = entry.takeIf { derived })
+            targetId = context.id.takeIf { derived }, occurrenceId = entry.takeIf { derived }, albumArtist = track.albumArtist)
     }
     val index = if (selected == null) rows.indexOfFirst { it.id in downloads } else rows.indexOfFirst {
         it.id == selected.id && (selected.entryId == null || it.entryId == selected.entryId) &&

@@ -37,6 +37,7 @@ import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.musicCredit
 import dev.spofify.mobile.feature.library.CreditSheetAction
@@ -209,7 +210,7 @@ internal fun PersonalSongActions(
                 onDismiss()
                 remove()
             } } }
-            val artists = credits.filter { it.destination != null }
+            val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(track.albumArtist, credits))
             if (!metadataMissing && (artists.isNotEmpty() || album?.destination != null)) {
                 item("go-to") { SheetGroup("Go to") }
                 items(artists.size, key = { "artist-$it" }) { index ->

@@ -2,6 +2,8 @@ package dev.spofify.mobile.feature.library
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
+import dev.spofify.mobile.core.library.AlbumArtist
+import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.LibraryClient
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.offline.OfflineClient
@@ -27,7 +29,7 @@ class MobileRowCreditsGoFixtureTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test(timeout = 90_000)
-    fun exactPlaylistAndLibraryCreditsOpenTheirArtistDetailsAndLeaveNameOnlyGuestsInert() = runBlocking {
+    fun exactPlaylistAndLibraryAlbumArtistActionsOpenTheirDetailsWithoutChangingAuthoredCredits() = runBlocking {
         val executable = System.getenv("SPOFIFY_GO_ROW_CREDITS_FIXTURE_BIN")
         assumeTrue("Run scripts/test-go-mobile-row-credits.sh with the exact Go revision", !executable.isNullOrEmpty())
         val revision = requireNotNull(System.getenv("SPOFIFY_GO_ROW_CREDITS_FIXTURE_REVISION"))
@@ -75,15 +77,30 @@ class MobileRowCreditsGoFixtureTest {
                     OfflineCollectionRef(OfflineCollectionKind.PLAYLIST, descriptor.string("playlistId")))
                 val manualDestination = MusicDestination.Detail(MusicKind.ARTIST, owner)
                 val providerDestination = MusicDestination.Detail(MusicKind.ARTIST, linkedArtist)
-                val expectedManual = listOf(MusicCredit(descriptor.string("ownerArtistName"), manualDestination),
-                    MusicCredit(guest, null))
-                val expectedLinked = listOf(MusicCredit(descriptor.string("linkedArtistName"), providerDestination))
-                assertEquals(expectedManual, manifest.items.single { it.track.id == ownedTrack }
-                    .track.musicItem().artists.map { it.musicCredit() })
-                assertEquals(expectedLinked, manifest.items.single { it.track.id == linkedTrack }
-                    .track.musicItem().artists.map { it.musicCredit() })
-                assertEquals(expectedManual, library.detail(MusicKind.TRACK, ownedTrack).artists.map { it.musicCredit() })
-                assertEquals(expectedLinked, library.detail(MusicKind.TRACK, linkedTrack).artists.map { it.musicCredit() })
+                val ownerName = descriptor.string("ownerArtistName")
+                val linkedName = descriptor.string("linkedArtistName")
+                val ownerAlbum = descriptor.string("ownerAlbumId")
+                val linkedAlbum = descriptor.string("linkedAlbumId")
+                val expectedManual = listOf(MusicCredit(ownerName, null), MusicCredit(guest, null))
+                val expectedLinked = listOf(MusicCredit(linkedName, providerDestination))
+                for (item in listOf(manifest.items.single { it.track.id == ownedTrack }.track.musicItem(),
+                    library.detail(MusicKind.TRACK, ownedTrack), library.albumTracks(ownerAlbum).items.single())) {
+                    val credits = item.artists.map(Artist::musicCredit)
+                    assertEquals(expectedManual, credits)
+                    assertEquals(AlbumArtist(owner, ownerName), item.albumArtist)
+                    assertEquals(MusicCredit("$ownerName · Album artist", manualDestination), albumArtistAction(item.albumArtist, credits))
+                    val albumDestination = MusicDestination.Detail(MusicKind.ALBUM, ownerAlbum)
+                    assertEquals(albumDestination, albumCredit(item.albumName, item.albumId)?.destination)
+                    assertEquals(item.albumName, library.detail(albumDestination.kind, albumDestination.id).name)
+                }
+                for (item in listOf(manifest.items.single { it.track.id == linkedTrack }.track.musicItem(),
+                    library.detail(MusicKind.TRACK, linkedTrack), library.albumTracks(linkedAlbum).items.single())) {
+                    val credits = item.artists.map(Artist::musicCredit)
+                    assertEquals(expectedLinked, credits)
+                    assertEquals(AlbumArtist(linkedArtist, linkedName), item.albumArtist)
+                    assertNull(albumArtistAction(item.albumArtist, credits))
+                    assertEquals(linkedAlbum, item.albumId)
+                }
                 for ((destination, name, albumId) in listOf(
                     Triple(manualDestination, descriptor.string("ownerArtistName"), descriptor.string("ownerAlbumId")),
                     Triple(providerDestination, descriptor.string("linkedArtistName"), descriptor.string("linkedAlbumId")),

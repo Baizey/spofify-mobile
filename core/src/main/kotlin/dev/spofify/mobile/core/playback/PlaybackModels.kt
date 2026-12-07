@@ -1,5 +1,9 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.library.AlbumArtist
+import dev.spofify.mobile.core.library.OptionalAlbumArtistSerializer
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -26,6 +30,7 @@ data class PlaybackTrackReference(
     val occurrenceId: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlaybackTrack(
     val id: String,
@@ -41,6 +46,8 @@ data class PlaybackTrack(
     val targetId: String? = null,
     val occurrenceId: String? = null,
     val playbackContext: PlaybackContext? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = OptionalAlbumArtistSerializer::class) val albumArtist: AlbumArtist? = null,
 )
 
 @Serializable

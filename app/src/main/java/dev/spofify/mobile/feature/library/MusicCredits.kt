@@ -21,6 +21,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.DpSize
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackTrack
@@ -43,6 +44,15 @@ internal fun PlaybackTrack.artistCredits(): List<MusicCredit> = artists.map { ar
 internal fun artistCredit(name: String, id: String?): MusicCredit {
     if (!id.isNullOrBlank()) return MusicCredit(name.ifBlank { "Unknown artist" }, MusicDestination.Detail(MusicKind.ARTIST, id))
     return MusicCredit(name, null)
+}
+
+/** The owner is a separate destination, never a replacement for a name-only performer. */
+internal fun albumArtistAction(owner: AlbumArtist?, credits: List<MusicCredit>): MusicCredit? {
+    owner ?: return null
+    val destination = MusicDestination.Detail(MusicKind.ARTIST, owner.id)
+    if (credits.any { it.destination == destination }) return null
+    val label = if (credits.any { it.label == owner.name }) "${owner.name} · Album artist" else owner.name
+    return MusicCredit(label, destination)
 }
 
 internal fun albumCredit(name: String, id: String, fallbackLabel: String = "Album"): MusicCredit? = when {

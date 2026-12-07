@@ -1,5 +1,6 @@
 package dev.spofify.mobile.feature.library
 
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicKind
 import org.junit.Assert.*
@@ -18,6 +19,17 @@ class MusicCreditsTest {
         val name = "Name & ゲスト / ?\n" + "🎶".repeat(205)
         assertEquals(MusicCredit(name, null), artistCredit(name, null))
         assertEquals(MusicCredit(name, null), artistCredit(name, " "))
+    }
+
+    @Test fun albumArtistOnlyDuplicatesAnExactActionableIdAndLabelsCollisions() {
+        val owner = AlbumArtist("owner", "Shared")
+        val credits = listOf(Artist("", "Shared"), Artist("other", "Shared")).map(Artist::musicCredit)
+        val destination = MusicDestination.Detail(MusicKind.ARTIST, owner.id)
+        assertEquals(MusicCredit("Shared · Album artist", destination), albumArtistAction(owner, credits))
+        assertNull(credits.first().destination)
+        assertEquals(MusicCredit("Shared", destination), albumArtistAction(owner, emptyList()))
+        assertNull(albumArtistAction(owner, credits + artistCredit("Alias", owner.id)))
+        assertNull(albumArtistAction(null, credits))
     }
 
     @Test fun albumCreditUsesKnownIdsWithoutInventingActionsForMissingMetadata() {

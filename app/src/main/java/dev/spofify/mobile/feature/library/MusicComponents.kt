@@ -111,7 +111,9 @@ internal fun MusicRow(
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
     val geometry = MusicRowGeometry(numbered = trackNumber != null)
     val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
-    val artistActions = if (onMore == null) credits.filter { it.destination != null } else emptyList()
+    val artistActions = if (onMore == null) {
+        credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
+    } else emptyList()
     val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null || artistActions.isNotEmpty()
     val cue = if (item.kind == MusicKind.TRACK) currentTrack?.catalogRow(item.id) ?: TrackRowCue.NONE else TrackRowCue.NONE
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue,

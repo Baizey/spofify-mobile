@@ -45,7 +45,7 @@ internal fun MusicActionsSheet(
         return
     }
     val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
-    val artists = credits.filter { it.destination != null }
+    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
     val album = if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId) else null
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     SpofifySheet(onDismiss) {

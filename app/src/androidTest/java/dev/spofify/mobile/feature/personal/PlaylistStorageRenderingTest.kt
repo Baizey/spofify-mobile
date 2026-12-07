@@ -14,6 +14,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.cache.*
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
@@ -36,7 +37,8 @@ class PlaylistStorageRenderingTest {
     @Test fun playlistSubtitlePlaysTheTappedOccurrenceAndMoreOpensTheExactArtist() {
         val manualId = "manual-artist-" + "a".repeat(32)
         val track = PersonalTrack("track", "repeated-track", "Repeated song", true, PersonalCoverage(1, 1, 0),
-            artists = listOf(PersonalArtist(manualId, "Manual artist"), PersonalArtist("", "Unidentified guest")))
+            artists = listOf(PersonalArtist("", "Manual artist"), PersonalArtist("", "Unidentified guest")),
+            albumArtist = AlbumArtist(manualId, "Manual artist"))
         val summary = PersonalPlaylistSummary("fixture", "Road songs", "", PersonalPlaylistKind.MANUAL,
             PersonalCountState.EXACT, 2, 2, PersonalPlaylistCapabilities(false, false, false, true, false, false, false),
             1, "", "")
@@ -79,8 +81,11 @@ class PlaylistStorageRenderingTest {
             }
             val more = compose.onAllNodesWithContentDescription("More actions for Repeated song").assertCountEquals(2)
             (0..1).map { more[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }.performTouchInput { click() }
-            val artist = compose.onNode(hasText("Manual artist") and hasClickAction()).performScrollTo().assertIsDisplayed()
+            val artist = compose.onNode(hasText("Manual artist · Album artist") and hasClickAction()).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Go to").assertIsDisplayed()
+            // The authored caption is not an inline link in the row or sheet heading.
+            compose.onAllNodes(hasText(subtitle) and hasClickAction(), useUnmergedTree = true).assertCountEquals(0)
+            compose.onNode(hasText("Manual artist") and hasClickAction()).assertDoesNotExist()
             compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
             compose.waitForIdle()
             val screen = captureSettledWindow()

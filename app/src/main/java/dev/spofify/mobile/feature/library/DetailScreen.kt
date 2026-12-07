@@ -153,7 +153,9 @@ internal fun DetailScreen(
                     }
                 }
                 if (isTrack) {
-                    val artists = selected.artists.map(Artist::musicCredit).filter { it.destination != null }
+                    // Detail headers also open this local More sheet; the root row sheet cannot handle those.
+                    val credits = selected.artists.map(Artist::musicCredit)
+                    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(selected.albumArtist, credits))
                     val album = albumCredit(selected.albumName, selected.albumId)
                     if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
                     artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }

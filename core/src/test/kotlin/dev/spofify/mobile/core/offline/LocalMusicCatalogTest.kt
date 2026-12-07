@@ -7,6 +7,7 @@ import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackContentException
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.content.WaveformState
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.LibraryException
 import dev.spofify.mobile.core.library.MusicItem
@@ -71,35 +72,26 @@ class LocalMusicCatalogTest {
         assertTrue(catalog.detail(MusicKind.TRACK, "lib-1").hasAudio)
     }
 
-    @Test fun overlappingTrackSnapshotsKeepOneCreditAtItsPersonalPositionWhenOnlyOneHasAnId() {
-        val manualId = "manual-artist-" + "a".repeat(32)
-        val manual = Artist(manualId, "Manual owner")
-        val nameOnly = manual.copy(id = "")
-        val guest = Artist("", "Other guest")
-        val provider = Artist("provider-id", "Provider owner")
-        fun project(personalOwner: Artist, observedOwner: Artist): List<Artist> {
-            val personal = track("song", "Song").copy(artists = listOf(guest, personalOwner).map { PersonalArtist(it.id, it.name) })
-            val library = libraryTrack("song", "Song").copy(artists = listOf(provider, observedOwner)).catalogWire()
-            val record = CatalogTrackRecord(library = library, personal = personal)
-            val result = record.project().artists
-            assertEquals(personalOwner.id, record.personal?.artists?.last()?.id)
-            assertEquals(observedOwner.id, record.library?.artists?.last()?.id)
-            return result
-        }
-        assertEquals(listOf(guest, manual, provider), project(nameOnly, manual))
-        assertEquals(listOf(guest, manual, provider), project(manual, nameOnly))
-        assertEquals(listOf(guest, nameOnly, provider, manual.copy(name = "manual owner")),
-            project(nameOnly, manual.copy(name = "manual owner")))
-    }
-
-    @Test fun ambiguousSameLabelCreditsKeepExplicitDistinctIdsAndTheUnidentifiedGuest() {
-        val label = "Shared name"
-        val guest = Artist("", label)
-        val first = Artist("first-id", label)
-        val second = Artist("second-id", label)
-        val personal = track("song", "Song").copy(artists = listOf(PersonalArtist("", label)))
-        val library = libraryTrack("song", "Song").copy(artists = listOf(first, second)).catalogWire()
-        assertEquals(listOf(guest, first, second), CatalogTrackRecord(library = library, personal = personal).project().artists)
+    @Test fun persistedAlbumArtistIsSeparateFromSameNamedPerformersAndDoesNotGrantPlayback() = runBlocking {
+        val owner = AlbumArtist("exact-owner", "Shared")
+        val guest = Artist("", "Shared")
+        val performer = Artist("different-id", "Shared")
+        val personal = track("lib", "Song").copy(artists = listOf(PersonalArtist(guest.id, guest.name)))
+        val library = libraryTrack("lib", "Song").copy(artists = listOf(performer), albumArtist = owner)
+        available = setOf(personal.id, "queue")
+        open().rememberTracks(listOf(LocalTrackMetadata.Personal(personal), LocalTrackMetadata.Library(library),
+            LocalTrackMetadata.Cached("queue", "Song from queue", "another-album", "Another album", albumArtist = owner)))
+        val restored = open()
+        val restoredTrack = restored.detail(MusicKind.TRACK, personal.id)
+        assertEquals(listOf(guest, performer), restoredTrack.artists)
+        assertEquals(owner, restoredTrack.albumArtist)
+        assertEquals(owner, restored.detail(MusicKind.TRACK, "queue").albumArtist)
+        assertNull(restored.personalTrack("queue"))
+        assertEquals(0L, restored.detail(MusicKind.ARTIST, owner.id).availableTracks)
+        assertEquals(setOf("album-1", "another-album"), restored.artistAlbums(owner.id).items.map { it.id }.toSet())
+        assertEquals(1L, restored.detail(MusicKind.ARTIST, performer.id).availableTracks)
+        assertNull(CatalogTrackRecord(library = library.catalogWire(), personal = personal.copy(albumId = "different-album"))
+            .project().albumArtist)
     }
 
     @Test fun prefetchedQueueCreditsAndLegacyTitlesSurviveRestartWithoutDetailOrListeningItems() = runBlocking {

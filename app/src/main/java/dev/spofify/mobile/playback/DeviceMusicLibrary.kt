@@ -34,5 +34,5 @@ internal class DeviceMusicLibrary(
         isAuthorized() && available(track.id)
 
     private fun MusicItem.toPlayback() = PlaybackTrack(id, name, artists.map { PlaybackArtist(it.name, it.id) },
-        albumName, albumId, durationMs / 1000.0, 0, 0, "")
+        albumName, albumId, durationMs / 1000.0, 0, 0, "", albumArtist = albumArtist)
 }
