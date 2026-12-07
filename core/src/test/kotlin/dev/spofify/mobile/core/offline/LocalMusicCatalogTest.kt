@@ -94,6 +94,28 @@ class LocalMusicCatalogTest {
             .project().albumArtist)
     }
 
+    @Test fun legacyLibraryCanFillAnExplicitQueueOwnerOnlyForTheExactTrackAndAlbum() = runBlocking {
+        val owner = AlbumArtist("exact-owner", "Shared")
+        val library = libraryTrack("lib", "Library title").copy(artists = listOf(Artist("", owner.name)))
+        val cached = LocalTrackMetadata.Cached(library.id, "Queue title", library.albumId, "Queue label", albumArtist = owner)
+        available = setOf(library.id)
+        open().rememberTracks(listOf(LocalTrackMetadata.Library(library), cached))
+        val restored = open().detail(MusicKind.TRACK, library.id)
+        assertEquals(owner, restored.albumArtist)
+        assertEquals(library.name, restored.name)
+        assertEquals(library.artists, restored.artists)
+        fun project(queue: LocalTrackMetadata.Cached, item: MusicItem = library) =
+            CatalogTrackRecord(library = item.catalogWire(), cached = queue).project().albumArtist
+        assertNull(project(cached.copy(albumId = "other-album", album = library.albumName)))
+        assertNull(project(cached.copy(id = "other-track")))
+        assertNull(project(cached.copy(albumId = ""), library.copy(albumId = "")))
+        assertNull(project(cached.copy(albumArtist = null)))
+        val current = AlbumArtist("linked-owner", "Shared")
+        assertEquals(current, project(cached, library.copy(albumArtist = current)))
+        val personal = track(library.id, "Personal title").copy(albumId = "")
+        assertNull(CatalogTrackRecord(library = library.catalogWire(), personal = personal, cached = cached).project().albumArtist)
+    }
+
     @Test fun prefetchedQueueCreditsAndLegacyTitlesSurviveRestartWithoutDetailOrListeningItems() = runBlocking {
         available = setOf("cached", "legacy")
         val prefetched = LocalTrackMetadata.Cached("cached", "Prefetched song", "album", "Release",

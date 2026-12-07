@@ -49,7 +49,12 @@ internal data class CatalogTrackRecord(
     val cached: LocalTrackMetadata.Cached? = null,
 ) {
     fun project(): MusicItem {
-        val observed = library?.let { projectMusicItem(it) } ?: cached?.let {
+        val observed = library?.let { projectMusicItem(it) }?.let { item ->
+            // Legacy Library snapshots can precede the explicit owner seen on the queue.
+            val queuedOwner = cached?.takeIf { it.id == item.id && item.albumId.isNotEmpty() && it.albumId == item.albumId }
+                ?.albumArtist
+            if (item.albumArtist == null && queuedOwner != null) item.copy(albumArtist = queuedOwner) else item
+        } ?: cached?.let {
             MusicItem(MusicKind.TRACK, it.id, it.title, it.artists.map { artist -> Artist(artist.id.orEmpty(), artist.name) },
                 it.albumId, it.album, "", it.durationMs, 0, true, 1, 1, albumArtist = it.albumArtist)
         }
@@ -69,7 +74,7 @@ internal data class CatalogTrackRecord(
             track.hasAudio, track.coverage.inLibrary, track.coverage.tracks,
             track.genres.ifEmpty { observed?.genres.orEmpty() }, track.albumType.ifBlank { album?.albumType.orEmpty() },
             track.relation.ifEmpty { observed?.relation.orEmpty() },
-            albumArtist = track.albumArtist ?: album?.takeIf { it.id == track.id }?.albumArtist)
+            albumArtist = track.albumArtist ?: album?.takeIf { it.id == track.id && track.albumId.isNotEmpty() }?.albumArtist)
     }
 }
 
