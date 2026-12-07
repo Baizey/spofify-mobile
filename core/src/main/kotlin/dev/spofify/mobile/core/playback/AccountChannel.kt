@@ -60,7 +60,10 @@ class AccountChannel(
     private var sequence = 0L
     private var commandCounter = 0L
     private var established = 0L
-    private var desynced = false
+    private data class SyncRepair(val life: Long, val socket: PlaybackConnection, val deadline: Long,
+        var generation: Long, var revision: Long)
+    private var syncRepair: SyncRepair? = null
+    private val desynced get() = syncRepair != null
     private val sampleClock = SampleClock(clock)
     private val projection = AccountProjection(library)
     private val pending = linkedMapOf<String, AccountProjection.Pending>()
@@ -85,16 +88,20 @@ class AccountChannel(
             delay(250)
             if (online) {
                 val now = clock.monotonicMs()
+                val repair = syncRepair
+                if (repair != null && repair.life == life && repair.socket === socket && now >= repair.deadline) {
+                    // READY alone cannot wake reconnect. Retire only the binding which failed
+                    // to repair, leaving detach to handle local authority and pending intent.
+                    repair.socket.close()
+                    continue
+                }
                 for (id in timeouts.filterValues { it <= now }.keys) {
                     val bound = pending[id]?.terminalAt
                     if (bound != null && bound > revision) {
-                        // A confirmed result exposed a missing state revision. Don't discard its
-                        // projection without that watermark; repair it or retire this binding.
-                        if (desynced) socket?.close()
-                        else {
-                            timeouts[id] = now + SETTLEMENT_MS
-                            requestSync()
-                        }
+                        // A confirmed result exposed a missing state revision. Keep its projection
+                        // until the watermark arrives or the binding is retired by sync repair.
+                        timeouts[id] = now + SETTLEMENT_MS
+                        requestSync(minRevision = bound)
                         break
                     }
                     pending.remove(id); timeouts.remove(id)
@@ -278,6 +285,7 @@ class AccountChannel(
         superseded = replaced
         localAuthority = !replaced
         advances.clear()
+        syncRepair = null
         clearPending()
         clearExecution()
         error = null
@@ -300,6 +308,12 @@ class AccountChannel(
         val roster = m.decode<List<AccountDevice>>("devices")
         val serverTime = m.long("serverTimeMs").also { require(it in 0..MAX_SAFE_INTEGER) }
         val bindingId = m.string("connectionId").also { require(it.isNotEmpty()) }
+        syncRepair?.let { repair ->
+            // Snapshots may supersede revisions and generations, but never this socket's binding.
+            require(repair.life == life && repair.socket === socket && nextSession == sessionId && bindingId == connectionId)
+            if (nextOwner.generation < repair.generation || nextRevision < repair.revision) return
+            if (clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
+        }
         val sample = m.optional<AccountObservation>("observation")?.takeIf { it.matches(next.cursor) && it.valid() }
         val previouslyOnline = online
         val previouslyOwner = isOwner()
@@ -349,7 +363,7 @@ class AccountChannel(
         online = true
         actual = sample
         sampleClock.seed(serverTime)
-        desynced = false
+        syncRepair = null
         projection.rememberCollection(confirmed.queue, confirmed.collectionFirst)
         retireSettled()
         val existingVisit = nativeCursor
@@ -400,7 +414,7 @@ class AccountChannel(
 
     private fun ownership(m: JsonObject) {
         val received = m.decode<AccountOwner>("owner")
-        if (received != owner) { requestSync(); return }
+        if (received != owner) { requestSync(minGeneration = received.generation); return }
         devices = m.decode("devices")
         publish()
     }
@@ -409,7 +423,7 @@ class AccountChannel(
         val g = m.long("generation")
         val r = m.long("revision")
         if (g < owner.generation || g == owner.generation && r <= revision) return
-        if (g != owner.generation || r != revision + 1 || desynced) { requestSync(); return }
+        if (g != owner.generation || r != revision + 1 || desynced) { requestSync(g, r); return }
         val delta = m.decode<AccountDelta>("delta")
         val routed = m.optional<AccountCommand>("command")
         val old = confirmed
@@ -426,7 +440,7 @@ class AccountChannel(
     private fun conditionalTransport(m: JsonObject) {
         if (!isOwner() || desynced || m.long("generation") != owner.generation) return
         val orderedAt = m.long("revision")
-        if (orderedAt > revision) { requestSync(); return }
+        if (orderedAt > revision) { requestSync(minRevision = orderedAt); return }
         val c = m.decode<AccountCommand>("command")
         val action = c.action.kind
         if (action !in CONDITIONAL_ACTIONS || c.id in handledExecutions) return
@@ -576,20 +590,27 @@ class AccountChannel(
         val done = pending.values.filter { (it.terminalAt ?: Long.MAX_VALUE) <= revision }.map { it.command.id }
         done.forEach { pending.remove(it); timeouts.remove(it) }
     }
-    private fun clearPending() { pending.clear(); timeouts.clear(); desynced = false }
+    private fun clearPending() { pending.clear(); timeouts.clear() }
     private fun clearExecution() {
         executing = null
         transportCommit = null
         settlements.clear()
         ++execution
     }
-    private fun requestSync() {
-        if (!desynced) {
-            desynced = true
-            actual = null
-            send(fields("type" to "sync"))
-            publish()
+    private fun requestSync(minGeneration: Long = owner.generation, minRevision: Long = revision) {
+        val live = socket ?: return
+        val repair = syncRepair
+        if (repair != null) {
+            // Further state may establish a newer watermark, but cannot extend the deadline.
+            repair.generation = maxOf(repair.generation, minGeneration)
+            repair.revision = maxOf(repair.revision, minRevision)
+            return
         }
+        syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS,
+            maxOf(owner.generation, minGeneration), maxOf(revision, minRevision))
+        actual = null
+        send(fields("type" to "sync"))
+        publish()
     }
 
     private fun newObservation(c: AccountCursor, f: AudioFacts, failed: Boolean = false) = AccountObservation(c.key,
@@ -810,6 +831,7 @@ class AccountChannel(
         ticker.cancel()
         listeners.toList().forEach { it(null, null) }
         listeners.clear()
+        syncRepair = null
         clearPending()
         publish()
     }
@@ -819,6 +841,7 @@ class AccountChannel(
         const val MAX_PENDING = 64
         const val MAX_UNCONFIRMED_ADVANCES = 8
         const val ADVANCE_CONFIRM_MS = 5_000L
+        const val SYNC_REPAIR_MS = 5_000L
         const val SETTLEMENT_MS = 15_000L
         val CONDITIONAL_ACTIONS = setOf("next", "seek")
         val OCCURRENCE_ACTIONS = setOf("pause", "resume", "seek", "next", "previous")

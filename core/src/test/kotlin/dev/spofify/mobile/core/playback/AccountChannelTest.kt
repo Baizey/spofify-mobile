@@ -977,6 +977,218 @@ class AccountChannelTest {
         assertFalse(f.channel.playTrack(PlaybackTrackReference("duplicate")))
     }
 
+    @Test fun queueRepairSnapshotBeforeDeadlineSettlesHeldAddExactlyOnce() = runTest {
+        val saved = rows.first().copy(id = "saved")
+        val f = Fixture(this, localRows = { ref, _ ->
+            if (ref?.id == saved.id) LocalPlaybackRows(listOf(saved)) else null
+        })
+        f.connect(); f.snapshot()
+        assertTrue(f.audio.facts.isPlaying)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("pre-gap")))
+        val held = f.socket.commands().single()
+        f.result(held, "accepted", 1)
+        f.delta(3, AccountDelta(repeat = "all")) // Revision 2, the state echo for the add, did not arrive.
+        f.result(held, "applied", 2)
+        assertEquals(1, f.socket.sent.count { it.kind == "sync" })
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        assertEquals(listOf(held), f.socket.commands())
+        assertTrue(f.audio.facts.isPlaying)
+        assertFalse(f.view.isPlaying) // Invalid measurements during desync, not a local audio stop.
+        advanceTimeBy(4_999); runCurrent()
+        val applied = rows.first().copy(id = "pre-gap", key = 3, order = 3)
+        f.snapshot(AccountState(rows + applied, first, "all", false), revision = 3)
+        advanceTimeBy(2); runCurrent()
+        assertTrue(f.socket.isOpen)
+        assertEquals(listOf(applied), f.view.queue.filter { it.id == "pre-gap" })
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        assertEquals(listOf(1L, 3L, 3L), f.socket.commands().map { it.basis.revision })
+        assertEquals(1, f.socket.commands().count { it.id == held.id })
+    }
+
+    @Test fun queueRepairWithoutPendingClosesStuckBindingAndFreshSnapshotRestoresBothPlacements() = runTest {
+        val f = Fixture(this, localRows = { _, _ -> null })
+        f.connect(); f.snapshot(owner = "other")
+        val oldSocket = f.socket
+        f.delta(3, AccountDelta(repeat = "all"))
+        advanceTimeBy(4_000); runCurrent()
+        f.delta(4, AccountDelta(repeat = "one")) // Repeat gaps do not renew the repair deadline.
+        f.snapshot(owner = "other", revision = 3) // Valid wire snapshot, but below the known watermark.
+        assertEquals(1, oldSocket.sent.count { it.kind == "sync" })
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        assertTrue(oldSocket.commands().isEmpty())
+        advanceTimeBy(999); runCurrent()
+        assertTrue(oldSocket.isOpen)
+        advanceTimeBy(1); runCurrent()
+        assertFalse(oldSocket.isOpen)
+        assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("not-saved"))) // No shared or verified local target.
+        f.socket = Socket()
+        f.connect()
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        f.snapshot(owner = "other", revision = 4, connection = "socket-2")
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        assertEquals(listOf("socket-2:1", "socket-2:2"), f.socket.commands().map { it.id })
+    }
+
+    @Test fun queueRepairDeadlineCannotRetireReplacementAfterWorkOffline() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = "other")
+        f.delta(3, AccountDelta(repeat = "all"))
+        advanceTimeBy(2_000); runCurrent()
+        val oldSocket = f.socket
+        f.channel.setOffline(true)
+        assertFalse(oldSocket.isOpen)
+        assertTrue(f.view.offline)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("duplicate")))
+        f.connect()
+        assertEquals(1, f.opens)
+        assertTrue(oldSocket.commands().isEmpty())
+        f.channel.setOffline(false)
+        f.socket = Socket()
+        f.connect(); f.snapshot(owner = "other", revision = 3, connection = "socket-2")
+        advanceTimeBy(3_001); runCurrent()
+        assertTrue(f.socket.isOpen)
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("new-choice")))
+        assertEquals("socket-2:1", f.socket.commands().single().id)
+    }
+
+    @Test fun supersededQueueRepairDoesNotReconnectOrAdmitLocally() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        f.delta(3, AccountDelta(repeat = "all"))
+        f.socket.replaced = true
+        f.disconnect()
+        advanceTimeBy(5_001); runCurrent()
+        assertTrue(f.view.superseded)
+        assertFalse(f.view.localOutput)
+        assertFalse(f.audio.facts.isPlaying)
+        f.connect()
+        assertEquals(1, f.opens)
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("duplicate")))
+        assertTrue(f.socket.commands().isEmpty())
+    }
+
+    @Test fun queueRepairRejectsSnapshotForWrongBinding() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = "other")
+        f.delta(3, AccountDelta(repeat = "all"))
+        f.snapshot(owner = "other", revision = 3, connection = "not-this-binding")
+        assertFalse(f.socket.isOpen)
+        assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
+        assertEquals(1L, f.view.established)
+        assertTrue(f.socket.commands().isEmpty())
+    }
+
+    @Test fun terminalAddWithMissingStateUsesSameBoundedRepair() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = "other")
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("in-flight")))
+        val held = f.socket.commands().single()
+        f.result(held, "applied", 2)
+        advanceTimeBy(15_000); runCurrent()
+        assertEquals(1, f.socket.sent.count { it.kind == "sync" })
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("different")))
+        f.snapshot(owner = "other", revision = 1)
+        advanceTimeBy(5_000); runCurrent()
+        assertFalse(f.socket.isOpen)
+        assertEquals(listOf(held), f.socket.commands())
+    }
+
+    @Test fun queueCapacityNeedsResultAndItsRevisionThenAcceptsFreshChoice() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = null)
+        repeat(64) { assertTrue(f.channel.queueTrack(PlaybackTrackReference("choice-$it"))) }
+        val commands = f.socket.commands()
+        val held = commands.first()
+        f.result(held, "accepted", 1)
+        f.result(held, "applied", 2)
+        for (next in listOf(false, true)) for (id in listOf("saved", "not-saved")) {
+            assertFalse(f.channel.queueTrack(PlaybackTrackReference(id), next = next))
+        }
+        val row = rows.first().copy(id = "choice-0", key = 3, order = 3)
+        f.delta(2, AccountDelta(queue = AccountQueueEdit("replace", rows = rows + row)), held)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("after"), next = true))
+        assertEquals(2L, f.socket.commands().last().basis.revision)
+        assertEquals(commands, f.socket.commands().dropLast(1))
+    }
+
+    @Test fun queueRemainsPrivateDuringRetainedLocalVisit() = runTest {
+        val saved = rows.first().copy(id = "saved")
+        var mediaChecks = 0
+        val f = Fixture(this, localRows = { ref, _ ->
+            if (ref?.id == saved.id) LocalPlaybackRows(listOf(saved)) else null
+        }, checkAudio = { track, allowed -> mediaChecks++; track.id == saved.id && allowed() })
+        f.connect(); f.snapshot()
+        // Online ignores the local index for admission; zero media checks for either push.
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        val firstSocket = f.socket
+        val lost = firstSocket.commands()
+        f.result(lost.first(), "accepted", 1)
+        f.disconnect()
+        assertTrue(f.view.offline)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("saved")))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("not-saved"), next = true))
+        val visit = f.view.snapshot?.state?.occurrence
+        val applied = saved.copy(key = 3, order = 3)
+        f.connect(); f.snapshot(AccountState(rows + applied, first, "off", false), owner = "other", generation = 2,
+            revision = 2, connection = "socket-2")
+        assertTrue(f.view.isolatedOutput)
+        assertFalse(f.view.offline)
+        assertEquals(PlaybackConnectionState.READY, f.view.connection)
+        assertEquals(visit, f.view.snapshot?.state?.occurrence)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("saved"), next = true))
+        assertFalse(f.channel.queueTrack(PlaybackTrackReference("not-saved")))
+        assertEquals(0, mediaChecks) // Existing visit can be edited; resolving is not opening/verifying bytes.
+        assertTrue(f.socket.commands().isEmpty())
+        assertEquals(lost, firstSocket.commands()) // No replay of either potentially admitted add.
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("not-saved")))
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("not-saved")))
+        assertEquals(listOf("play", "add"), f.socket.commands().map { it.action.kind })
+    }
+
+    @Test fun followerHandoffAndReconnectDoNotReplayAcceptedAdd() = runTest {
+        val f = Fixture(this, localRows = { _, _ -> null })
+        val ref = PlaybackTrackReference("recording")
+        val context = PlaybackContext("album", "album-id", "Album", revision = 91)
+        f.connect() // Transport upgraded, but shared admission is not ready yet.
+        assertFalse(f.channel.queueTrack(ref, context))
+        assertTrue(f.socket.commands().isEmpty())
+        f.snapshot(owner = "other")
+        assertTrue(f.channel.queueTrack(ref, context, next = true))
+        val oldSocket = f.socket
+        val held = oldSocket.commands().single()
+        assertEquals("next", held.action.string("placement"))
+        val choice = held.action.getValue("selection").jsonObject
+        assertEquals(encode(ref), choice["track"])
+        assertEquals(encode(context.copy(revision = null)), choice["context"])
+        f.result(held, "accepted", 1)
+        f.snapshot(owner = null, generation = 2)
+        assertTrue(f.view.queue.any { it.id == ref.id && !isPublishedQueueKey(it.key) })
+        assertEquals(listOf(held), oldSocket.commands())
+        f.disconnect()
+        f.connect()
+        assertFalse(f.channel.queueTrack(ref, context))
+        val row = rows.first().copy(id = ref.id, key = 3, order = 3, playbackContext = context)
+        f.snapshot(AccountState(rows + row, first, "off", false), owner = "other", generation = 3,
+            revision = 2, connection = "socket-2")
+        assertFalse(f.view.isolatedOutput)
+        assertEquals(1, f.view.queue.count { it.id == ref.id })
+        assertTrue(f.socket.commands().isEmpty())
+        assertTrue(f.channel.queueTrack(PlaybackTrackReference("new-choice")))
+        val fresh = f.socket.commands().single()
+        assertNotEquals(held.id, fresh.id)
+        assertEquals(2L, fresh.basis.revision)
+        assertEquals(3L, fresh.basis.generation)
+        assertEquals(listOf(held), oldSocket.commands())
+    }
+
     private companion object {
         const val WALL = 1_700_000_000_000L
         val rows = (1L..2L).map { PlaybackTrack("duplicate", "Same", emptyList(), "", "", 48.0, it, it, "low") }
