@@ -51,7 +51,11 @@ renders=(track-credit-rows.png track-credit-rows-large-text.png
     recent-short.png recent-100-top.png recent-100-bottom.png
     history-top-full.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
     history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png
-    history-recent-ordered-play.png history-top-ordered-play.png)
+    history-recent-ordered-play.png history-top-ordered-play.png
+    artist-loading-normal-identity.png artist-loading-normal-releases.png
+    artist-loading-compact-large-text-identity.png artist-loading-compact-large-text-releases.png
+    artist-loading-sparse-guests.png artist-loading-sparse-single.png artist-loading-sparse-complete.png)
+"$adb" -s "$serial" logcat -d -s ArtistLoadingTest:I > "$outputs/artist-loading-measurements.txt"
 for name in "${renders[@]}"; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
