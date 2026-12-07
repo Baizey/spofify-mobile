@@ -3,7 +3,9 @@ package dev.spofify.mobile.core.offline
 import dev.spofify.mobile.core.content.LyricReason
 import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackLyrics
+import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
+import dev.spofify.mobile.core.library.OptionalAlbumArtistSerializer
 import dev.spofify.mobile.core.library.MusicArtistWire
 import dev.spofify.mobile.core.library.MusicCoverageWire
 import dev.spofify.mobile.core.library.MusicItem
@@ -12,6 +14,8 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.library.projectMusicItem
 import dev.spofify.mobile.core.library.validMusicEntityId
 import dev.spofify.mobile.core.personal.PersonalTrack
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** Capture a server-observed track, never an inferred listening item or audio-availability fact. */
@@ -19,8 +23,12 @@ sealed interface LocalTrackMetadata {
     data class Library(val item: MusicItem) : LocalTrackMetadata
     data class Personal(val track: PersonalTrack) : LocalTrackMetadata
     /** Verified blob title and optional credits observed on the playback queue. Not a server ListeningItem. */
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable data class Cached(val id: String, val title: String, val albumId: String = "", val album: String = "",
-        val artists: List<dev.spofify.mobile.core.playback.PlaybackArtist> = emptyList(), val durationMs: Long = 0) : LocalTrackMetadata
+        val artists: List<dev.spofify.mobile.core.playback.PlaybackArtist> = emptyList(), val durationMs: Long = 0,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        @Serializable(with = OptionalAlbumArtistSerializer::class) val albumArtist: AlbumArtist? = null,
+    ) : LocalTrackMetadata
 }
 
 sealed interface LocalArtwork {
@@ -41,9 +49,14 @@ internal data class CatalogTrackRecord(
     val cached: LocalTrackMetadata.Cached? = null,
 ) {
     fun project(): MusicItem {
-        val observed = library?.let { projectMusicItem(it) } ?: cached?.let {
+        val observed = library?.let { projectMusicItem(it) }?.let { item ->
+            // Legacy Library snapshots can precede the explicit owner seen on the queue.
+            val queuedOwner = cached?.takeIf { it.id == item.id && item.albumId.isNotEmpty() && it.albumId == item.albumId }
+                ?.albumArtist
+            if (item.albumArtist == null && queuedOwner != null) item.copy(albumArtist = queuedOwner) else item
+        } ?: cached?.let {
             MusicItem(MusicKind.TRACK, it.id, it.title, it.artists.map { artist -> Artist(artist.id.orEmpty(), artist.name) },
-                it.albumId, it.album, "", it.durationMs, 0, true, 1, 1)
+                it.albumId, it.album, "", it.durationMs, 0, true, 1, 1, albumArtist = it.albumArtist)
         }
         val track = personal ?: return requireNotNull(observed)
         val personalCredits = track.artists.map { Artist(it.id, it.name) }
@@ -60,7 +73,8 @@ internal data class CatalogTrackRecord(
             track.trackNumber.takeIf { it > 0 } ?: album?.trackNumber ?: 0,
             track.hasAudio, track.coverage.inLibrary, track.coverage.tracks,
             track.genres.ifEmpty { observed?.genres.orEmpty() }, track.albumType.ifBlank { album?.albumType.orEmpty() },
-            track.relation.ifEmpty { observed?.relation.orEmpty() })
+            track.relation.ifEmpty { observed?.relation.orEmpty() },
+            albumArtist = track.albumArtist ?: album?.takeIf { it.id == track.id && track.albumId.isNotEmpty() }?.albumArtist)
     }
 }
 
@@ -89,7 +103,7 @@ internal fun MusicItem.catalogWire(): MusicItemWire {
     require(durationMs >= 0 && trackNumber >= 0 && availableTracks >= 0 && totalTracks >= availableTracks)
     return MusicItemWire("track", id, name, artists.map { MusicArtistWire(it.id, it.name) }, albumId, albumName,
         releaseDate, durationMs, trackNumber, hasAudio, coverage = MusicCoverageWire(totalTracks, availableTracks),
-        genres = genres.toList(), albumType = albumType, relation = relation)
+        genres = genres.toList(), albumType = albumType, relation = relation, albumArtist = albumArtist)
 }
 
 internal fun PersonalTrack.catalogCopy(): PersonalTrack {

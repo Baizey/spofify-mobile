@@ -19,7 +19,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import coil3.ImageLoader
@@ -37,7 +36,7 @@ import org.junit.Test
 class MusicCreditsInteractionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun creditTapsDoNotPlayQueueOrOpenMoreAndAdjacentTargetsStillWork() {
+    @Test fun subtitleAndTitlePlayOncePerTapWhileSwipeAndMoreRemainSeparate() {
         val loader = ImageLoader.Builder(compose.activity).build()
         val destinations = mutableListOf<MusicDestination>()
         var plays = 0
@@ -53,30 +52,33 @@ class MusicCreditsInteractionTest {
         }
         saveScreenshot("track-credit-rows.png")
         val artists = compose.onNodeWithText("Aster, Guest", useUnmergedTree = true)
+        artists.assert(hasClickAction().not())
         tapText(artists, 1)
+        compose.runOnIdle { assertEquals(1, plays) }
         tapText(artists, 8)
+        compose.runOnIdle { assertEquals(2, plays) }
         val title = compose.onNodeWithText(track.name, useUnmergedTree = true)
         tapText(title, 1)
         compose.onNodeWithContentDescription("More actions for ${track.name}").performTouchInput { click() }
         compose.runOnIdle {
-            assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, "aster-id"),
-                MusicDestination.ArtistSearch("Guest")), destinations)
-            assertEquals(1, plays)
+            assertTrue(destinations.isEmpty())
+            assertEquals(3, plays)
             assertEquals(0, queues)
             assertEquals(1, menus)
         }
-        // A gesture starting on the credit still belongs to the row once it becomes a swipe.
+        // Swiping from the subtitle must queue, not play.
         val start = textLayout(artists).getBoundingBox(1).center
         val travel = compose.onRoot().fetchSemanticsNode().boundsInRoot.width * .42f
         artists.performTouchInput { swipe(start, start + Offset(travel, 0f), durationMillis = 300) }
         compose.runOnIdle {
             assertEquals(1, queues)
-            assertEquals(2, destinations.size)
-            assertEquals(1, plays)
+            assertTrue(destinations.isEmpty())
+            assertEquals(3, plays)
+            assertEquals(1, menus)
         }
     }
 
-    @Test fun nameOnlyAndKnownLinksHaveIndependentSemanticsAndLargeTextKeepsRowEllipsis() {
+    @Test fun largeTextKeepsRowEllipsisAndArtistEntityRowsStillOpenAsOneTarget() {
         val loader = ImageLoader.Builder(compose.activity).build()
         val destinations = mutableListOf<MusicDestination>()
         val longName = "An extremely long guest name ".repeat(4).trimEnd()
@@ -89,14 +91,20 @@ class MusicCreditsInteractionTest {
                             MusicRow(track, loader, onNavigate = { destinations += it }, onMore = {}) {}
                             MusicRow(track.copy(id = "long", name = "A longer track title", artists = listOf(Artist("", longName))),
                                 loader, trackNumber = 2, onNavigate = {}, onMore = {}) {}
+                            val entity = track.copy(kind = MusicKind.ARTIST, id = "aster-id", name = "Aster", artists = emptyList())
+                            MusicRow(entity, loader, onNavigate = { destinations += it }) {
+                                destinations += MusicDestination.Detail(entity.kind, entity.id)
+                            }
                         }
                     }
                 }
             }
         }
         val artists = compose.onNodeWithText("Aster, Guest", useUnmergedTree = true)
-        artists.performFirstLinkClick { (it.item as? LinkAnnotation.Clickable)?.tag == "credit-1" }
-        compose.runOnIdle { assertEquals(listOf(MusicDestination.ArtistSearch("Guest")), destinations) }
+        artists.assert(hasClickAction().not())
+        compose.onNode(hasText("Aster") and hasText("Artist") and hasClickAction()).assertIsDisplayed()
+        tapText(compose.onNodeWithText("Artist", useUnmergedTree = true), 1)
+        compose.runOnIdle { assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, "aster-id")), destinations) }
         val layout = textLayout(compose.onNodeWithText(longName, useUnmergedTree = true))
         assertEquals(1, layout.lineCount)
         assertTrue(layout.isLineEllipsized(0))

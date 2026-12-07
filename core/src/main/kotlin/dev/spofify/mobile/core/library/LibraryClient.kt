@@ -29,6 +29,7 @@ data class MusicItem(
     val genres: List<String> = emptyList(),
     val albumType: String = "",
     val relation: String = "",
+    val albumArtist: AlbumArtist? = null,
 ) {
     val key: String get() = "${kind.name}:$id"
 }

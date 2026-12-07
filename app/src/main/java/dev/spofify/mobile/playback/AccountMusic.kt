@@ -184,7 +184,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                     val row = byId[it.key.id]
                     val local = LocalTrackMetadata.Cached(it.key.id, it.title, "", "", emptyList(), 0)
                     local to row?.let { track -> local.copy(title = track.name.ifBlank { it.title }, albumId = track.albumId,
-                        album = track.albumName, artists = track.artists, durationMs = (track.duration * 1000).toLong()) }
+                        album = track.albumName, artists = track.artists, durationMs = (track.duration * 1000).toLong(),
+                        albumArtist = track.albumArtist) }
                 }
             }.distinctUntilChanged().collect { (grant, observations) ->
                 for (batch in observations.chunked(500)) try {

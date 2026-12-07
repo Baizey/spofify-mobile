@@ -37,8 +37,16 @@ internal class LocalCatalogIndex(
                 if (credit.name.isNotBlank()) artistNames.putIfAbsent(credit.id, credit.name)
             }
         }
-        artists = byArtist.mapValues { (id, rows) ->
-            collection(MusicKind.ARTIST, id, artistNames[id].orEmpty(), rows.size)
+        // Album ownership supplies a navigation route to the album, not performer or playback membership.
+        val ownedAlbums = linkedMapOf<String, MutableSet<String>>()
+        for (track in tracks.values) {
+            val owner = track.albumArtist ?: continue
+            if (track.albumId.isEmpty()) continue
+            artistNames.putIfAbsent(owner.id, owner.name)
+            ownedAlbums.getOrPut(owner.id, ::linkedSetOf).add(track.albumId)
+        }
+        artists = (byArtist.keys + ownedAlbums.keys).associateWith { id ->
+            collection(MusicKind.ARTIST, id, artistNames[id].orEmpty(), byArtist[id].orEmpty().size)
         }
         val titleOrder = compareBy<MusicItem>({ fold(it.name) }, { it.id })
         albumTracks = tracks.values.filter { it.albumId.isNotEmpty() }.groupBy(MusicItem::albumId)
@@ -54,8 +62,9 @@ internal class LocalCatalogIndex(
                 albumType = rows.firstNonBlank(MusicItem::albumType),
             )
         }
-        artistAlbums = byArtist.mapValues { (_, rows) ->
-            rows.asSequence().map(MusicItem::albumId).distinct().mapNotNull(albums::get).toList().sortedWith(titleOrder)
+        artistAlbums = artists.keys.associateWith { id ->
+            (byArtist[id].orEmpty().map(MusicItem::albumId) + ownedAlbums[id].orEmpty())
+                .distinct().mapNotNull(albums::get).sortedWith(titleOrder)
         }
         documents = (tracks.values + artists.values + albums.values).map { item ->
             Document(item, fold(item.name), (item.artists.map(Artist::name) + item.albumName)

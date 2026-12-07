@@ -13,6 +13,7 @@ import java.util.Locale
 internal fun PersonalTrack.musicItem() = MusicItem(
     MusicKind.TRACK, id, name, artists.map { Artist(it.id, it.name) }, albumId, albumName,
     releaseDate, durationMs, trackNumber, hasAudio, coverage.inLibrary, coverage.tracks,
+    albumArtist = albumArtist,
 )
 
 /** Quiet scalar progress does not change a row gesture; occurrence, context and authority changes do. */

@@ -28,9 +28,11 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.*
+import dev.spofify.mobile.feature.library.CreditSheetAction
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.artistCredits
 
 private data class DevicesView(
@@ -175,7 +177,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
     }
     if (selected != null) SpofifySheet({ actions = null }) {
         val index = upcoming.indexOfFirst { it.key == selected.key }
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(selected.name)
             SheetAction("Move up", SpofifyGlyph.Up, ready && index > 0 && upcoming.getOrNull(index - 2)?.let { editable(it.key) } != false) {
                 actions = null
@@ -192,6 +194,10 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             SheetAction("Remove from queue", SpofifyGlyph.Trash, ready) {
                 actions = null
                 if (current()) controller.remove(selected.key)
+            }
+            albumArtistAction(selected.albumArtist, selected.artistCredits())?.let { owner ->
+                SheetGroup("Go to")
+                CreditSheetAction(owner, SpofifyGlyph.Artist) { actions = null; onNavigate(it) }
             }
         }
     }

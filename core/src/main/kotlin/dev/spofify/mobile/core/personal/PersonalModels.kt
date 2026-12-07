@@ -1,5 +1,9 @@
 package dev.spofify.mobile.core.personal
 
+import dev.spofify.mobile.core.library.AlbumArtist
+import dev.spofify.mobile.core.library.OptionalAlbumArtistSerializer
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -31,6 +35,7 @@ data class PersonalArtist(val id: String, val name: String)
 data class PersonalCoverage(val tracks: Long, val inLibrary: Long, val albums: Long)
 
 /** Exact positive ListeningItem projection; hasAudio is required, even for administrators. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PersonalTrack(
     val kind: String,
@@ -48,7 +53,11 @@ data class PersonalTrack(
     val durationMs: Long = 0,
     val discNumber: Int = 0,
     val trackNumber: Int = 0,
-)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = OptionalAlbumArtistSerializer::class) val albumArtist: AlbumArtist? = null,
+) {
+    init { require(albumArtist == null || kind == "track") }
+}
 
 @Serializable
 data class PersonalPlaylistCapabilities(

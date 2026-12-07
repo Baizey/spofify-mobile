@@ -37,6 +37,7 @@ import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.musicCredit
 import dev.spofify.mobile.feature.library.CreditSheetAction
@@ -182,7 +183,7 @@ internal fun PersonalSongActions(
                     Column(Modifier.weight(1f)) {
                         Text(track.name.ifBlank { "Unavailable track" }, style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp), modifier = Modifier.semantics { heading() })
-                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, openCredit)
+                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits)
                     }
                 }
                 SheetGroup("Listen")
@@ -209,7 +210,7 @@ internal fun PersonalSongActions(
                 onDismiss()
                 remove()
             } } }
-            val artists = credits.filter { it.destination != null }
+            val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(track.albumArtist, credits))
             if (!metadataMissing && (artists.isNotEmpty() || album?.destination != null)) {
                 item("go-to") { SheetGroup("Go to") }
                 items(artists.size, key = { "artist-$it" }) { index ->
