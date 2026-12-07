@@ -99,6 +99,76 @@ class RoutingPlayerTest {
         }
     }
 
+    @Test fun manualQueueKeepsTransportSemanticsAtBothEndsAndAfterResume() = runTest {
+        Harness(this).use { h ->
+            h.manualQueue()
+            val p = h.player
+            val target = h.target
+            fun item() = target.presentation.queue?.current?.id
+            fun wantsPlay() = target.presentation.view.desiredPlaying
+            assertEquals("track", item())
+            assertTrue(wantsPlay())
+
+            p.pause(); runCurrent()
+            assertFalse(wantsPlay())
+            p.play(); runCurrent()
+            assertTrue(wantsPlay())
+            p.seekToNext(); runCurrent()
+            assertEquals("middle", item())
+            p.seekToPreviousMediaItem(); runCurrent()
+            assertEquals("track", item())
+
+            p.seekToNextMediaItem(); runCurrent()
+            p.seekTo(4_000); runCurrent()
+            p.pause(); runCurrent()
+            p.setPlayWhenReady(true); runCurrent()
+            assertEquals(4.0, target.presentation.elapsed, 0.0)
+            p.seekToPrevious(); runCurrent()
+            assertEquals("middle", item())
+            assertEquals(0.0, target.presentation.elapsed, 0.0)
+            p.seekToPrevious(); runCurrent()
+            assertEquals("track", item())
+
+            p.seekToNext(); runCurrent()
+            p.seekToNext(); runCurrent()
+            assertEquals("tail", item())
+            p.seekToNext(); runCurrent()
+            assertEquals("tail", item())
+            assertFalse(wantsPlay())
+
+            p.setRepeatMode(Player.REPEAT_MODE_ONE); runCurrent()
+            assertEquals("one", target.presentation.queue?.repeat)
+            p.play(); runCurrent()
+            p.seekToNext(); runCurrent()
+            assertEquals("tail", item()) // Manual Next doesn't use natural-end repeat-one.
+            assertFalse(wantsPlay())
+            p.setRepeatMode(Player.REPEAT_MODE_ALL); runCurrent()
+            p.seekToNext(); runCurrent()
+            assertEquals("track", item())
+            assertTrue(wantsPlay())
+            p.seekToPrevious(); runCurrent()
+            assertEquals("tail", item())
+            assertTrue(h.commands.isEmpty())
+            assertTrue(h.nativeCalls.isEmpty())
+        }
+    }
+
+    @Test fun evenScopedRequestsInAnEmptyUnconnectedSessionDoNotStartPlayback() = runTest {
+        Harness(this).use { h ->
+            h.controllerRequest = true
+            h.player.play()
+            h.player.seekToNext()
+            h.player.seekToPrevious()
+            h.player.pause()
+            runCurrent()
+            assertNull(h.target.presentation.queue?.current)
+            assertFalse(h.target.presentation.view.desiredPlaying)
+            assertEquals(0, h.audioExecutions)
+            assertTrue(h.commands.isEmpty())
+            assertTrue(h.nativeCalls.isEmpty())
+        }
+    }
+
     @Test fun finitePlatformSeeksRemainServerIntentsWhileUnscopedCleanupStaysSilent() = runTest {
         Harness(this).use { h ->
             h.remotePlaying()
@@ -199,6 +269,8 @@ class RoutingPlayerTest {
         private val sent = mutableListOf<String>()
         val nativeCalls = mutableListOf<String>()
         var controllerRequest = false
+        var audioExecutions = 0
+            private set
         private val connection = object : PlaybackConnection {
             override val messages = incoming.receiveAsFlow()
             override var isOpen = true
@@ -212,6 +284,7 @@ class RoutingPlayerTest {
             override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
                 desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
                 if (!isAuthorized()) return AudioResult.REJECTED
+                audioExecutions++
                 facts = AudioFacts(binding, elapsed, track?.duration ?: 0.0)
                 return AudioResult.OK
             }
@@ -219,8 +292,12 @@ class RoutingPlayerTest {
             override fun facts() = facts
         }
         private val library = object : LocalPlaybackLibrary {
-            override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = LocalPlaybackRows(listOf(
-                PlaybackTrack("track", "Song", emptyList(), "Album", "album", 120.0, 1, 1, "low")))
+            override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
+                val id = track?.id ?: "track"
+                if (id !in setOf("track", "middle", "tail")) return null
+                return LocalPlaybackRows(listOf(
+                    PlaybackTrack(id, id, emptyList(), "Album", "album", 120.0, 1, 1, "low")))
+            }
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = isAuthorized()
         }
         private val clock = object : PlaybackClock {
@@ -260,6 +337,16 @@ class RoutingPlayerTest {
         suspend fun repeatVisit() {
             incoming.send(accountSnapshot("phone-connection", local = false, nowMs = clock.wallTimeMs(), revision = 2, occurrence = "repeat"))
             scope.runCurrent()
+        }
+
+        fun manualQueue() {
+            controller.setOffline(manual = true)
+            assertTrue(target.playTrack(PlaybackTrackReference("track")))
+            scope.runCurrent()
+            assertTrue(target.queueTrack(PlaybackTrackReference("middle")))
+            assertTrue(target.queueTrack(PlaybackTrackReference("tail")))
+            scope.runCurrent()
+            controllerRequest = true
         }
 
         suspend fun remotePlaying() {
