@@ -53,8 +53,9 @@ internal fun ArtistDiscographyGrid(
             item("discography:section:singles", span = { GridItemSpan(maxLineSpan) }) { DiscographyHeading("Singles") }
             items(groups.singles, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
         }
-        // The caller's pagination/error state must remain reachable without expanding secondary releases.
-        item("discography:load-state", span = { GridItemSpan(maxLineSpan) }) { loadState() }
+        // Pagination remains reachable without expanding secondary releases. The grid gives this
+        // full-span item an exact width; let the Box take it, not the progress indicator.
+        item("discography:load-state", span = { GridItemSpan(maxLineSpan) }) { Box { loadState() } }
         if (groups.appearsOn.isNotEmpty()) {
             item("discography:section:appears-on", span = { GridItemSpan(maxLineSpan) }) {
                 TextButton(
