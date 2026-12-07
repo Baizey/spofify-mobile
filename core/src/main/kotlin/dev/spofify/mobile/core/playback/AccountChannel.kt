@@ -125,7 +125,8 @@ class AccountChannel(
         return personalSync
     }
     fun matchesLocalAudio(binding: AudioBinding): Boolean = localAuthority && engine.operationIsCurrent(binding)
-    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId
+    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId &&
+        (syncRepair?.generation ?: owner.generation) == owner.generation
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
     private fun projected() = projection.project(confirmed, pending.values)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
@@ -413,17 +414,25 @@ class AccountChannel(
     }
 
     private fun ownership(m: JsonObject) {
-        val received = m.decode<AccountOwner>("owner")
+        val received = m.decode<AccountOwner>("owner").also {
+            require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
+        }
         if (received != owner) { requestSync(minGeneration = received.generation); return }
         devices = m.decode("devices")
         publish()
     }
 
     private fun stateUpdate(m: JsonObject) {
-        val g = m.long("generation")
-        val r = m.long("revision")
+        val g = m.long("generation").also { require(it in 0..MAX_SAFE_INTEGER) }
+        val r = m.long("revision").also { require(it in 0..MAX_SAFE_INTEGER) }
         if (g < owner.generation || g == owner.generation && r <= revision) return
-        if (g != owner.generation || r != revision + 1 || desynced) { requestSync(g, r); return }
+        // A newer generation can revoke output even when its delta cannot be applied.
+        if (g > owner.generation) {
+            m.decode<AccountDelta>("delta") // Require a decodable state frame before using its authority fence.
+            requestSync(g, r)
+            return
+        }
+        if (r != revision + 1 || desynced) { requestSync(g, r); return }
         val delta = m.decode<AccountDelta>("delta")
         val routed = m.optional<AccountCommand>("command")
         val old = confirmed
@@ -599,17 +608,28 @@ class AccountChannel(
     }
     private fun requestSync(minGeneration: Long = owner.generation, minRevision: Long = revision) {
         val live = socket ?: return
+        val wasOwner = isOwner()
         val repair = syncRepair
         if (repair != null) {
             // Further state may establish a newer watermark, but cannot extend the deadline.
             repair.generation = maxOf(repair.generation, minGeneration)
             repair.revision = maxOf(repair.revision, minRevision)
-            return
+        } else {
+            syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS,
+                maxOf(owner.generation, minGeneration), maxOf(revision, minRevision))
+            actual = null
         }
-        syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS,
-            maxOf(owner.generation, minGeneration), maxOf(revision, minRevision))
-        actual = null
-        send(fields("type" to "sync"))
+        if (wasOwner && !isOwner()) {
+            // A newer generation revokes our old shared run, not an already-private visit.
+            // Keep the confirmed basis until the snapshot, but do not retain this audio on loss.
+            localAuthority = false
+            advances.clear()
+            clearExecution()
+            nativeCursor = AccountCursor.Empty
+            nativeFact = null
+            engine.resetOutput()
+        }
+        if (repair == null) send(fields("type" to "sync"))
         publish()
     }
 
