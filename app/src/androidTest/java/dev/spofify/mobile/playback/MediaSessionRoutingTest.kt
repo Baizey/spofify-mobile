@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.media.session.MediaController as PlatformController
+import android.media.session.PlaybackState
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -66,8 +67,19 @@ class MediaSessionRoutingTest {
             fixture.expect("first", true, starts = 1)
             main { fixture.session.player.pause() } // The production adapter must drop unscoped calls.
             fixture.expect("first", true, starts = 1)
+
+            // The framework fallback checks the published ACTION_PAUSE, not the native deck or
+            // the modern Media3 command list. Observe that handoff before sending the key.
+            val legacyAtReady = main { legacy.playbackState?.actions }
+            val pauseDetails = {
+                "legacyAtReady=$legacyAtReady, legacyNow=${legacy.playbackState}, " +
+                    "controller=${describe(controller)}; ${fixture.describe()}"
+            }
+            await("platform PAUSE action after Play", details = pauseDetails) {
+                (legacy.playbackState?.actions ?: 0L) and PlaybackState.ACTION_PAUSE != 0L
+            }
             key(legacy, KeyEvent.KEYCODE_MEDIA_PAUSE)
-            fixture.expect("first", false, starts = 1)
+            fixture.expect("first", false, starts = 1, details = pauseDetails)
             key(legacy, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             fixture.expect("first", true, starts = 2)
             key(legacy, KeyEvent.KEYCODE_MEDIA_NEXT)
@@ -85,13 +97,21 @@ class MediaSessionRoutingTest {
             fixture.expect("first", true, starts = 7)
             main { controller.pause() }
             fixture.expect("first", false, starts = 7)
-            await("legacy callback received every key down") {
+            key(legacy, KeyEvent.KEYCODE_HEADSETHOOK)
+            fixture.expect("first", true, starts = 8)
+            main {
+                tap(legacy, KeyEvent.KEYCODE_HEADSETHOOK)
+                tap(legacy, KeyEvent.KEYCODE_HEADSETHOOK)
+            }
+            fixture.expect("middle", true, starts = 9)
+            await("legacy callback received every key down", details = fixture::describe) {
                 fixture.keys == listOf(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_NEXT,
-                    KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                    KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_HEADSETHOOK)
             }
             await("Media3 controller converges after transitions") {
-                controller.currentMediaItem?.mediaId == "first" && !controller.playWhenReady
+                controller.currentMediaItem?.mediaId == "middle" && controller.playWhenReady
             }
         } finally {
             main { releaseController(); fixture.close() }
@@ -151,10 +171,11 @@ class MediaSessionRoutingTest {
         await("unbinding ends the same-process unowned service") { serviceInfo() == null }
     }
 
-    private fun key(controller: PlatformController, code: Int) = main {
+    private fun key(controller: PlatformController, code: Int) = main { tap(controller, code) }
+
+    private fun tap(controller: PlatformController, code: Int) {
         assertTrue("framework did not accept key down $code", controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)))
         controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        Unit
     }
 
     @Suppress("DEPRECATION") // Android still exposes running services for the caller's own app.
@@ -181,6 +202,8 @@ class MediaSessionRoutingTest {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var starts = 0
         val keys = mutableListOf<Int>()
+        private val requestedCommands = mutableListOf<Int>()
+        private val routingScopes = mutableListOf<Boolean>()
         private val audio = object : AudioExecutor {
             private var facts = AudioFacts()
             override val observations = emptyFlow<AudioObservation>()
@@ -230,10 +253,17 @@ class MediaSessionRoutingTest {
             val player = RoutingPlayer(deck, target) {
                 // Production RoutingPlayer with the NativePlayer request-scope check.
                 // This fixture never swaps its one deck or AppPlayback target.
-                sessionRef?.controllerForCurrentRequest != null
+                (sessionRef?.controllerForCurrentRequest != null).also { routingScopes += it }
             }
             return MediaSession.Builder(context, player).setId("routing-probe-${UUID.randomUUID()}")
                 .setCallback(object : MediaSession.Callback {
+                    @Deprecated("Observe the pinned Media3 command admission hook without altering it")
+                    override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo,
+                        playerCommand: Int): Int {
+                        requestedCommands += playerCommand
+                        return super.onPlayerCommandRequest(session, controller, playerCommand)
+                    }
+
                     override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
                         intent: Intent): Boolean {
                         val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -244,10 +274,11 @@ class MediaSessionRoutingTest {
         }
 
         fun describe() = "queue=${target.presentation.queue?.current?.id}, intent=${target.presentation.view.desiredPlaying}, " +
-            "starts=$starts, keys=$keys, deck=${this@MediaSessionRoutingTest.describe(deck)}"
+            "starts=$starts, keys=$keys, requested=$requestedCommands, routingScopes=$routingScopes, " +
+            "deck=${this@MediaSessionRoutingTest.describe(deck)}"
 
-        fun expect(id: String?, playing: Boolean, starts: Int) {
-            await("queue ${id ?: "empty"}, desiredPlaying=$playing, $starts start(s)", details = ::describe) {
+        fun expect(id: String?, playing: Boolean, starts: Int, details: () -> String = ::describe) {
+            await("queue ${id ?: "empty"}, desiredPlaying=$playing, $starts start(s)", details = details) {
                 target.presentation.queue?.current?.id == id && target.presentation.view.desiredPlaying == playing &&
                     this.starts == starts && deck.currentMediaItem?.mediaId == id && deck.playWhenReady == playing
             }
