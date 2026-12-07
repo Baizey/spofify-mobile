@@ -41,7 +41,6 @@ import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
 
-private const val ArtistSearchRoute = "search/artist?query={query}"
 private const val PlayerCreditReturnKey = "playerCreditReturn"
 
 private enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
@@ -86,7 +85,7 @@ internal fun MusicRoot(
     var actions by remember { mutableStateOf<MusicActionSelection?>(null) }
     val entry by navigation.currentBackStackEntryAsState()
     var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
-    val search = entry?.destination?.route in setOf("search", ArtistSearchRoute)
+    val search = entry?.destination?.route == MusicTab.SEARCH.route
     val imeOcclusion = WindowInsets.ime.getBottom(LocalDensity.current)
     val popMusic: () -> Unit = remember(navigation) {
         {
@@ -107,7 +106,6 @@ internal fun MusicRoot(
                         current.arguments?.getString("id") == destination.id
                     if (same && !keepBackEntry) null else "music/${destination.kind.name}/${Uri.encode(destination.id)}"
                 }
-                is MusicDestination.ArtistSearch -> "search/artist?query=${Uri.encode(destination.query)}"
             }
             if (route != null) {
                 focus.clearFocus()
@@ -153,16 +151,6 @@ internal fun MusicRoot(
                 model.bind(api, currentSource.local, currentSource.readOwner)
                 SearchScreen(model, currentLoader, currentFocusIntent.value, currentOpen, currentController.value,
                     onMore = { openActions(it, null) }, onNavigate = navigate)
-            }
-            composable(ArtistSearchRoute, arguments = listOf(navArgument("query") { type = NavType.StringType })) { owner ->
-                val api = currentSource.search
-                val query = requireNotNull(owner.arguments?.getString("query"))
-                val model: SearchViewModel = viewModel(owner, factory = viewModelFactory {
-                    initializer { SearchViewModel(api, MusicKind.ARTIST, query) }
-                })
-                model.bind(api, currentSource.local, currentSource.readOwner)
-                SearchScreen(model, currentLoader, 0, currentOpen, currentController.value,
-                    onMore = { openActions(it, null) }, onNavigate = navigate, onBack = popMusic)
             }
             composable("playlists") {
                 PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
@@ -218,7 +206,7 @@ internal fun MusicRoot(
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(horizontal = 4.dp, vertical = 2.dp)) {
                 MusicTab.entries.forEach { destination ->
-                    val active = (if (entry?.destination?.route == ArtistSearchRoute) MusicTab.SEARCH else tab) == destination
+                    val active = tab == destination
                     TextButton({
                         focus.clearFocus()
                         keyboard?.hide()

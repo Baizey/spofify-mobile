@@ -110,13 +110,16 @@ internal fun MusicRow(
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
     val geometry = MusicRowGeometry(numbered = trackNumber != null)
-    val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null
+    val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
+    val artistActions = if (onMore == null) {
+        credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
+    } else emptyList()
+    val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null || artistActions.isNotEmpty()
     val cue = if (item.kind == MusicKind.TRACK) currentTrack?.catalogRow(item.id) ?: TrackRowCue.NONE else TrackRowCue.NONE
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
         excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
         Surface(color = containerColor) {
-            // The parent owns the full-row press indication, including both gutters and More's column.
-            // Credit links and IconButton consume their own clicks; neither bubbles Play/Open.
+            // Title and credits share one row target; only the More button handles its own tap.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
@@ -137,13 +140,12 @@ internal fun MusicRow(
                             overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                        val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
                         val suffix = when (item.kind) {
                             MusicKind.ARTIST -> "Artist"
                             MusicKind.ALBUM -> if (credits.none { it.label.isNotBlank() }) "Album" else " · Album"
                             MusicKind.TRACK -> ""
                         }
-                        MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
+                        MusicCredits(credits, modifier = Modifier.padding(top = 3.dp),
                             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, suffix = suffix)
                         if (stackAvailability && availability != null) {
                             Text(availability, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -170,6 +172,19 @@ internal fun MusicRow(
                                 onMenuPlay?.let { play -> DropdownMenuItem(text = { Text("Play now") }, onClick = { menu = false; play() }) }
                                 onQueue?.let { queue -> DropdownMenuItem(text = { Text("Queue") }, onClick = { menu = false; queue() }) }
                                 onPlayNext?.let { next -> DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; next() }) }
+                                if (artistActions.isNotEmpty()) {
+                                    if (onMenuPlay != null || onQueue != null || onPlayNext != null) HorizontalDivider()
+                                    Text("Go to", Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() },
+                                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                }
+                                artistActions.forEach { credit ->
+                                    val destination = requireNotNull(credit.destination)
+                                    DropdownMenuItem(
+                                        text = { Text(credit.label) },
+                                        leadingIcon = { SpofifyIcon(SpofifyGlyph.Artist, null) },
+                                        onClick = { menu = false; onNavigate(destination) },
+                                    )
+                                }
                             }
                         }
                     }
