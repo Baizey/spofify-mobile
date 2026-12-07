@@ -43,11 +43,14 @@ class MediaSessionRoutingTest {
 
     @Test fun frameworkKeysAndControllersOperateOnTheAppQueueExactlyOnce() {
         val fixture = main { Fixture(app, withQueue = true) }
-        val connection = main { MediaController.Builder(app, fixture.session.token).buildAsync() }
+        var releaseController: () -> Unit = {}
         try {
+            fixture.expect("first", false, starts = 0)
+            val connection = main { MediaController.Builder(app, fixture.session.token).buildAsync() }
+            releaseController = { MediaController.releaseFuture(connection) }
             val controller = connection.get(10, TimeUnit.SECONDS)
             val legacy = main { PlatformController(app, fixture.session.platformToken) }
-            await("paused controller mirror") {
+            await("paused controller mirror", details = { "controller=${describe(controller)}; ${fixture.describe()}" }) {
                 controller.currentMediaItem?.mediaId == "first" && controller.playbackState == Player.STATE_READY &&
                     !controller.playWhenReady
             }
@@ -57,11 +60,11 @@ class MediaSessionRoutingTest {
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) assertTrue(controller.isCommandAvailable(command))
                 assertFalse(controller.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION))
-                fixture.session.player.pause() // The production adapter must drop unscoped calls.
             }
-            fixture.expect("first", false, starts = 0)
 
             key(legacy, KeyEvent.KEYCODE_MEDIA_PLAY)
+            fixture.expect("first", true, starts = 1)
+            main { fixture.session.player.pause() } // The production adapter must drop unscoped calls.
             fixture.expect("first", true, starts = 1)
             key(legacy, KeyEvent.KEYCODE_MEDIA_PAUSE)
             fixture.expect("first", false, starts = 1)
@@ -91,7 +94,7 @@ class MediaSessionRoutingTest {
                 controller.currentMediaItem?.mediaId == "first" && !controller.playWhenReady
             }
         } finally {
-            main { MediaController.releaseFuture(connection); fixture.close() }
+            main { releaseController(); fixture.close() }
         }
     }
 
@@ -162,16 +165,19 @@ class MediaSessionRoutingTest {
         instrumentation.runOnMainSync(it)
     }.get()
 
-    private fun await(label: String, condition: () -> Boolean) {
+    private fun await(label: String, details: () -> String = { "no details" }, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 8_000
         do {
             if (main(condition)) return
             SystemClock.sleep(20)
         } while (SystemClock.uptimeMillis() < deadline)
-        fail("Timed out waiting for $label")
+        fail("Timed out waiting for $label (${main(details)})")
     }
 
-    private inner class Fixture(context: Context, withQueue: Boolean) {
+    private fun describe(player: Player) = "item=${player.currentMediaItem?.mediaId}, state=${player.playbackState}, " +
+        "playWhenReady=${player.playWhenReady}, windows=${player.currentTimeline.windowCount}"
+
+    private inner class Fixture(private val context: Context, withQueue: Boolean) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var starts = 0
         val keys = mutableListOf<Int>()
@@ -203,26 +209,11 @@ class MediaSessionRoutingTest {
             }, library = library)
         private val target = AppPlayback(account) { scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true }
         private val deck = TestDeck()
-        val session: MediaSession
+        private var sessionRef: MediaSession? = null
+        val session: MediaSession get() = sessionRef ?: createSession().also { sessionRef = it }
 
         init {
             account.setOffline(manual = true)
-            var currentSession: MediaSession? = null
-            val player = RoutingPlayer(deck, target) {
-                // Production RoutingPlayer with the NativePlayer request-scope check.
-                // This fixture never swaps its one deck or AppPlayback target.
-                currentSession?.controllerForCurrentRequest != null
-            }
-            session = MediaSession.Builder(context, player).setId("routing-probe-${UUID.randomUUID()}")
-                .setCallback(object : MediaSession.Callback {
-                    override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
-                        intent: Intent): Boolean {
-                        val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                        if (event?.action == KeyEvent.ACTION_DOWN) keys += event.keyCode
-                        return false // Observe the legacy callback; do not map keys in the fixture.
-                    }
-                }).build()
-            currentSession = session
             if (withQueue) {
                 assertTrue(target.playTrack(PlaybackTrackReference("first")))
                 target.pause()
@@ -235,28 +226,49 @@ class MediaSessionRoutingTest {
             }
         }
 
+        private fun createSession(): MediaSession {
+            val player = RoutingPlayer(deck, target) {
+                // Production RoutingPlayer with the NativePlayer request-scope check.
+                // This fixture never swaps its one deck or AppPlayback target.
+                sessionRef?.controllerForCurrentRequest != null
+            }
+            return MediaSession.Builder(context, player).setId("routing-probe-${UUID.randomUUID()}")
+                .setCallback(object : MediaSession.Callback {
+                    override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
+                        intent: Intent): Boolean {
+                        val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                        if (event?.action == KeyEvent.ACTION_DOWN) keys += event.keyCode
+                        return false // Observe the legacy callback; do not map keys in the fixture.
+                    }
+                }).build()
+        }
+
+        fun describe() = "queue=${target.presentation.queue?.current?.id}, intent=${target.presentation.view.desiredPlaying}, " +
+            "starts=$starts, keys=$keys, deck=${this@MediaSessionRoutingTest.describe(deck)}"
+
         fun expect(id: String?, playing: Boolean, starts: Int) {
-            await("queue ${id ?: "empty"}, desiredPlaying=$playing, $starts start(s)") {
+            await("queue ${id ?: "empty"}, desiredPlaying=$playing, $starts start(s)", details = ::describe) {
                 target.presentation.queue?.current?.id == id && target.presentation.view.desiredPlaying == playing &&
-                    this.starts == starts
+                    this.starts == starts && deck.currentMediaItem?.mediaId == id && deck.playWhenReady == playing
             }
         }
 
-        fun close() { session.release(); account.close(); scope.cancel(); deck.release() }
+        fun close() { sessionRef?.release(); account.close(); scope.cancel(); deck.release() }
     }
 
     private class TestDeck : SimpleBasePlayer(Looper.getMainLooper()) {
-        private var snapshot = State.Builder().build()
+        private val commands = Player.Commands.Builder().add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+            .add(Player.COMMAND_GET_TIMELINE).add(Player.COMMAND_GET_METADATA).build()
+        private var snapshot = State.Builder().setAvailableCommands(commands).build()
         override fun getState() = snapshot
         fun mirror(id: String?, play: Boolean) {
-            snapshot = State.Builder()
-                .setAvailableCommands(Player.Commands.Builder().add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
-                    .add(Player.COMMAND_GET_TIMELINE).add(Player.COMMAND_GET_METADATA).build())
-                .setPlaylist(id?.let { listOf(MediaItemData.Builder(it).setMediaItem(MediaItem.Builder().setMediaId(it).build()).build()) }
-                    ?: emptyList())
-                .setPlaybackState(if (id == null) Player.STATE_IDLE else Player.STATE_READY)
-                .setPlayWhenReady(play, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-                .build()
+            snapshot = State.Builder().setAvailableCommands(commands).apply {
+                if (id != null) {
+                    setPlaylist(listOf(MediaItemData.Builder(id).setMediaItem(MediaItem.Builder().setMediaId(id).build()).build()))
+                    setCurrentMediaItemIndex(0)
+                    setPlaybackState(Player.STATE_READY)
+                }
+            }.setPlayWhenReady(play, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
             invalidateState()
         }
     }
