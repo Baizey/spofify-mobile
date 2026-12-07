@@ -1089,6 +1089,48 @@ class AccountChannelTest {
         }
     }
 
+    @Test fun lateRepairSnapshotFencesOnlyAnOldSharedOwnerBeforeTheNextTick() = runTest {
+        for ((newerGeneration, privateVisit) in listOf(true to false, false to false, true to true)) {
+            val f = Fixture(this)
+            if (privateVisit) {
+                assertTrue(f.channel.playTrack(PlaybackTrackReference("duplicate")))
+                runCurrent()
+            }
+            f.connect(); f.snapshot(owner = if (privateVisit) "other" else "self")
+            val oldSocket = f.socket
+            val guard = f.audio.guards.single()
+            assertEquals(privateVisit, f.view.isolatedOutput)
+            assertTrue(guard())
+            assertTrue(f.audio.facts.isPlaying)
+            advanceTimeBy(1); runCurrent()
+            f.delta(3, AccountDelta(repeat = "all")) // Repair starts at +1 ms, not on the 250 ms ticker.
+            advanceTimeBy(5_001); runCurrent() // Past the +5,001 ms deadline; the next tick is at +5,250 ms.
+            assertTrue(oldSocket.isOpen)
+            assertTrue(f.audio.facts.isPlaying)
+            assertEquals(PlaybackConnectionState.READY, f.view.connection)
+            f.snapshot(owner = if (newerGeneration) "other" else "self", generation = if (newerGeneration) 2 else 1,
+                revision = 3) // The first evidence of handoff arrives on the expired binding.
+            assertFalse(oldSocket.isOpen)
+            assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
+            assertEquals(1L, f.view.snapshot?.outputVersion)
+            assertEquals(1L, f.view.snapshot?.stateVersion) // The late snapshot never became the confirmed basis.
+            val expectLocalAudio = !newerGeneration || privateVisit
+            assertEquals(expectLocalAudio, guard())
+            assertEquals(expectLocalAudio, f.audio.facts.isPlaying)
+            assertTrue(oldSocket.commands().isEmpty())
+            if (!expectLocalAudio) {
+                f.socket = Socket()
+                f.connect(); f.snapshot(owner = "other", generation = 2, revision = 3, connection = "socket-2")
+                assertFalse(f.view.isolatedOutput)
+                assertFalse(f.view.localOutput)
+                assertTrue(f.channel.queueTrack(PlaybackTrackReference("new-choice")))
+                assertEquals("socket-2:1", f.socket.commands().single().id)
+                assertEquals(1, f.audio.starts.size)
+            }
+            f.channel.close()
+        }
+    }
+
     @Test fun queueRepairDoesNotFenceSameGenerationLossOrPrivateAudio() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()

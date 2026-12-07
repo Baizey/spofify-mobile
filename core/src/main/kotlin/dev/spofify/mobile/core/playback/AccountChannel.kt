@@ -60,9 +60,9 @@ class AccountChannel(
     private var sequence = 0L
     private var commandCounter = 0L
     private var established = 0L
-    private data class SyncRepair(val life: Long, val socket: PlaybackConnection, val deadline: Long,
-        var generation: Long, var revision: Long)
+    private data class SyncRepair(val life: Long, val socket: PlaybackConnection, val deadline: Long, var revision: Long)
     private var syncRepair: SyncRepair? = null
+    private var witnessedGeneration = 0L
     private val desynced get() = syncRepair != null
     private val sampleClock = SampleClock(clock)
     private val projection = AccountProjection(library)
@@ -125,8 +125,7 @@ class AccountChannel(
         return personalSync
     }
     fun matchesLocalAudio(binding: AudioBinding): Boolean = localAuthority && engine.operationIsCurrent(binding)
-    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId &&
-        (syncRepair?.generation ?: owner.generation) == owner.generation
+    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
     private fun projected() = projection.project(confirmed, pending.values)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
@@ -287,6 +286,7 @@ class AccountChannel(
         localAuthority = !replaced
         advances.clear()
         syncRepair = null
+        witnessedGeneration = 0L
         clearPending()
         clearExecution()
         error = null
@@ -304,18 +304,23 @@ class AccountChannel(
         val nextOwner = m.decode<AccountOwner>("owner").also {
             require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
         }
-        if (online && nextSession == sessionId && (nextOwner.generation < owner.generation || nextRevision < revision)) return
         val next = m.decode<AccountState>("player").valid()
         val roster = m.decode<List<AccountDevice>>("devices")
         val serverTime = m.long("serverTimeMs").also { require(it in 0..MAX_SAFE_INTEGER) }
         val bindingId = m.string("connectionId").also { require(it.isNotEmpty()) }
-        syncRepair?.let { repair ->
-            // Snapshots may supersede revisions and generations, but never this socket's binding.
-            require(repair.life == life && repair.socket === socket && nextSession == sessionId && bindingId == connectionId)
-            if (nextOwner.generation < repair.generation || nextRevision < repair.revision) return
-            if (clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
-        }
         val sample = m.optional<AccountObservation>("observation")?.takeIf { it.matches(next.cursor) && it.valid() }
+        val sameBinding = online && nextSession == sessionId && bindingId == connectionId
+        val repair = syncRepair
+        // Only a validated snapshot for this binding can fence its old authority. A late reply
+        // still proves revocation, but must not be used to recover the expired binding.
+        if (repair != null) require(repair.life == life && repair.socket === socket && sameBinding)
+        if (sameBinding) witnessGeneration(nextOwner.generation)
+        if (repair != null && clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
+        if (online && nextSession == sessionId && (nextOwner.generation < witnessedGeneration ||
+            nextRevision < (repair?.revision ?: revision))) {
+            if (sameBinding && witnessedGeneration > owner.generation) requestSync(witnessedGeneration)
+            return
+        }
         val previouslyOnline = online
         val previouslyOwner = isOwner()
         val old = confirmed
@@ -357,6 +362,7 @@ class AccountChannel(
         confirmed = next
         sessionId = nextSession
         owner = nextOwner
+        witnessedGeneration = nextOwner.generation
         revision = nextRevision
         connectionId = bindingId
         connection = PlaybackConnectionState.READY
@@ -417,8 +423,9 @@ class AccountChannel(
         val received = m.decode<AccountOwner>("owner").also {
             require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
         }
+        val roster = m.decode<List<AccountDevice>>("devices")
         if (received != owner) { requestSync(minGeneration = received.generation); return }
-        devices = m.decode("devices")
+        devices = roster
         publish()
     }
 
@@ -606,30 +613,33 @@ class AccountChannel(
         settlements.clear()
         ++execution
     }
+    private fun witnessGeneration(generation: Long) {
+        if (generation <= witnessedGeneration) return
+        val wasOwner = isOwner()
+        witnessedGeneration = generation
+        if (!wasOwner || isOwner()) return
+        // A newer generation revokes our old shared run, not an already-private visit.
+        // Keep the confirmed basis until a usable snapshot, but do not retain this audio on loss.
+        localAuthority = false
+        advances.clear()
+        clearExecution()
+        nativeCursor = AccountCursor.Empty
+        nativeFact = null
+        engine.resetOutput()
+    }
+
     private fun requestSync(minGeneration: Long = owner.generation, minRevision: Long = revision) {
         val live = socket ?: return
-        val wasOwner = isOwner()
         val repair = syncRepair
         if (repair != null) {
             // Further state may establish a newer watermark, but cannot extend the deadline.
-            repair.generation = maxOf(repair.generation, minGeneration)
             repair.revision = maxOf(repair.revision, minRevision)
         } else {
-            syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS,
-                maxOf(owner.generation, minGeneration), maxOf(revision, minRevision))
+            syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS, maxOf(revision, minRevision))
             actual = null
         }
-        if (wasOwner && !isOwner()) {
-            // A newer generation revokes our old shared run, not an already-private visit.
-            // Keep the confirmed basis until the snapshot, but do not retain this audio on loss.
-            localAuthority = false
-            advances.clear()
-            clearExecution()
-            nativeCursor = AccountCursor.Empty
-            nativeFact = null
-            engine.resetOutput()
-        }
-        if (repair == null) send(fields("type" to "sync"))
+        witnessGeneration(minGeneration)
+        if (repair == null && live === socket) send(fields("type" to "sync"))
         publish()
     }
 
@@ -852,6 +862,7 @@ class AccountChannel(
         listeners.toList().forEach { it(null, null) }
         listeners.clear()
         syncRepair = null
+        witnessedGeneration = 0L
         clearPending()
         publish()
     }
