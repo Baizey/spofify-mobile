@@ -23,7 +23,6 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.DpSize
 import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicKind
-import dev.spofify.mobile.core.library.validSearchQuery
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import dev.spofify.mobile.designsystem.SheetMetadataAction
 import dev.spofify.mobile.designsystem.SpofifyGlyph
@@ -31,7 +30,6 @@ import dev.spofify.mobile.designsystem.metadataActionColor
 
 internal sealed interface MusicDestination {
     data class Detail(val kind: MusicKind, val id: String) : MusicDestination
-    data class ArtistSearch(val query: String) : MusicDestination
 }
 
 internal typealias NavigateMusic = (MusicDestination) -> Unit
@@ -44,17 +42,7 @@ internal fun PlaybackTrack.artistCredits(): List<MusicCredit> = artists.map { ar
 
 internal fun artistCredit(name: String, id: String?): MusicCredit {
     if (!id.isNullOrBlank()) return MusicCredit(name.ifBlank { "Unknown artist" }, MusicDestination.Detail(MusicKind.ARTIST, id))
-    // Decide from the raw metadata, never from a generated label.
-    if (name.isBlank()) return MusicCredit(name, null)
-    val destination = run {
-        // Metadata can contain newlines or exceed the search input limit. Keep a bounded name
-        // query, with no syntactic filters, candidate lookup, or inferred entity identity.
-        val normalized = name.replace(Regex("[\\p{Cc}]+"), " ").trim()
-        val end = normalized.offsetByCodePoints(0, normalized.codePointCount(0, normalized.length).coerceAtMost(200))
-        val query = normalized.take(end).trimEnd()
-        query.takeIf { it.isNotBlank() && validSearchQuery(it) }?.let { MusicDestination.ArtistSearch(it) }
-    }
-    return MusicCredit(name, destination)
+    return MusicCredit(name, null)
 }
 
 internal fun albumCredit(name: String, id: String, fallbackLabel: String = "Album"): MusicCredit? = when {
@@ -85,24 +73,30 @@ internal fun MusicCreditLabel(
     }
 }
 
-/** Inline links keep wrapping, ellipsis and baselines in one text layout. Each name owns its click. */
+/** A single text layout, either a passive subtitle or standalone inline links. */
 @Composable
 internal fun MusicCredits(
     credits: List<MusicCredit>,
-    onNavigate: NavigateMusic?,
+    onNavigate: NavigateMusic? = null,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodySmall,
     maxLines: Int = Int.MAX_VALUE,
     suffix: String = "",
 ) {
     val colors = MaterialTheme.colorScheme
+    val overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis
+    if (onNavigate == null || credits.none { it.destination != null }) {
+        val labels = credits.filter { it.label.isNotBlank() }.joinToString(", ") { it.label }
+        Text(labels + suffix, modifier, style = style, color = colors.onSurfaceVariant, maxLines = maxLines, overflow = overflow)
+        return
+    }
     val active = SpanStyle(color = colors.primary)
     val styles = TextLinkStyles(focusedStyle = active, hoveredStyle = active, pressedStyle = active)
     val text = buildAnnotatedString {
         credits.filter { it.label.isNotBlank() }.forEachIndexed { index, credit ->
             if (index > 0) append(", ")
             val destination = credit.destination
-            if (destination == null || onNavigate == null) append(credit.label)
+            if (destination == null) append(credit.label)
             else withLink(LinkAnnotation.Clickable("credit-$index", styles) { onNavigate(destination) }) {
                 append(credit.label)
             }
@@ -119,6 +113,6 @@ internal fun MusicCredits(
     }
     CompositionLocalProvider(LocalViewConfiguration provides inlineConfiguration) {
         Text(text, modifier, style = style, color = colors.onSurfaceVariant, maxLines = maxLines,
-            overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis)
+            overflow = overflow)
     }
 }

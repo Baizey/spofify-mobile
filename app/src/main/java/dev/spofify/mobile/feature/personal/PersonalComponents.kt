@@ -182,7 +182,7 @@ internal fun PersonalSongActions(
                     Column(Modifier.weight(1f)) {
                         Text(track.name.ifBlank { "Unavailable track" }, style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp), modifier = Modifier.semantics { heading() })
-                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, openCredit)
+                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits)
                     }
                 }
                 SheetGroup("Listen")

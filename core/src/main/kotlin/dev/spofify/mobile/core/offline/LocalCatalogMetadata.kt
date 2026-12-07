@@ -47,20 +47,40 @@ internal data class CatalogTrackRecord(
         }
         val track = personal ?: return requireNotNull(observed)
         val personalCredits = track.artists.map { Artist(it.id, it.name) }
-        val personalIds = personalCredits.mapTo(hashSetOf(), Artist::id)
-        val supplementalCredits = observed?.artists.orEmpty().filter { credit ->
-            if (credit.id.isEmpty()) credit !in personalCredits else credit.id !in personalIds
-        }
+        val credits = mergeCredits(personalCredits, observed?.artists.orEmpty(), sameTrack = observed?.id == track.id)
         // Do not mix the name/type of one album with a different album's canonical ID.
         val album = observed?.takeIf { track.albumId.isEmpty() || track.albumId == it.albumId }
         return MusicItem(MusicKind.TRACK, track.id, track.name.ifBlank { observed?.name.orEmpty() },
-            personalCredits + supplementalCredits, track.albumId.ifEmpty { album?.albumId.orEmpty() },
+            credits, track.albumId.ifEmpty { album?.albumId.orEmpty() },
             track.albumName.ifBlank { album?.albumName.orEmpty() }, track.releaseDate.ifBlank { album?.releaseDate.orEmpty() },
             track.durationMs.takeIf { it > 0 } ?: observed?.durationMs ?: 0,
             track.trackNumber.takeIf { it > 0 } ?: album?.trackNumber ?: 0,
             track.hasAudio, track.coverage.inLibrary, track.coverage.tracks,
             track.genres.ifEmpty { observed?.genres.orEmpty() }, track.albumType.ifBlank { album?.albumType.orEmpty() },
             track.relation.ifEmpty { observed?.relation.orEmpty() })
+    }
+}
+
+private fun mergeCredits(personal: List<Artist>, observed: List<Artist>, sameTrack: Boolean): List<Artist> {
+    // Collapse only a one-to-one overlap between projections of the same track. Never match
+    // across tracks, fold label variants, replace an explicit ID, or hide an ambiguous guest.
+    val personalByLabel = personal.groupBy(Artist::name)
+    val observedByLabel = observed.groupBy(Artist::name)
+    val overlaps = if (sameTrack) personalByLabel.mapNotNull { (label, credits) ->
+        val left = credits.singleOrNull() ?: return@mapNotNull null
+        val right = observedByLabel[label]?.singleOrNull() ?: return@mapNotNull null
+        if (label.isBlank() || left.id.isEmpty() == right.id.isEmpty()) return@mapNotNull null
+        val identified = if (left.id.isNotEmpty()) left else right
+        val otherProjection = if (identified == left) observed else personal
+        if (otherProjection.any { it.id == identified.id }) return@mapNotNull null
+        label to identified
+    }.toMap() else emptyMap()
+
+    val primary = personal.map { overlaps[it.name] ?: it }
+    val personalIds = primary.mapTo(hashSetOf(), Artist::id)
+    return primary + observed.filter { credit ->
+        if (credit.id.isEmpty()) credit !in primary && credit.name !in overlaps
+        else credit.id !in personalIds
     }
 }
 

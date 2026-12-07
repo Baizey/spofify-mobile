@@ -71,6 +71,37 @@ class LocalMusicCatalogTest {
         assertTrue(catalog.detail(MusicKind.TRACK, "lib-1").hasAudio)
     }
 
+    @Test fun overlappingTrackSnapshotsKeepOneCreditAtItsPersonalPositionWhenOnlyOneHasAnId() {
+        val manualId = "manual-artist-" + "a".repeat(32)
+        val manual = Artist(manualId, "Manual owner")
+        val nameOnly = manual.copy(id = "")
+        val guest = Artist("", "Other guest")
+        val provider = Artist("provider-id", "Provider owner")
+        fun project(personalOwner: Artist, observedOwner: Artist): List<Artist> {
+            val personal = track("song", "Song").copy(artists = listOf(guest, personalOwner).map { PersonalArtist(it.id, it.name) })
+            val library = libraryTrack("song", "Song").copy(artists = listOf(provider, observedOwner)).catalogWire()
+            val record = CatalogTrackRecord(library = library, personal = personal)
+            val result = record.project().artists
+            assertEquals(personalOwner.id, record.personal?.artists?.last()?.id)
+            assertEquals(observedOwner.id, record.library?.artists?.last()?.id)
+            return result
+        }
+        assertEquals(listOf(guest, manual, provider), project(nameOnly, manual))
+        assertEquals(listOf(guest, manual, provider), project(manual, nameOnly))
+        assertEquals(listOf(guest, nameOnly, provider, manual.copy(name = "manual owner")),
+            project(nameOnly, manual.copy(name = "manual owner")))
+    }
+
+    @Test fun ambiguousSameLabelCreditsKeepExplicitDistinctIdsAndTheUnidentifiedGuest() {
+        val label = "Shared name"
+        val guest = Artist("", label)
+        val first = Artist("first-id", label)
+        val second = Artist("second-id", label)
+        val personal = track("song", "Song").copy(artists = listOf(PersonalArtist("", label)))
+        val library = libraryTrack("song", "Song").copy(artists = listOf(first, second)).catalogWire()
+        assertEquals(listOf(guest, first, second), CatalogTrackRecord(library = library, personal = personal).project().artists)
+    }
+
     @Test fun prefetchedQueueCreditsAndLegacyTitlesSurviveRestartWithoutDetailOrListeningItems() = runBlocking {
         available = setOf("cached", "legacy")
         val prefetched = LocalTrackMetadata.Cached("cached", "Prefetched song", "album", "Release",

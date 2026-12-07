@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
@@ -42,6 +43,7 @@ class HistoryTopLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val destinations = mutableListOf<MusicDestination>()
     private val current = HistoryPeriod(2026, 1)
+    private val manualArtistId = "manual-artist-" + "a".repeat(32)
 
     @Test fun compactTabsPeriodJumpAndRankSheetUseTheDisplayedChoice() {
         showTop(short = false)
@@ -137,6 +139,29 @@ class HistoryTopLayoutTest {
         assertEquals("January 1500", HistoryPeriod(1500, 1).label(Locale.US))
     }
 
+    @Test fun topTracksMoreOffersExactArtistDestinationsEvenWithoutPlayback() {
+        showTop(short = true)
+        val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1").assertIsDisplayed()
+        more.performTouchInput { click() }
+        compose.onNodeWithText("Go to").assertIsDisplayed()
+        val manual = compose.onNode(hasText("Manual artist") and hasClickAction()).assertIsDisplayed()
+        val provider = compose.onNode(hasText("Provider artist") and hasClickAction()).assertIsDisplayed()
+        compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
+        val manualBounds = manual.fetchSemanticsNode().boundsInRoot
+        val providerBounds = provider.fetchSemanticsNode().boundsInRoot
+        assertEquals(manualBounds.left, providerBounds.left, 1f)
+        assertEquals(manualBounds.right, providerBounds.right, 1f)
+        assertTrue(manualBounds.height >= 48 * compose.activity.resources.displayMetrics.density - 1f)
+        saveSheet("track-credit-dropdown-large-text.png")
+        manual.performTouchInput { click() }
+        more.performTouchInput { click() }
+        provider.performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, manualArtistId),
+                MusicDestination.Detail(MusicKind.ARTIST, "provider-artist")), destinations)
+        }
+    }
+
     @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
         val available = setOf("tracks-1", "tracks-3", "tracks-4")
         val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
@@ -229,7 +254,10 @@ class HistoryTopLayoutTest {
             val name = "Synthetic ${kind.wire.dropLast(1)} ${index + 1}"
             val item = kind.musicKind?.let {
                 val available = kind != HistoryTopKind.TRACKS || index != 2
-                MusicItem(it, id, name, emptyList(), "", "", "", 40_000, 1,
+                val credits = if (index == 0 && kind == HistoryTopKind.TRACKS) listOf(
+                    Artist(manualArtistId, "Manual artist"), Artist("provider-artist", "Provider artist"), Artist("", "Unidentified guest"),
+                ) else emptyList()
+                MusicItem(it, id, name, credits, "", "", "", 40_000, 1,
                     hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1)
             }
             val plays = if (kind == HistoryTopKind.GENRES && index == 0) 12_345L else (31 - index).toLong()
@@ -252,12 +280,19 @@ class HistoryTopLayoutTest {
 
     private fun saveSheet(name: String) {
         compose.waitForIdle()
-        // ModalBottomSheet is a separate Android window. Capture the composed display, not the activity surface behind it.
-        val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-        saveBitmap(name, screen)
+        saveBitmap(name, captureSettledWindow())
     }
 
     private fun saveBitmap(name: String, image: Bitmap) {
         File(compose.activity.cacheDir, name).outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
+}
+
+/** Sheets and dropdowns use separate Android windows; Compose idleness alone doesn't settle them. */
+internal fun captureSettledWindow(): Bitmap {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    instrumentation.waitForIdleSync()
+    val automation = instrumentation.uiAutomation
+    automation.waitForIdle(750, 5_000)
+    return checkNotNull(automation.takeScreenshot())
 }

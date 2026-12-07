@@ -44,7 +44,9 @@ internal fun MusicActionsSheet(
         AddTrackToPlaylistSheet(personal, item, onDismiss)
         return
     }
-    val credits = item.artists.map(Artist::musicCredit)
+    val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
+    val artists = credits.filter { it.destination != null }
+    val album = if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId) else null
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -55,7 +57,7 @@ internal fun MusicActionsSheet(
                     MusicArtwork(item, loader)
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, lineHeight = 26.sp))
-                        MusicCredits(credits, openCredit)
+                        MusicCredits(credits)
                     }
                 }
                 SheetGroup("Listen")
@@ -73,12 +75,10 @@ internal fun MusicActionsSheet(
             if (item.kind == MusicKind.TRACK) {
                 SheetGroup("Library")
                 SheetAction("Add to playlist", SpofifyGlyph.Plus, personal.replica.view.value.connected && item.hasAudio) { adding = true }
-                val artists = credits.filter { it.destination != null }
-                val album = albumCredit(item.albumName, item.albumId)
-                if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
-                artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
-                if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
             }
+            if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
+            artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
+            if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
         }
     }
 }

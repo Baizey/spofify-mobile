@@ -14,8 +14,11 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.cache.*
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.playback.*
 import java.io.File
 import java.security.MessageDigest
@@ -29,6 +32,67 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class PlaylistStorageRenderingTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun playlistSubtitlePlaysTheTappedOccurrenceAndMoreOpensTheExactArtist() {
+        val manualId = "manual-artist-" + "a".repeat(32)
+        val track = PersonalTrack("track", "repeated-track", "Repeated song", true, PersonalCoverage(1, 1, 0),
+            artists = listOf(PersonalArtist(manualId, "Manual artist"), PersonalArtist("", "Unidentified guest")))
+        val summary = PersonalPlaylistSummary("fixture", "Road songs", "", PersonalPlaylistKind.MANUAL,
+            PersonalCountState.EXACT, 2, 2, PersonalPlaylistCapabilities(false, false, false, true, false, false, false),
+            1, "", "")
+        val rows = listOf(PersonalManualEntry("first", 0, track), PersonalManualEntry("duplicate", 2, track))
+        val source = object : LivePersonal {
+            override val replica = AccountPersonalReplica().apply {
+                restore(PersonalCacheSnapshot(playlists = listOf(summary),
+                    details = mapOf(summary.id to ReplicaPlaylist(1, rows)), listsComplete = true))
+            }
+            override val recent = MutableStateFlow(RecentHistoryView())
+            override fun watchRecent() = AutoCloseable {}
+            override fun command(intent: PersonalIntent) = false
+            override fun watch(id: String) = AutoCloseable {}
+            override fun refreshAccount() = Unit
+        }
+        val fixture = compose.runOnIdle { OfflineHistoryPlayback(setOf(track.id)) }
+        val loader = ImageLoader.Builder(compose.activity).build()
+        val destinations = mutableListOf<MusicDestination>()
+        try {
+            compose.setContent {
+                SpofifyTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        PlaylistDetailScreen(source, summary.id, loader, fixture.playback, music = null,
+                            onBack = {}, onNavigate = { destinations += it })
+                    }
+                }
+            }
+            val subtitle = "Manual artist, Unidentified guest"
+            val subtitles = compose.onAllNodesWithText(subtitle, useUnmergedTree = true).assertCountEquals(2)
+            // Select by physical position, not lazy-composition order (the playlist uses reverseLayout).
+            val duplicate = (0..1).map { subtitles[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }
+            duplicate.performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(listOf(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary)), fixture.resolved)
+                assertTrue(destinations.isEmpty())
+            }
+            val more = compose.onAllNodesWithContentDescription("More actions for Repeated song").assertCountEquals(2)
+            (0..1).map { more[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }.performTouchInput { click() }
+            val artist = compose.onNode(hasText("Manual artist") and hasClickAction()).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Go to").assertIsDisplayed()
+            compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
+            compose.waitForIdle()
+            val screen = captureSettledWindow()
+            File(compose.activity.cacheDir, "playlist-credit-sheet.png").outputStream().use {
+                assertTrue(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            artist.performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(1, fixture.resolved.size)
+                assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, manualId)), destinations)
+            }
+        } finally {
+            compose.runOnIdle { fixture.close() }
+            loader.shutdown()
+        }
+    }
 
     @Test fun playlistHeaderAndMenusKeepStorageStatusWithoutBadgingRows() {
         val activity = compose.activity
