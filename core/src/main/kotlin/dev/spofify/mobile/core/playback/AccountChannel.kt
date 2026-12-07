@@ -60,7 +60,10 @@ class AccountChannel(
     private var sequence = 0L
     private var commandCounter = 0L
     private var established = 0L
-    private var desynced = false
+    private data class SyncRepair(val life: Long, val socket: PlaybackConnection, val deadline: Long, var revision: Long)
+    private var syncRepair: SyncRepair? = null
+    private var witnessedGeneration = 0L
+    private val desynced get() = syncRepair != null
     private val sampleClock = SampleClock(clock)
     private val projection = AccountProjection(library)
     private val pending = linkedMapOf<String, AccountProjection.Pending>()
@@ -85,16 +88,20 @@ class AccountChannel(
             delay(250)
             if (online) {
                 val now = clock.monotonicMs()
+                val repair = syncRepair
+                if (repair != null && repair.life == life && repair.socket === socket && now >= repair.deadline) {
+                    // READY alone cannot wake reconnect. Retire only the binding which failed
+                    // to repair, leaving detach to handle local authority and pending intent.
+                    repair.socket.close()
+                    continue
+                }
                 for (id in timeouts.filterValues { it <= now }.keys) {
                     val bound = pending[id]?.terminalAt
                     if (bound != null && bound > revision) {
-                        // A confirmed result exposed a missing state revision. Don't discard its
-                        // projection without that watermark; repair it or retire this binding.
-                        if (desynced) socket?.close()
-                        else {
-                            timeouts[id] = now + SETTLEMENT_MS
-                            requestSync()
-                        }
+                        // A confirmed result exposed a missing state revision. Keep its projection
+                        // until the watermark arrives or the binding is retired by sync repair.
+                        timeouts[id] = now + SETTLEMENT_MS
+                        requestSync(minRevision = bound)
                         break
                     }
                     pending.remove(id); timeouts.remove(id)
@@ -118,7 +125,7 @@ class AccountChannel(
         return personalSync
     }
     fun matchesLocalAudio(binding: AudioBinding): Boolean = localAuthority && engine.operationIsCurrent(binding)
-    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId
+    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
     private fun projected() = projection.project(confirmed, pending.values)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
@@ -278,6 +285,8 @@ class AccountChannel(
         superseded = replaced
         localAuthority = !replaced
         advances.clear()
+        syncRepair = null
+        witnessedGeneration = 0L
         clearPending()
         clearExecution()
         error = null
@@ -295,12 +304,23 @@ class AccountChannel(
         val nextOwner = m.decode<AccountOwner>("owner").also {
             require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
         }
-        if (online && nextSession == sessionId && (nextOwner.generation < owner.generation || nextRevision < revision)) return
         val next = m.decode<AccountState>("player").valid()
         val roster = m.decode<List<AccountDevice>>("devices")
         val serverTime = m.long("serverTimeMs").also { require(it in 0..MAX_SAFE_INTEGER) }
         val bindingId = m.string("connectionId").also { require(it.isNotEmpty()) }
         val sample = m.optional<AccountObservation>("observation")?.takeIf { it.matches(next.cursor) && it.valid() }
+        val sameBinding = online && nextSession == sessionId && bindingId == connectionId
+        val repair = syncRepair
+        // Only a validated snapshot for this binding can fence its old authority. A late reply
+        // still proves revocation, but must not be used to recover the expired binding.
+        if (repair != null) require(repair.life == life && repair.socket === socket && sameBinding)
+        if (sameBinding) witnessGeneration(nextOwner.generation)
+        if (repair != null && clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
+        if (online && nextSession == sessionId && (nextOwner.generation < witnessedGeneration ||
+            nextRevision < (repair?.revision ?: revision))) {
+            if (sameBinding && witnessedGeneration > owner.generation) requestSync(witnessedGeneration)
+            return
+        }
         val previouslyOnline = online
         val previouslyOwner = isOwner()
         val old = confirmed
@@ -342,6 +362,7 @@ class AccountChannel(
         confirmed = next
         sessionId = nextSession
         owner = nextOwner
+        witnessedGeneration = nextOwner.generation
         revision = nextRevision
         connectionId = bindingId
         connection = PlaybackConnectionState.READY
@@ -349,7 +370,7 @@ class AccountChannel(
         online = true
         actual = sample
         sampleClock.seed(serverTime)
-        desynced = false
+        syncRepair = null
         projection.rememberCollection(confirmed.queue, confirmed.collectionFirst)
         retireSettled()
         val existingVisit = nativeCursor
@@ -399,17 +420,26 @@ class AccountChannel(
     }
 
     private fun ownership(m: JsonObject) {
-        val received = m.decode<AccountOwner>("owner")
-        if (received != owner) { requestSync(); return }
-        devices = m.decode("devices")
+        val received = m.decode<AccountOwner>("owner").also {
+            require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
+        }
+        val roster = m.decode<List<AccountDevice>>("devices")
+        if (received != owner) { requestSync(minGeneration = received.generation); return }
+        devices = roster
         publish()
     }
 
     private fun stateUpdate(m: JsonObject) {
-        val g = m.long("generation")
-        val r = m.long("revision")
+        val g = m.long("generation").also { require(it in 0..MAX_SAFE_INTEGER) }
+        val r = m.long("revision").also { require(it in 0..MAX_SAFE_INTEGER) }
         if (g < owner.generation || g == owner.generation && r <= revision) return
-        if (g != owner.generation || r != revision + 1 || desynced) { requestSync(); return }
+        // A newer generation can revoke output even when its delta cannot be applied.
+        if (g > owner.generation) {
+            m.decode<AccountDelta>("delta") // Require a decodable state frame before using its authority fence.
+            requestSync(g, r)
+            return
+        }
+        if (r != revision + 1 || desynced) { requestSync(g, r); return }
         val delta = m.decode<AccountDelta>("delta")
         val routed = m.optional<AccountCommand>("command")
         val old = confirmed
@@ -426,7 +456,7 @@ class AccountChannel(
     private fun conditionalTransport(m: JsonObject) {
         if (!isOwner() || desynced || m.long("generation") != owner.generation) return
         val orderedAt = m.long("revision")
-        if (orderedAt > revision) { requestSync(); return }
+        if (orderedAt > revision) { requestSync(minRevision = orderedAt); return }
         val c = m.decode<AccountCommand>("command")
         val action = c.action.kind
         if (action !in CONDITIONAL_ACTIONS || c.id in handledExecutions) return
@@ -576,20 +606,41 @@ class AccountChannel(
         val done = pending.values.filter { (it.terminalAt ?: Long.MAX_VALUE) <= revision }.map { it.command.id }
         done.forEach { pending.remove(it); timeouts.remove(it) }
     }
-    private fun clearPending() { pending.clear(); timeouts.clear(); desynced = false }
+    private fun clearPending() { pending.clear(); timeouts.clear() }
     private fun clearExecution() {
         executing = null
         transportCommit = null
         settlements.clear()
         ++execution
     }
-    private fun requestSync() {
-        if (!desynced) {
-            desynced = true
+    private fun witnessGeneration(generation: Long) {
+        if (generation <= witnessedGeneration) return
+        val wasOwner = isOwner()
+        witnessedGeneration = generation
+        if (!wasOwner || isOwner()) return
+        // A newer generation revokes our old shared run, not an already-private visit.
+        // Keep the confirmed basis until a usable snapshot, but do not retain this audio on loss.
+        localAuthority = false
+        advances.clear()
+        clearExecution()
+        nativeCursor = AccountCursor.Empty
+        nativeFact = null
+        engine.resetOutput()
+    }
+
+    private fun requestSync(minGeneration: Long = owner.generation, minRevision: Long = revision) {
+        val live = socket ?: return
+        val repair = syncRepair
+        if (repair != null) {
+            // Further state may establish a newer watermark, but cannot extend the deadline.
+            repair.revision = maxOf(repair.revision, minRevision)
+        } else {
+            syncRepair = SyncRepair(life, live, clock.monotonicMs() + SYNC_REPAIR_MS, maxOf(revision, minRevision))
             actual = null
-            send(fields("type" to "sync"))
-            publish()
         }
+        witnessGeneration(minGeneration)
+        if (repair == null && live === socket) send(fields("type" to "sync"))
+        publish()
     }
 
     private fun newObservation(c: AccountCursor, f: AudioFacts, failed: Boolean = false) = AccountObservation(c.key,
@@ -810,6 +861,8 @@ class AccountChannel(
         ticker.cancel()
         listeners.toList().forEach { it(null, null) }
         listeners.clear()
+        syncRepair = null
+        witnessedGeneration = 0L
         clearPending()
         publish()
     }
@@ -819,6 +872,7 @@ class AccountChannel(
         const val MAX_PENDING = 64
         const val MAX_UNCONFIRMED_ADVANCES = 8
         const val ADVANCE_CONFIRM_MS = 5_000L
+        const val SYNC_REPAIR_MS = 5_000L
         const val SETTLEMENT_MS = 15_000L
         val CONDITIONAL_ACTIONS = setOf("next", "seek")
         val OCCURRENCE_ACTIONS = setOf("pause", "resume", "seek", "next", "previous")
