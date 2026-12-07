@@ -45,6 +45,7 @@ class PlaylistStorageRenderingTest {
             override val replica = AccountPersonalReplica().apply {
                 restore(PersonalCacheSnapshot(playlists = listOf(summary),
                     details = mapOf(summary.id to ReplicaPlaylist(1, rows)), listsComplete = true))
+                availability(online = false, ids = setOf(track.id))
             }
             override val recent = MutableStateFlow(RecentHistoryView())
             override fun watchRecent() = AutoCloseable {}
@@ -52,7 +53,9 @@ class PlaylistStorageRenderingTest {
             override fun watch(id: String) = AutoCloseable {}
             override fun refreshAccount() = Unit
         }
-        val fixture = compose.runOnIdle { OfflineHistoryPlayback(setOf(track.id)) }
+        val fixture = compose.runOnIdle {
+            OfflineHistoryPlayback(setOf(track.id), rows.map { PlaybackTrackReference(track.id, entryId = it.id) })
+        }
         val loader = ImageLoader.Builder(compose.activity).build()
         val destinations = mutableListOf<MusicDestination>()
         try {
@@ -71,6 +74,7 @@ class PlaylistStorageRenderingTest {
             duplicate.performTouchInput { click() }
             compose.runOnIdle {
                 assertEquals(listOf(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary)), fixture.resolved)
+                assertEquals("duplicate", fixture.playback.presentation.queue?.current?.entryId)
                 assertTrue(destinations.isEmpty())
             }
             val more = compose.onAllNodesWithContentDescription("More actions for Repeated song").assertCountEquals(2)

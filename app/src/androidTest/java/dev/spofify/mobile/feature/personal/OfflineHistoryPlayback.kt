@@ -6,7 +6,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.emptyFlow
 
 /** Hosted render fixtures exercise the production local controller without a socket or device audio. */
-internal class OfflineHistoryPlayback(available: Set<String>) : AutoCloseable {
+internal class OfflineHistoryPlayback(
+    available: Set<String>,
+    playlistEntries: List<PlaybackTrackReference> = emptyList(),
+) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val resolved = mutableListOf<Pair<PlaybackTrackReference, PlaybackContext?>>()
     private val channel = AccountChannel(PlaybackTransport { _, _ -> error("Work Offline must not open a socket") },
@@ -25,9 +28,13 @@ internal class OfflineHistoryPlayback(available: Set<String>) : AutoCloseable {
             }
         }, scope, library = object : LocalPlaybackLibrary {
             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
-                val id = track?.id?.takeIf { it in available } ?: return null
-                resolved += requireNotNull(track) to context
-                return LocalPlaybackRows(listOf(PlaybackTrack(id, id, emptyList(), "", "", 60.0, 0, 0, "")))
+                if (track == null || track.id !in available) return null
+                val entries = if (context?.kind == "playlist") playlistEntries else listOf(track)
+                val selected = entries.indexOf(track).takeIf { it >= 0 } ?: return null
+                resolved += track to context
+                return LocalPlaybackRows(entries.map { entry ->
+                    PlaybackTrack(entry.id, entry.id, emptyList(), "", "", 60.0, 0, 0, "", entryId = entry.entryId)
+                }, selected)
             }
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) =
                 isAuthorized() && track.id in available
