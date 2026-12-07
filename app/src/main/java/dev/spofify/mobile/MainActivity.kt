@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         val app = application as SpofifyApplication
+        if (!isChangingConfigurations) app.playback.background()
         app.updates.setForeground(false)
         super.onStop()
     }

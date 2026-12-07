@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** One grant-owned loop. Network hints wake only the backoff, not an active handshake or socket. */
+/** One grant-owned loop. Hints wake only the backoff, not an active handshake or socket. */
 internal class PlaybackReconnect(
     private val scope: CoroutineScope,
     private val views: StateFlow<PlaybackView>,
@@ -63,8 +63,14 @@ internal class PlaybackReconnect(
         }
     }
 
-    fun networkImproved() {
-        if (allowed() && views.value.connection != PlaybackConnectionState.READY) backoff?.networkImproved()
+    fun networkImproved() { waitingBackoff()?.networkImproved() }
+
+    fun foregroundReturned() { waitingBackoff()?.foregroundReturned() }
+
+    private fun waitingBackoff(): ReconnectBackoff? {
+        val view = views.value
+        return backoff?.takeIf { !closed && allowed() && !view.superseded &&
+            view.connection != PlaybackConnectionState.CLOSED && view.connection != PlaybackConnectionState.READY }
     }
 
     fun stop() {

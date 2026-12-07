@@ -98,7 +98,7 @@ class ArtistLoadingTest {
         val album = compose.onNodeWithText("Older album", useUnmergedTree = true)
         api.identity.complete(Unit)
         api.pages.getValue(0).complete(Unit)
-        compose.waitUntil { model.state.value.nextOffset == 40 && model.state.value.loading }
+        compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.nextOffset == 40 && model.state.value.loading }
         loading.assertIsDisplayed()
         appearances.assertIsDisplayed()
         compose.onNodeWithText("Expand").assertIsDisplayed()
@@ -107,14 +107,14 @@ class ArtistLoadingTest {
         capture("artist-loading-sparse-guests.png")
 
         api.pages.getValue(40).complete(Unit)
-        compose.waitUntil { model.state.value.nextOffset == 80 && model.state.value.loading }
+        compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.nextOffset == 80 && model.state.value.loading }
         loading.assertIsDisplayed()
         val before = single.getUnclippedBoundsInRoot().top
         compose.runOnIdle { assertEquals(listOf(0, 40, 80), api.offsets) }
         capture("artist-loading-sparse-single.png")
 
         api.pages.getValue(80).complete(Unit)
-        compose.waitUntil { model.state.value.rows.size == 83 && !model.state.value.loading }
+        compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.rows.size == 83 && !model.state.value.loading }
         loading.assertDoesNotExist()
         album.assertIsDisplayed()
         single.assertIsDisplayed()
@@ -154,11 +154,11 @@ class ArtistLoadingTest {
 
         // Header, Albums heading, then 40 tiles. Jump to the last row, exposing the footer.
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(41)
-        compose.waitUntil { model.state.value.loading }
+        compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.loading }
         loading.assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(0, 40), api.offsets) }
         api.pages.getValue(40).complete(Unit)
-        compose.waitUntil { model.state.value.rows.size == 41 && !model.state.value.loading }
+        compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.rows.size == 41 && !model.state.value.loading }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Album 40"))
         compose.onNodeWithText("Album 40").assertIsDisplayed()
         loading.assertDoesNotExist()
@@ -219,6 +219,9 @@ class ArtistLoadingTest {
     private companion object {
         const val ARTIST_ID = "artist-loading-fixture"
         const val ARTIST_NAME = "Aster"
+        // The fixture holds the requested page open. Allow the hosted emulator to run
+        // main-thread continuations and layout that starts the next gated request.
+        const val GATED_PAGE_TIMEOUT_MS = 10_000L
 
         fun release(index: Int, name: String, type: String, own: Boolean = false) =
             MusicItem(MusicKind.ALBUM, "release-$index", name, emptyList(), "", "",

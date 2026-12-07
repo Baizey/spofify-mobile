@@ -514,6 +514,11 @@ class SessionRepository(
     /** A positive device-network change can skip the current wait, but never opens the network gate. */
     fun networkImproved(): Unit = synchronized(lock) { validationBackoff?.networkImproved() }
 
+    /** Wake only a live local-account validator. No grant or validation job is created here. */
+    fun foregroundReturned() = synchronized(lock) {
+        if (bootstrapAllowed && state.value is AuthState.Authenticated) validationBackoff?.foregroundReturned()
+    }
+
     /** Main-safe foreground revalidation of a live grant. */
     fun refresh() {
         val job = synchronized(lock) {
