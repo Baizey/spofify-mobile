@@ -160,7 +160,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         audio.player === player && target.value === selected && mediaSession?.controllerForCurrentRequest != null
     }
 
-    fun foreground() {
+    fun foreground(returned: Boolean) {
+        if (returned) reconnect?.foregroundReturned()
         music.verifyDownloads()
         music.personal.checkFreshness()
         maintenance?.refreshNow()

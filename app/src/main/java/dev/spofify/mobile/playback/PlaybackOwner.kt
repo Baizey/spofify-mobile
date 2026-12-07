@@ -26,6 +26,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private val storage = MusicStorage(app, scope)
     private val modeChanges = Mutex()
     private var started = false
+    private var wasBackgrounded = false
     private var attachment: Attachment? = null
 
     private inner class Attachment(
@@ -123,7 +124,14 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         }
     }
 
-    fun foreground() { current?.foreground() }
+    internal fun background() { wasBackgrounded = true }
+
+    fun foreground() {
+        val returned = wasBackgrounded
+        wasBackgrounded = false
+        if (returned) sessions.foregroundReturned()
+        current?.foreground(returned)
+    }
 
     /** Installation can stop this process. Protect local output and in-flight starts, not remote playback. */
     internal fun blocksAppUpdate(): Boolean {

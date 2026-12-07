@@ -492,7 +492,7 @@ class SessionRepositoryTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val repo = SessionRepository(sessions, Logins(), AuthApiFactory { api }, CoroutineScope(owner + dispatcher), dispatcher)
             repo.start(); runCurrent()
-            owner.cancelAndJoin(); advanceUntilIdle()
+            owner.cancelAndJoin(); repo.foregroundReturned(); advanceUntilIdle()
             assertEquals(0L, currentTime)
             assertEquals(1, api.sessionCalls)
             assertTrue(repo.state.value is AuthState.Authenticated)
@@ -508,7 +508,7 @@ class SessionRepositoryTest {
         val api = Api().apply { sessionError = transientUnavailable() }
         val repo = repository(sessions, Logins(), api, policy = Policy())
         repo.start(); runCurrent()
-        repo.setManualOffline(true); repo.networkImproved(); advanceUntilIdle()
+        repo.setManualOffline(true); repo.networkImproved(); repo.foregroundReturned(); advanceUntilIdle()
         assertEquals(0L, currentTime)
         assertEquals(1, api.sessionCalls)
         assertTrue(repo.state.value is AuthState.Authenticated)

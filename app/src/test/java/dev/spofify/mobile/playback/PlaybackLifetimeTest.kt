@@ -45,6 +45,24 @@ class PlaybackLifetimeTest {
         loop.close()
     }
 
+    @Test fun foregroundSignalCannotCarryIntoASuccessorReconnectEpoch() = runTest {
+        val views = MutableStateFlow(PlaybackView(localOutput = true, offline = true))
+        var attempts = 0
+        val loop = PlaybackReconnect(backgroundScope, views, { true },
+            { backgroundScope.launch { attempts++ } }, {})
+        loop.start(); runCurrent()
+        assertEquals(1, attempts)
+        loop.foregroundReturned()
+        loop.stop() // Retire before the signalled wait can resume.
+        loop.start(); runCurrent()
+        assertEquals(2, attempts)
+        advanceTimeBy(1_999); runCurrent()
+        assertEquals(2, attempts)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(3, attempts)
+        loop.close()
+    }
+
     @Test fun establishedMarkerResetsTheBudgetEvenWhenReadyAndLossCoalesce() = runTest {
         val views = MutableStateFlow(PlaybackView(localOutput = true, offline = true))
         var attempts = 0
@@ -124,6 +142,33 @@ class PlaybackLifetimeTest {
         }
     }
 
+    @Test fun foregroundWakeKeepsTheLocalQueueAndAnAlreadyPlayingOperation() = runTest {
+        for (playingHere in listOf(false, true)) Harness(this).use { h ->
+            h.start(); h.snapshot(local = playingHere)
+            assertEquals(playingHere, h.audio.actual.isPlaying)
+            h.transport.sockets.single().finish(); runCurrent()
+            h.transport.sockets.last().finish(); runCurrent() // First failed reconnect is now waiting.
+            assertEquals(2, h.transport.sockets.size)
+            val isolated = h.controller.state.value
+            val binding = h.audio.actual.binding
+            val pauses = h.audio.pauses
+            val executions = h.audio.executions
+            repeat(5) { h.reconnect.foregroundReturned() }; runCurrent()
+            assertEquals(3, h.transport.sockets.size)
+            assertEquals(isolated.snapshot?.state?.queue, h.controller.state.value.snapshot?.state?.queue)
+            assertEquals(binding, h.audio.actual.binding)
+            assertEquals(playingHere, h.audio.hasAuthority)
+            assertEquals(pauses, h.audio.pauses)
+            assertEquals(executions, h.audio.executions)
+            h.snapshot(local = playingHere)
+            assertEquals(playingHere, h.audio.actual.isPlaying)
+            assertEquals(executions, h.audio.executions)
+            h.manualOffline()
+            repeat(5) { h.reconnect.foregroundReturned() }; advanceTimeBy(130_000); runCurrent()
+            assertEquals(3, h.transport.sockets.size)
+        }
+    }
+
     @Test fun startupCanPlayAndSeekFromCacheBeforeTheFirstSnapshot() = runTest {
         Harness(this).use { h ->
             h.start()
@@ -171,6 +216,7 @@ class PlaybackLifetimeTest {
             if (superseded) {
                 h.transport.sockets.single().replace()
                 runCurrent()
+                repeat(5) { h.reconnect.foregroundReturned() }
                 advanceTimeBy(60_000); runCurrent()
                 assertEquals(1, h.transport.sockets.size)
                 assertTrue(h.controller.state.value.superseded)
