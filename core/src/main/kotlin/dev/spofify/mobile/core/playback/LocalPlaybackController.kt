@@ -64,6 +64,7 @@ class LocalPlaybackController(
         var job: Job? = null
         var ready = false
         var earlyEnd: AudioFacts? = null
+        var endConsumed = false
     }
 
     private val observations = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -73,9 +74,9 @@ class LocalPlaybackController(
             if (observation.facts.error == "blocked") {
                 fail(op, "blocked", observation.facts)
             } else if (observation.facts.ended) {
-                if (op.ready) ended(op, observation.facts) else op.earlyEnd = observation.facts
+                if (op.ready) ended(op, observation.facts) else if (!op.endConsumed) op.earlyEnd = observation.facts
             } else if (op.ready) {
-                sample(op, audio.facts())
+                sampleReady(op, audio.facts())
             }
         }
     }
@@ -83,7 +84,7 @@ class LocalPlaybackController(
         while (isActive) {
             delay(250)
             val op = active ?: continue
-            if (keep(op) && op.ready) sample(op, audio.facts())
+            if (keep(op) && op.ready) sampleReady(op, audio.facts())
         }
     }
 
@@ -317,15 +318,12 @@ class LocalPlaybackController(
         audio.facts().takeIf { op.ready && authorized(op) && it.binding == op.binding }
     }
 
-    /** Read an already delivered native EOF before another action invalidates its binding.
+    /** Read the native EOF latch before another action invalidates its binding.
      * AudioFacts.ended comes from an actual callback, never an elapsed-time comparison. */
     internal fun consumeNativeEnd() {
         val op = active?.takeIf(::authorized) ?: return
         val facts = op.earlyEnd ?: audio.facts()
-        if (facts.binding == op.binding && facts.ended) {
-            op.earlyEnd = null
-            ended(op, facts)
-        }
+        if (facts.ended) ended(op, facts)
     }
 
     internal fun pauseAt(next: PlaybackQueueState) {
@@ -362,21 +360,32 @@ class LocalPlaybackController(
 
     /** Each occurrence is considered at most once, including repeat-one/all. */
     internal fun advanceAvailable(previous: PlaybackQueueState) {
-        val first = LocalPlaybackQueue.successor(previous, naturalEnd = true)
-        if (first == null) { finishNaturalEnd(previous); return }
-        val remaining = when (previous.repeat) {
-            "one" -> listOf(first)
-            "all" -> (0 until previous.queue.size).map { (first + it) % previous.queue.size }
-            else -> (first..previous.queue.lastIndex).toList()
-        }
-        advanceAvailable(previous, remaining)
+        val originKey = previous.current?.key ?: return finishNaturalEnd(state.value)
+        advanceAvailable(originKey, previous.occurrence, previous.duration, mutableSetOf())
     }
 
-    private fun advanceAvailable(previous: PlaybackQueueState, candidates: List<Int>) {
-        if (candidates.isEmpty()) { finishNaturalEnd(previous); return }
-        start(newVisit(previous, candidates.first()), natural = true, onUnavailable = {
-            advanceAvailable(previous, candidates.subList(1, candidates.size))
-        })
+    private fun advanceAvailable(originKey: Long, originVisit: PlaybackOccurrence?, originDuration: Double, tried: MutableSet<Long>) {
+        // Missing-audio checks suspend. Start from the live candidate and honor edits to its
+        // upcoming rows; neither old indices nor track IDs identify an occurrence.
+        val live = state.value
+        fun originIndex() = live.queue.indexOfFirst { it.key == originKey }
+        val candidates = when (live.repeat) {
+            "one" -> sequenceOf(originIndex()).filter { it >= 0 }
+            "all" -> (1..live.queue.size).asSequence().map { (live.position + it) % live.queue.size }
+            else -> (live.position + 1..live.queue.lastIndex).asSequence()
+        }
+        val index = candidates.firstOrNull { tried.add(live.queue[it].key) }
+        if (index != null) {
+            start(newVisit(live, index), natural = true, onUnavailable = {
+                advanceAvailable(originKey, originVisit, originDuration, tried)
+            })
+        } else {
+            // Rewind the completed visit if it still exists, but do not restore an old queue.
+            val rewind = originIndex()
+            finishNaturalEnd(if (rewind < 0) live else live.copy(
+                position = rewind, duration = originDuration, occurrence = originVisit,
+            ))
+        }
     }
 
     private fun start(next: PlaybackQueueState, natural: Boolean = false, audioChecked: Boolean = false,
@@ -401,7 +410,7 @@ class LocalPlaybackController(
                 mutableState.value = next
                 op.ready = true
                 arm(op)
-                sample(op, audio.facts())
+                sampleReady(op, audio.facts())
                 return
             }
             audio.pause()
@@ -425,13 +434,13 @@ class LocalPlaybackController(
                     AudioResult.OK -> {
                         op.ready = true
                         if (next.desiredPlaying) arm(op)
-                        op.earlyEnd?.let { ended(op, it) } ?: sample(op, audio.facts())
-                        op.earlyEnd = null
+                        sampleReady(op, op.earlyEnd ?: audio.facts())
                     }
                     AudioResult.BLOCKED -> fail(op, "blocked")
                     AudioResult.MEDIA -> {
-                        if (onUnavailable != null && !library.hasAudio(track, permitted) && keep(op)) onUnavailable()
-                        else fail(op, "media")
+                        if (onUnavailable != null && !library.hasAudio(track, permitted)) {
+                            if (keep(op)) onUnavailable()
+                        } else if (keep(op)) fail(op, "media")
                     }
                     AudioResult.REJECTED -> if (onUnavailable != null) onUnavailable() else fail(op, "unavailable")
                 }
@@ -461,6 +470,11 @@ class LocalPlaybackController(
         return facts.elapsed.takeIf { op.ready && it.isFinite() && it >= 0 } ?: previous.elapsed
     }
 
+    private fun sampleReady(op: Operation, facts: AudioFacts) {
+        // The native EOF latch survives a dropped or delayed observation.
+        if (facts.ended) ended(op, facts) else sample(op, facts)
+    }
+
     private fun sample(op: Operation, facts: AudioFacts) {
         if (facts.binding != op.binding || !keep(op)) return
         val previous = state.value
@@ -476,6 +490,9 @@ class LocalPlaybackController(
     }
 
     private fun ended(op: Operation, facts: AudioFacts) {
+        if (op.endConsumed || facts.binding != op.binding || !keep(op)) return
+        op.endConsumed = true
+        op.earlyEnd = null
         sample(op, facts)
         val previous = state.value
         if (!keep(op) || !previous.desiredPlaying || facts.error.isNotEmpty()) return
