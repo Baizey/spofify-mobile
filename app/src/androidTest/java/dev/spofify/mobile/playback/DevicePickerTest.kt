@@ -2,6 +2,7 @@ package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,7 +74,7 @@ class DevicePickerTest {
         trigger.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         val triggerImage = trigger.captureToImage().asAndroidBitmap()
         val triggerInk = glyphInk(triggerImage, leading = false)
-        assertNeutral(triggerInk)
+        assertTrue("Selected remote computer should paint the computer outline: $triggerInk", triggerInk.first > triggerInk.second)
         save("device-picker-trigger.png", triggerImage)
         trigger.performTouchInput { click() }
         compose.onNodeWithText("Playback devices").assertIsDisplayed()
@@ -88,10 +89,8 @@ class DevicePickerTest {
         val receiverInk = glyphInk(controllerOnly.captureToImage().asAndroidBitmap(), leading = true)
         assertTrue("Computer glyph should be wider than tall: $pcInk", pcInk.first > pcInk.second)
         assertTrue("Phone glyph should be taller than wide: $phoneInk", phoneInk.first < phoneInk.second)
-        assertNeutral(receiverInk)
-        assertTrue("Trigger should use the same outline as the neutral row: $triggerInk vs $receiverInk",
-            abs(triggerInk.first - receiverInk.first) <= 1.5 * density &&
-                abs(triggerInk.second - receiverInk.second) <= 1.5 * density)
+        assertSameGlyphBounds(pcInk, triggerInk)
+        assertSameGlyphBounds(phoneInk, receiverInk)
         save("device-picker-swapped-labels.png", captureSettledWindow())
 
         controllerOnly.performTouchInput { click() }
@@ -127,6 +126,22 @@ class DevicePickerTest {
             assertEquals(1L, select.getJSONObject("basis").getLong("generation"))
             assertEquals(PC_ID, channel.state.value.snapshot!!.selectedDeviceId)
         }
+
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Playback devices").assertDoesNotExist()
+        compose.runOnIdle { socket.snapshot(owner = RECEIVER_ID, generation = 2, receiverCanPlay = true, mobileName = "Studio") }
+        compose.waitUntil(5_000) { channel.state.value.snapshot?.selectedDeviceId == RECEIVER_ID }
+        val unknown = compose.onNodeWithContentDescription("Playback devices: paused on Receiver").assertIsEnabled()
+            .captureToImage().asAndroidBitmap()
+        assertSameGlyphBounds(phoneInk, glyphInk(unknown, leading = false))
+        save("device-picker-trigger-unknown.png", unknown)
+
+        compose.runOnIdle { channel.setOffline(true) }
+        val offline = compose.onNodeWithContentDescription("Playback devices: paused on this phone").assertIsNotEnabled()
+            .captureToImage().asAndroidBitmap()
+        assertSameGlyphBounds(phoneInk, glyphInk(offline, leading = false))
+        save("device-picker-trigger-offline.png", offline)
+        compose.runOnIdle { assertEquals(2, socket.writes.size) }
     }
 
     private fun row(name: String) = compose.onNode(hasText(name) and hasClickAction())
@@ -143,8 +158,9 @@ class DevicePickerTest {
 
     private val density get() = compose.activity.resources.displayMetrics.density
 
-    private fun assertNeutral(ink: Pair<Int, Int>) {
-        assertTrue("Neutral glyph should be approximately square: $ink", abs(ink.first - ink.second) <= 3 * density)
+    private fun assertSameGlyphBounds(expected: Pair<Int, Int>, actual: Pair<Int, Int>) {
+        assertTrue("Glyph bounds changed from $expected to $actual",
+            abs(expected.first - actual.first) <= 1.5 * density && abs(expected.second - actual.second) <= 1.5 * density)
     }
 
     private fun glyphInk(image: Bitmap, leading: Boolean): Pair<Int, Int> {
@@ -191,26 +207,29 @@ class DevicePickerTest {
         }
         override fun close() { isOpen = false; frames.close() }
 
-        fun snapshot() = frames.trySend("""{
+        fun snapshot(owner: String = PC_ID, generation: Int = 1, receiverCanPlay: Boolean = false, mobileName: String = "Desktop") =
+            frames.trySend("""{
             "type":"snapshot","sessionId":"fixture-room","connectionId":"fixture-binding","revision":1,
-            "owner":$OWNER,"devices":${devices("Desktop")},
+            "owner":${ownerFrame(owner, generation)},"devices":${devices(mobileName, receiverCanPlay)},
             "player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},
             "serverTimeMs":${System.currentTimeMillis()}
         }""").getOrThrow()
 
-        fun renamed(name: String) = frames.trySend("""{"type":"ownership","owner":$OWNER,"devices":${devices(name)}}""")
+        fun renamed(name: String) = frames.trySend("""{"type":"ownership","owner":${ownerFrame(PC_ID, 1)},"devices":${devices(name, false)}}""")
             .getOrThrow()
 
-        private fun devices(mobileName: String) = """[
+        private fun ownerFrame(owner: String, generation: Int) = """{"generation":$generation,"deviceId":"$owner"}"""
+
+        private fun devices(mobileName: String, receiverCanPlay: Boolean) = """[
             {"deviceId":"$PC_ID","name":"Phone","canPlay":true,"deviceKind":"desktop"},
             {"deviceId":"$MOBILE_ID","name":${JSONObject.quote(mobileName)},"canPlay":true,"deviceKind":"mobile"},
-            {"deviceId":"fixture-id-c","name":"Receiver","canPlay":false}
+            {"deviceId":"$RECEIVER_ID","name":"Receiver","canPlay":$receiverCanPlay}
         ]"""
     }
 
     private companion object {
         const val PC_ID = "fixture-id-a"
         const val MOBILE_ID = "fixture-id-b"
-        const val OWNER = """{"generation":1,"deviceId":"$PC_ID"}"""
+        const val RECEIVER_ID = "fixture-id-c"
     }
 }

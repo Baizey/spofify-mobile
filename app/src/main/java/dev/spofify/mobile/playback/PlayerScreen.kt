@@ -162,7 +162,7 @@ internal fun FullPlayer(
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                FullPlayerOutput(playback) { overlay = PlayerOverlay.Devices }
+                                PlayerOutputButton(playback) { overlay = PlayerOverlay.Devices }
                             }
                             Spacer(Modifier.weight(3f))
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -230,12 +230,6 @@ private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller:
             if (repeat == "one") SpofifyGlyph.RepeatOne else SpofifyGlyph.Repeat, state.ready,
             active = repeat != "off") { controller.cycleRepeat() }
     }
-}
-
-@Composable
-private fun FullPlayerOutput(playback: State<PlayerPresentation>, onOpen: () -> Unit) {
-    val output by playback.project { it.outputState() }
-    PlayerOutputButton(output, onOpen)
 }
 
 @Composable

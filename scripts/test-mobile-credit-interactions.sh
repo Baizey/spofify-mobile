@@ -78,7 +78,8 @@ done
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test#swappedLabelsRenderKindsAndKeepRenameSeparateFromSelect" "$runner" \
     | tee "$outputs/device-picker-instrumentation.txt" || status=$?
-picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png)
+picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
+    device-picker-trigger-unknown.png device-picker-trigger-offline.png)
 for name in "${picker_renders[@]}"; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"

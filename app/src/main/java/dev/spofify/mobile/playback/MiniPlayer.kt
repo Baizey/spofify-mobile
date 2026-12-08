@@ -37,7 +37,8 @@ private val PlayerTouchTarget = 48.dp
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
 ) {
-    val state = controller.observe()
+    val playback = controller.observeState()
+    val state = playback.value
     val actionContext = state.gestureContext
     val queue = state.queue
     val track = queue?.current
@@ -99,7 +100,7 @@ internal fun MiniPlayer(
                             .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate)
                     }
                 }
-                PlayerOutputButton(state.outputState(), onDevices)
+                PlayerOutputButton(playback, onDevices)
                 IconButton({ controller.toggle() }, enabled = ready && track != null, modifier = Modifier.size(PlayerTouchTarget)) {
                     SpofifyIcon(if (state.wantsPause) SpofifyGlyph.Pause else SpofifyGlyph.Play,
                         if (state.wantsPause) "Pause" else "Play")
@@ -154,24 +155,29 @@ private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Mo
     }
 }
 
-internal data class PlayerOutputState(val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String)
+internal data class PlayerOutputState(
+    val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String, val kind: PlaybackDeviceKind,
+)
 
 internal fun PlayerPresentation.outputState(): PlayerOutputState {
-    val selected = view.devices.firstOrNull { onlineReady && it.deviceId == view.snapshot?.selectedDeviceId }
+    val selected = if (onlineReady) view.devices.firstOrNull {
+        it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
+    } else null
     val remote = isPlaying && onlineReady && !view.localOutput
     val name = selected?.name ?: when {
         view.localOutput -> "this phone"
         onlineReady && !view.snapshot?.selectedDeviceId.isNullOrEmpty() -> "another device"
         else -> "no output"
     }
-    return PlayerOutputState(onlineReady, remote, isPlaying, name)
+    return PlayerOutputState(onlineReady, remote, isPlaying, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)
 }
 
 @Composable
-internal fun PlayerOutputButton(state: PlayerOutputState, onClick: () -> Unit) {
+internal fun PlayerOutputButton(playback: State<PlayerPresentation>, onClick: () -> Unit) {
+    val state by playback.project { it.outputState() }
     IconButton(onClick, enabled = state.enabled, modifier = Modifier.size(PlayerTouchTarget)) {
         Box(contentAlignment = Alignment.Center) {
-            SpofifyIcon(SpofifyGlyph.NeutralOutput,
+            SpofifyIcon(outputGlyph(state.kind),
                 "Playback devices: ${if (state.playing) "playing" else "paused"} on ${state.name}",
                 tint = if (state.remote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.remote) Text("↗", Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp),
