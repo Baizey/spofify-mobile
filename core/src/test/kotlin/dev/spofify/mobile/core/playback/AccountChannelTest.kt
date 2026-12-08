@@ -83,22 +83,24 @@ class AccountChannelTest {
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = checkAudio(track, isAuthorized)
             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = localRows(track, context)
         }, canPlaySharedPlaylist = confirmedPlaylist, canRevalidateManualOccurrence = revalidate)
+        private val defaultRoster = listOf(AccountDevice("self", "Phone", true), AccountDevice("other", "Other", true))
         val view get() = channel.state.value
         fun connect() { channel.connect("Phone", "self"); test.runCurrent() }
         fun snapshot(owner: String? = "self", generation: Long = 1, revision: Long = 1,
             cursor: AccountCursor = first, observation: AccountObservation? = null, connection: String = "socket-1",
-            orderedTrackPlay: JsonElement? = null) {
-            snapshot(AccountState(rows, cursor, "off", false), owner, generation, revision, observation, connection, orderedTrackPlay)
+            orderedTrackPlay: JsonElement? = null, roster: List<AccountDevice> = defaultRoster) {
+            snapshot(AccountState(rows, cursor, "off", false), owner, generation, revision, observation, connection, orderedTrackPlay, roster)
         }
         fun snapshot(player: AccountState, owner: String? = "self", generation: Long = 1, revision: Long = 1,
-            observation: AccountObservation? = null, connection: String = "socket-1", orderedTrackPlay: JsonElement? = null) {
+            observation: AccountObservation? = null, connection: String = "socket-1", orderedTrackPlay: JsonElement? = null,
+            roster: List<AccountDevice> = defaultRoster) {
             val optional = buildList {
                 observation?.let { add("observation" to encode(it)) }
                 orderedTrackPlay?.let { add("orderedTrackPlay" to it) }
             }.toTypedArray()
             socket.frame("type" to "snapshot", "sessionId" to "room", "connectionId" to connection,
                 "revision" to revision, "owner" to encode(AccountOwner(generation, owner)),
-                "devices" to encode(listOf(AccountDevice("self", "Phone", true), AccountDevice("other", "Other", true))),
+                "devices" to encode(roster),
                 "player" to encode(player), "serverTimeMs" to WALL + clock.monotonicMs(), *optional)
             test.runCurrent()
         }
@@ -116,6 +118,29 @@ class AccountChannelTest {
             test.runCurrent()
         }
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
+    }
+
+    @Test fun deviceProjectionKeepsKindIndependentOfRenamesAndAcceptsLegacyRoster() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        val phone = AccountDevice("self", "Pixel", true, "mobile")
+        val pc = AccountDevice("other", "study-pc", true, "desktop")
+        val legacy = AccountDevice("legacy", "Phone", false)
+        val unknown = AccountDevice("unknown", "Desktop", false, "television")
+        f.snapshot(roster = listOf(phone, pc, legacy, unknown))
+        assertEquals(listOf(PlaybackDeviceKind.MOBILE, PlaybackDeviceKind.DESKTOP,
+            PlaybackDeviceKind.NEUTRAL, PlaybackDeviceKind.NEUTRAL), f.view.devices.map { it.kind })
+        assertTrue(f.channel.renameDevice("Phone", pc.deviceId))
+        assertEquals(fields("type" to "rename", "name" to "Phone", "deviceId" to "other"), f.socket.sent.last())
+        val renamed = listOf(phone.copy(name = "Desktop"), pc.copy(name = "Phone"))
+        f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "self")), "devices" to encode(renamed))
+        runCurrent()
+        val projection = f.view.devices
+        assertEquals(listOf("Desktop", "Phone"), projection.map { it.name })
+        assertEquals(listOf(PlaybackDeviceKind.MOBILE, PlaybackDeviceKind.DESKTOP), projection.map { it.kind })
+        assertEquals("self", f.view.snapshot!!.selectedDeviceId)
+        f.disconnect(); f.connect(); f.snapshot(connection = "socket-2", roster = renamed)
+        assertEquals(projection, f.view.devices)
     }
 
     @Test fun toggleResumesDetachedRemoteOutputWithoutChangingTheVisitOrReplayingPause() = runTest {

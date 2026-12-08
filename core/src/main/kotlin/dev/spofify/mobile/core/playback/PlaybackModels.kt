@@ -98,7 +98,13 @@ data class PlaybackStatus(
 )
 
 @Serializable
-data class PlaybackDevice(val deviceId: String, val name: String, val available: Boolean, val canPlay: Boolean)
+enum class PlaybackDeviceKind { DESKTOP, MOBILE, NEUTRAL }
+
+@Serializable
+data class PlaybackDevice(
+    val deviceId: String, val name: String, val available: Boolean, val canPlay: Boolean,
+    val kind: PlaybackDeviceKind = PlaybackDeviceKind.NEUTRAL,
+)
 
 @Serializable
 data class PlaybackTransfer(

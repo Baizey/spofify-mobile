@@ -178,7 +178,7 @@ class AccountChannel(
             if (!retainedLocal && (online || superseded)) fact != null else q.current != null, q.elapsed, q.duration,
             q.isPlaying, q.isBuffering, q.isLoading, q.error)
         val snap = PlaybackSnapshot(sessionId, revision, outputVersion, q, p,
-            if (online) devices.map { PlaybackDevice(it.deviceId, it.name, true, it.canPlay) } else emptyList(),
+            if (online) devices.map(AccountDevice::project) else emptyList(),
             if (online) owner.deviceId.orEmpty() else "", if (isOwner()) connectionId else "", null, 0)
         val next = PlaybackView(connection, sessionId, connectionId, deviceId, snap, p, error,
             localAuthority, !online && !superseded, superseded, established,
