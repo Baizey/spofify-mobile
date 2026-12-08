@@ -45,11 +45,12 @@ internal fun handlePlaybackServiceLoss(
     restartLocalService: () -> Boolean,
     pauseNative: () -> Unit,
     reportLocalBlocked: () -> Unit,
+    preparingPlay: Boolean = false,
 ) {
     if (!view.localOutput) return
     // ExoPlayer can retain PWR after natural end. That is not pending sound or
     // a reason to launch an FGS that has nothing to promote into foreground.
-    val nativePlaybackPending = hasPendingNativePlayback(facts, localPlayWhenReady)
+    val nativePlaybackPending = hasPendingNativePlayback(facts, localPlayWhenReady, preparingPlay)
     if (!hasPlaybackAuthority) {
         if (nativePlaybackPending) pauseNative()
         return
@@ -57,23 +58,14 @@ internal fun handlePlaybackServiceLoss(
     if (nativePlaybackPending && !restartLocalService()) reportLocalBlocked()
 }
 
-internal fun hasPendingNativePlayback(facts: AudioFacts, localPlayWhenReady: Boolean): Boolean =
-    facts.isPlaying || localPlayWhenReady && !facts.ended
+internal fun hasPendingNativePlayback(facts: AudioFacts, localPlayWhenReady: Boolean, preparingPlay: Boolean = false): Boolean =
+    facts.isPlaying || !facts.ended && (localPlayWhenReady || preparingPlay)
 
 internal const val PLAYBACK_SERVICE_ADMISSION_TIMEOUT_MS = 5_000L
-
-/** The mirrored notification controller cannot be allowed to remove the focus prerequisite. */
-internal fun usesBoundPlaybackNotification(api: Int, hasAdmission: Boolean, foregroundRequired: Boolean): Boolean =
-    api >= 35 && (hasAdmission || foregroundRequired)
 
 /** A rejected control cannot stop the started lifetime used for task-removal cleanup. */
 internal fun shouldStopRejectedPlaybackStart(foreground: Boolean, ownsStartedLifetime: Boolean): Boolean =
     !foreground && !ownsStartedLifetime
-
-/** Retire dormant legacy FGS starts without demoting an already owned replacement. */
-internal fun shouldDelegateLegacyPlaybackSelfStart(
-    api: Int, matchesInstance: Boolean, foreground: Boolean, ownsStartedLifetime: Boolean,
-): Boolean = (matchesInstance || !foreground) && !(api >= 35 && ownsStartedLifetime)
 
 /** The platform can acknowledge promotion before a suspended play consumes it. Recheck the live lease. */
 internal suspend fun awaitPlaybackServiceAdmission(promoted: Deferred<Boolean>, stillAdmitted: () -> Boolean): Boolean =

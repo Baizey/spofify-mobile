@@ -2,7 +2,6 @@ package dev.spofify.mobile.playback
 
 import android.annotation.SuppressLint
 import android.app.NotificationManager
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Binder
@@ -11,7 +10,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -73,9 +71,7 @@ class PlaybackService : MediaSessionService() {
     private var localSession: LocalSession? = null
     private val localBinder = LocalBinder(this)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val instanceToken = UUID.randomUUID().toString()
     private var legacyForeground = false
-    private var notificationBuilds = 0L
     private lateinit var notifications: PlaybackNotifications
     private val notificationManager get() = getSystemService(NotificationManager::class.java)
 
@@ -87,7 +83,6 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         notifications = PlaybackNotifications(this,
             controlToken = { session -> checkNotNull(localSession?.takeIf { it.session === session }).controlToken },
-            notificationBuilt = { notificationBuilds++ },
             artworkLoaded = { session ->
                 localSession?.takeIf { it.session === session }?.let { local ->
                     if (local.boundForeground) local.queueRefresh()
@@ -102,16 +97,6 @@ class PlaybackService : MediaSessionService() {
         return if (intent?.action == ATTACH_LOCAL) localBinder else binder
     }
 
-    override fun startForegroundService(service: Intent): ComponentName? {
-        // Legacy Media3 promotion calls this just before promoting an already bound instance.
-        // Preserve its stale-start cleanup without creating new starts for ongoing updates.
-        if (service.action == null && service.component == ComponentName(this, PlaybackService::class.java)) {
-            if (hasMediaForeground()) return service.component
-            service.putExtra(SELF_START_INSTANCE, instanceToken)
-        }
-        return super.startForegroundService(service)
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The exported component must not route a fabricated media action through Media3's
         // session-by-URI shortcut. The token is only embedded in immutable notification intents.
@@ -122,19 +107,13 @@ class PlaybackService : MediaSessionService() {
         val stopUnownedStart = shouldStopRejectedPlaybackStart(foreground, ownsStartedLifetime)
         val selfStart = intent?.takeIf { it.action == null }
         val boundStart = selfStart?.getStringExtra(BOUND_START_ATTACHMENT)
-        val legacyStart = selfStart?.getStringExtra(SELF_START_INSTANCE)
         when {
             boundStart != null && boundStart == local?.controlToken && ownsStartedLifetime -> {
                 // Ordinary self-start, sent only after direct promotion. On task removal Android
                 // notifies started services, not a service with only our application binding.
                 super.onStartCommand(null, flags, startId)
             }
-            control || boundStart == null && legacyStart != null && shouldDelegateLegacyPlaybackSelfStart(
-                Build.VERSION.SDK_INT, legacyStart == instanceToken, foreground, ownsStartedLifetime,
-            ) -> {
-                // Media3 still settles dormant legacy FGS starts whose original instance is gone.
-                super.onStartCommand(intent, flags, startId)
-            }
+            control -> super.onStartCommand(intent, flags, startId)
             else -> {
                 // Rejected ordinary controls, stale starts and sticky restarts own no lifetime.
                 super.onStartCommand(null, flags, startId)
@@ -155,7 +134,6 @@ class PlaybackService : MediaSessionService() {
         foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK != 0
     } else legacyForeground
 
-    @RequiresApi(35)
     internal fun promoteBoundPlayback(session: MediaSession) {
         val local = localSession?.takeIf { it.session === session } ?: return
         val admission = owner.notificationAdmission(this, session)
@@ -171,12 +149,14 @@ class PlaybackService : MediaSessionService() {
                 // is created, even on platforms that refuse a media foreground promotion.
                 ServiceCompat.startForeground(this, media.notificationId, media.notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                legacyForeground = true
             }
             stage = "foreground-not-observed"
             check(hasMediaForeground())
         } catch (e: RuntimeException) {
             Log.w("SpofifyPlayer", "Playback bound promotion failed: $stage api=${Build.VERSION.SDK_INT} ${e.javaClass.simpleName}")
             if (hasMediaForeground()) stopForeground(STOP_FOREGROUND_REMOVE)
+            legacyForeground = false
             if (admission != null) admission.complete(false) else mainHandler.post { onLoss?.invoke(false) }
             return
         }
@@ -240,9 +220,9 @@ class PlaybackService : MediaSessionService() {
         val wasForeground = hasMediaForeground()
         val onLoss = owner.notificationLossCallback(this, session)
         val foreground = owner.shouldRunInForeground(this, session, media3Requested)
-        if (usesBoundPlaybackNotification(Build.VERSION.SDK_INT, owner.notificationAdmission(this, session) != null, foreground)) {
+        if (owner.notificationAdmission(this, session) != null || foreground) {
             // In addition to replacing foreground, Media3 may *remove* the current notification
-            // when its mirror is unready. Don't call either path during modern admission/play.
+            // when its mirror is unready. Let only the native attachment own active foreground.
             if (local.boundForeground) {
                 local.trackForegroundPlayer(session.player)
                 if (wasForeground) local.queueRefresh() else mainHandler.post { onLoss?.invoke(true) }
@@ -251,30 +231,16 @@ class PlaybackService : MediaSessionService() {
         }
         val leavingBoundForeground = local.boundForeground
         if (leavingBoundForeground) releaseBoundNotification(local)
-        val buildsBeforeUpdate = notificationBuilds
-        val result = super.onUpdateNotificationAsync(session, foreground)
-        // The pinned manager creates/posts synchronously on this service's player looper.
-        val notificationBuilt = notificationBuilds != buildsBeforeUpdate
+        legacyForeground = false
+        val result = super.onUpdateNotificationAsync(session, /* startInForegroundRequired = */ false)
         Futures.addCallback(result, object : FutureCallback<Void?> {
-            override fun onSuccess(value: Void?) {
-                // API 26–28 has no platform foreground state query. Media3 also returns a
-                // successful future for a skipped update, so require an actual notification.
-                if (Build.VERSION.SDK_INT < 29) legacyForeground = foreground && notificationBuilt
-                if (!isSessionAdded(session) || wasForeground && !hasMediaForeground()) {
-                    mainHandler.post { onLoss?.invoke(true) }
-                }
-            }
+            override fun onSuccess(value: Void?) = Unit
 
             override fun onFailure(t: Throwable) {
                 if (leavingBoundForeground && localSession === local && !local.boundForeground) {
                     Log.w("SpofifyPlayer", "Playback paused notification failed: ${t.javaClass.simpleName}")
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     notificationManager.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
-                } else if (foreground) {
-                    Log.w("SpofifyPlayer", "Media3 foreground notification failed: ${t.javaClass.simpleName}")
-                    // The exact failed update owns the refusal; Media3's listener is posted
-                    // separately and no longer knows which operation attempted promotion.
-                    mainHandler.post { onLoss?.invoke(false) }
                 }
             }
         }, MoreExecutors.directExecutor())
@@ -327,7 +293,6 @@ class PlaybackService : MediaSessionService() {
 
     internal companion object {
         const val ATTACH_LOCAL = "dev.spofify.mobile.playback.ATTACH_LOCAL"
-        private const val SELF_START_INSTANCE = "dev.spofify.mobile.playback.SELF_START_INSTANCE"
         private const val BOUND_START_ATTACHMENT = "dev.spofify.mobile.playback.BOUND_START_ATTACHMENT"
     }
 }

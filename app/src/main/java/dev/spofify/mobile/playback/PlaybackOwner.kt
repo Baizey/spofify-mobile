@@ -42,7 +42,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
             // Native work can be retired between bind() and this callback. Never attach whatever
             // account happens to be current; the binding belongs to this exact session and work.
             if (instance == null) { loseAttachment(this); return }
-            if (p == null || admission == null && !p.hasPendingNativePlayback()) {
+            if (p == null || admission == null && !p.hasNativePlayWork()) {
                 retireAttachment(this)
                 return
             }
@@ -50,15 +50,8 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
             instance.attach(session)
             reconcileServiceFor(p)
             if (attachment !== this) return
-            if (Build.VERSION.SDK_INT >= 35) {
-                // First play and one-shot playing recovery cannot depend on the state of Media3's
-                // asynchronous notification controller for this newly attached player.
-                instance.promoteBoundPlayback(session)
-            } else {
-                // A trusted controller may already have registered this MediaSession with Media3.
-                // In that case attach() won't cause a fresh notification-controller callback.
-                instance.triggerNotificationUpdate()
-            }
+            // Promotion does not depend on Media3's asynchronous notification controller.
+            instance.promoteBoundPlayback(session)
         }
 
         override fun onServiceDisconnected(name: ComponentName) = loseAttachment(this)
@@ -137,7 +130,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     internal fun blocksAppUpdate(): Boolean {
         val player = current ?: return false
         return attachment?.let { it.session === player.mediaSession && it.admission != null } == true ||
-            player.view?.let { it.localOutput && it.wantsPause } == true || player.hasPendingNativePlayback()
+            player.view?.let { it.localOutput && it.wantsPause } == true || player.hasNativePlayWork()
     }
 
     internal fun retainServiceAfterTaskRemoval(): Boolean {
@@ -173,7 +166,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         val facts = p.audio.facts()
         handlePlaybackServiceLoss(view, facts, p.audio.player.playWhenReady,
             p.audio.hasPlaybackAuthority(), { canRecover && recoverPlayingSession(request.session) },
-            p.audio::pause, p.audio::backgroundStartBlocked)
+            p.audio::pause, p.audio::backgroundStartBlocked, preparingPlay = p.audio.isPreparingPlay())
     }
 
     private fun recoverPlayingSession(session: MediaSession): Boolean {
@@ -195,13 +188,13 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         val operation = p.audio.facts().binding ?: return null
         return { retry ->
             if (attachment === request && current === p && p.audio.facts().binding == operation &&
-                !service.hasMediaForeground() && (request.admission != null || p.hasPendingNativePlayback())) {
+                !service.hasMediaForeground() && (request.admission != null || p.hasNativePlayWork())) {
                 loseAttachment(request, retry = retry)
             }
         }
     }
-    private fun NativePlayer.hasPendingNativePlayback(): Boolean =
-        hasPendingNativePlayback(audio.facts(), audio.player.playWhenReady)
+    private fun NativePlayer.hasNativePlayWork(): Boolean =
+        hasPendingNativePlayback(audio.facts(), audio.player.playWhenReady, audio.isPreparingPlay())
 
     private fun localPlayer(session: MediaSession): NativePlayer? =
         current?.takeIf { it.mediaSession === session && it.view?.localOutput == true }
@@ -230,9 +223,8 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         request.recoveryTimeout?.cancel()
         request.recoveryTimeout = null
         request.recoveryUsed = false
-        // Android 15+ may deny ExoPlayer's focus request unless the app is top or already an FGS.
-        // Do not optimistically set playWhenReady just to coax Media3 into foreground.
-        if (Build.VERSION.SDK_INT < 35) return true
+        // Admission protects the native preparation as well as the audio focus request on Android
+        // 15+. Do not set playWhenReady merely to coax Media3 into foreground.
         val pending = CompletableDeferred<Boolean>()
         val previous = request.admission
         request.admission = pending
@@ -268,7 +260,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private fun canContinuePlayback(identity: AccountIdentity): Boolean {
         val session = current?.takeIf { it.identity == identity }?.mediaSession ?: return false
         val request = attachment?.takeIf { it.session === session } ?: return false
-        return eligiblePlayer(session) != null && (Build.VERSION.SDK_INT < 35 || request.service?.hasMediaForeground() == true)
+        return eligiblePlayer(session) != null && request.service?.hasMediaForeground() == true
     }
 
     internal fun notificationAdmission(service: PlaybackService, session: MediaSession): CompletableDeferred<Boolean>? {
@@ -289,7 +281,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         // Media3's notification controller can briefly lag the native play immediately after
         // admission. Keep foreground for actual authorized work, not for the controller's echo.
         if (p.audio.hasPlaybackAuthority() && p.audio.player.isReadyForForeground() &&
-            hasPendingNativePlayback(facts, playWhenReady)) return true
+            hasPendingNativePlayback(facts, playWhenReady, p.audio.isPreparingPlay())) return true
         // Media3 owns the grace period on an already foreground output between tracks or after pause.
         if (!media3Requested || !service.hasMediaForeground()) return false
         return !shouldStopPlaybackService(view, facts, playWhenReady)
@@ -301,8 +293,8 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         attachment?.let(::retireAttachment)
         val request = Attachment(session, afterLoss, admission)
         attachment = request
-        // Binding creates no Android foreground-start obligation. On Android 15+ we promote
-        // the bound instance immediately with a real notification, before requesting audio focus.
+        // Binding creates no Android foreground-start obligation. Promote the bound instance
+        // with a real notification while local playback is buffering, before requesting focus.
         val bound = try {
             app.bindService(Intent(app, PlaybackService::class.java).setAction(PlaybackService.ATTACH_LOCAL),
                 request, Context.BIND_AUTO_CREATE)

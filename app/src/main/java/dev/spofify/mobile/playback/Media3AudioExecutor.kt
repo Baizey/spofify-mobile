@@ -134,29 +134,13 @@ internal class Media3AudioExecutor(
         // A known terminal position cannot start sound or justify foreground admission.
         if (track != null && desiredPlaying && player.playbackState != Player.STATE_ENDED) {
             val nativeGeneration = generation
-            playbackAuthority = {
-                !released && this.binding == binding && generation == nativeGeneration && isAuthorized()
-            }
-            admittingStart = nativeGeneration
-            val admitted = try {
-                requestPlaybackStart()
-            } catch (cancelled: CancellationException) {
-                if (!released && generation == nativeGeneration) pause(retireMedia = true)
-                throw cancelled
-            } finally {
-                if (admittingStart == nativeGeneration) admittingStart = null
-            }
-            // Admission may suspend while Media3 connects and publishes the notification. A pause,
-            // newer execute or retired grant must not be turned into a blocked successor or sound.
+            // Admission and preparation may suspend. A pause, newer execute or retired grant
+            // must not be turned into a blocked successor or sound.
             val current = { !released && this.binding == binding && generation == nativeGeneration }
             if (!current()) return AudioResult.REJECTED
             if (!hasPlaybackAuthority()) { pause(retireMedia = true); return AudioResult.REJECTED }
             if (player.playerError != null || player.playbackState == Player.STATE_IDLE) return stopFailedStart(AudioResult.MEDIA, "admission-player")
-            if (player.playbackState == Player.STATE_ENDED) {
-                mutableObservations.tryEmit(AudioObservation(binding, facts()))
-                return AudioResult.OK
-            }
-            if (!admitted || !canContinuePlayback()) return stopFailedStart(AudioResult.BLOCKED, "admission")
+            if (!canContinuePlayback()) return stopFailedStart(AudioResult.BLOCKED, "admission")
             val positionBeforePlay = player.currentPosition
             confirmingStart = nativeGeneration
             val start = try {
@@ -230,9 +214,26 @@ internal class Media3AudioExecutor(
             }
             if (!wait.matches(generation, binding, player.currentMediaItem?.mediaId)) return AudioResult.REJECTED
             wait.outcome(player.playbackState, player.playerError != null, player.duration)?.let(wait.result::complete)
-            val outcome = owner.awaitPreparation(wait.result)
+            val outcome = wait.awaitWithAdmission({ owner.awaitPreparation(wait.result) }) {
+                if (token != generation || binding != next || !isAuthorized()) return@awaitWithAdmission AudioResult.REJECTED
+                if (player.playbackState == Player.STATE_ENDED || player.playerError != null)
+                    return@awaitWithAdmission AudioResult.OK // Deliver the preparation's actual terminal outcome.
+                playbackAuthority = { !released && binding == next && generation == token && isAuthorized() }
+                admittingStart = token
+                val admitted = try { requestPlaybackStart() } finally {
+                    if (admittingStart == token) admittingStart = null
+                }
+                if (token != generation || binding != next || !hasPlaybackAuthority()) AudioResult.REJECTED
+                else if (admitted || player.playerError != null || player.playbackState == Player.STATE_ENDED) AudioResult.OK
+                else AudioResult.BLOCKED
+            }
             if (token != generation || binding != next) return AudioResult.REJECTED
-            return if (outcome == AudioResult.MEDIA) stopFailedStart(outcome, "prepare") else outcome
+            return when (outcome) {
+                AudioResult.BLOCKED -> stopFailedStart(outcome, "admission")
+                AudioResult.MEDIA -> stopFailedStart(outcome, "prepare")
+                AudioResult.REJECTED -> outcome.also { pause(retireMedia = true) }
+                AudioResult.OK -> outcome
+            }
         } catch (cancelled: CancellationException) {
             if (!released && token == generation) pause()
             throw cancelled
@@ -501,6 +502,11 @@ internal class Media3AudioExecutor(
         player.stop()
         player.clearMediaItems()
     }
+
+    internal fun isPreparingPlay(): Boolean = preparation?.let {
+        it.playRequested && it.matches(generation, binding, player.currentMediaItem?.mediaId) &&
+            player.playbackState != Player.STATE_ENDED && player.playerError == null
+    } == true
 
     /** Service reattachment cannot renew or manufacture the Core-owned execution lease. */
     fun hasPlaybackAuthority(): Boolean {
