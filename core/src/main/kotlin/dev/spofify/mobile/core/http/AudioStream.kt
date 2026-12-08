@@ -37,7 +37,13 @@ class AudioStream internal constructor(
                 throw IOException("Audio retry has no representation validator")
             }
         }
-        val total = representation.totalLength ?: throw IOException("Audio retry has no complete length")
+        val total = representation.totalLength ?: run {
+            // A failed initial open delivered no representation to continue. A full, unknown-length
+            // first response can start the extractor just as it could before the retry.
+            if (previous == null && position == 0L && requestedLength == null &&
+                length == -1L && representation.unambiguous) return
+            throw IOException("Audio retry has no complete length")
+        }
         if (!representation.unambiguous || position >= total || length != minOf(total - position, requestedLength ?: Long.MAX_VALUE)) {
             throw IOException("Audio retry did not supply the requested range")
         }
