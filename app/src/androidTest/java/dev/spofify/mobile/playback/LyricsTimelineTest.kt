@@ -219,6 +219,98 @@ class LyricsTimelineTest {
         assertNoCommands()
     }
 
+    @Test fun integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence() {
+        startPlayback(expectedScale = 1f)
+        val loader = ImageLoader.Builder(compose.activity).build()
+        val lateStarted = CompletableDeferred<Unit>()
+        val lateReply = CompletableDeferred<Unit>()
+        val lateFinished = CompletableDeferred<Unit>()
+        val api = object : TrackContentApi {
+            override val active = MutableStateFlow(true)
+            override val isCurrent get() = active.value
+            private var reads = 0
+
+            override suspend fun waveform(trackId: String): TrackWaveform {
+                val read = ++reads
+                val level = when (read) {
+                    1 -> -21.1
+                    2 -> try {
+                        withContext(NonCancellable) {
+                            lateStarted.complete(Unit)
+                            lateReply.await()
+                            -31.4
+                        }
+                    } finally { lateFinished.complete(Unit) }
+                    3 -> null // A ready waveform from an older server or unmeasured recording.
+                    4 -> -15.0
+                    else -> error("Unexpected waveform read $read")
+                }
+                return TrackWaveform(trackId, WaveformState.READY, "wave-$read", "synthetic-product",
+                    "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000,
+                    channels = 1, durationSeconds = 250.0, bins = List(2048) { 16 + it % 48 },
+                    integratedLoudnessLufs = level)
+            }
+
+            override suspend fun lyrics(trackId: String) = timedLyrics
+        }
+        compose.setContent {
+            SpofifyTheme {
+                FullPlayer(fixture.playback, loader, api, localContent = false, creditReturn = null,
+                    onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Unexpected navigation") },
+                    onDismiss = { error("Unexpected dismissal") })
+            }
+        }
+
+        fun visit(revision: Long) {
+            val id = "visit-$revision"
+            compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision, id) }
+            compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == id }
+        }
+        fun label(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
+        fun assertNoLevel() = compose.onNode(hasText("LUFS", substring = true), useUnmergedTree = true)
+            .assertDoesNotExist()
+        val waveform = hasContentDescription("Waveform seek")
+
+        try {
+            val first = "−21.1 LUFS"
+            compose.waitUntilExactlyOneExists(hasText(first), 5_000)
+            val level = label(first).assertIsDisplayed().assert(hasClickAction().not())
+            val title = label("Night Drive").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val artist = label("Halcyon Avenue").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val levelBounds = level.fetchSemanticsNode().boundsInWindow
+            assertEquals(title.left, levelBounds.left, 1f)
+            assertEquals(artist.left, levelBounds.left, 1f)
+            assertTrue(title.bottom <= artist.top && artist.bottom <= levelBounds.top)
+            val layouts = mutableListOf<TextLayoutResult>()
+            level.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(1, layout.lineCount)
+            assertFalse(layout.hasVisualOverflow)
+            assertEquals(first.length, layout.getLineEnd(0, visibleEnd = true))
+            save("loudness-compact-320dp-measured.png")
+
+            visit(2)
+            compose.waitUntil(5_000) { lateStarted.isCompleted }
+            assertNoLevel() // The previous occurrence's value must not stick while this one loads.
+            visit(3)
+            compose.waitUntilExactlyOneExists(waveform, 5_000)
+            assertNoLevel() // Missing loudness doesn't discard the ready waveform.
+            lateReply.complete(Unit)
+            compose.waitUntil(5_000) { lateFinished.isCompleted }
+            assertNoLevel() // The late measurement belongs to the previous occurrence.
+            save("loudness-compact-320dp-unmeasured.png")
+
+            visit(4)
+            compose.waitUntilExactlyOneExists(hasText("−15.0 LUFS"), 5_000)
+            label("−15.0 LUFS").assertIsDisplayed()
+            label(first).assertDoesNotExist()
+            label("−31.4 LUFS").assertDoesNotExist()
+            assertNoCommands()
+        } finally {
+            lateReply.complete(Unit)
+        }
+    }
+
     private fun startPlayback(expectedScale: Float) {
         assumeTrue("Hosted lyrics fixture must run at its explicit display configuration",
             InstrumentationRegistry.getArguments().getString("lyricsHosted") == "true")
