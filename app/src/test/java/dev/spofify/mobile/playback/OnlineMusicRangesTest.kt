@@ -57,6 +57,7 @@ class OnlineMusicRangesTest {
             assertTrue(opening.await(5, TimeUnit.SECONDS))
             ready.complete(recovered)
             assertArrayEquals(bytes, loaded.await())
+            assertEquals(MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }, source.localRecording?.sha256)
             requireNotNull(ranges.openLocal(source, 2)).use { stream ->
                 assertArrayEquals(byteArrayOf(3, 4), stream.input.readBytes())
                 current.set(false)
@@ -154,11 +155,15 @@ class OnlineMusicRangesTest {
             assertNull(ranges.openLocal(source, 0)) // The online data source may now use HTTP.
             assertTrue(moved.renameTo(blob))
             assertNull(ranges.openLocal(source, 2)) // Same extractor: keep its first representation.
+            assertNull(source.localRecording) // A period using the HTTP fallback never picks up retained content.
         }
         ranges().use { next -> assertNull(next.openLocal(source, 2)) }
         val reopened = MusicBlobStore(root.root)
+        val replacement = AudioSourceOwner("replacement-period", key.id)
         OnlineMusicRanges(CompletableDeferred(reopened), MusicSourceChoice({ reopened.pin(key) { true } })) { true }.use { next ->
-            requireNotNull(next.openLocal(source, 2)).use { assertEquals(3, it.input.read()) }
+            requireNotNull(next.openLocal(replacement, 2)).use { assertEquals(3, it.input.read()) }
+            assertNotNull(replacement.localRecording)
+            assertNull(source.localRecording)
         }
     }
 }

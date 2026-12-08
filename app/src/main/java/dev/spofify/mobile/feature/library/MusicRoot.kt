@@ -64,7 +64,17 @@ internal fun MusicRoot(
     val native by playbackOwner.state.collectAsStateWithLifecycle()
     val player = native?.takeIf { it.identity == identity } ?: return
     val source by player.music.sources.collectAsStateWithLifecycle()
-    val loader = remember(source) { artworkLoader(context.applicationContext, source.library, source.local) }
+    val retained by player.music.retainedExtras.collectAsStateWithLifecycle()
+    val coverRecordings = remember(retained, source.local) {
+        retained.mapNotNull { (id, song) ->
+            song.contentRecording?.takeIf { !source.local || song.offline }?.let { id to it }
+        }.toMap()
+    }
+    val loader = remember(player, source) {
+        artworkLoader(context.applicationContext, source.library, source.local) { id, recording ->
+            player.music.readRetainedContent(id, recording, downloadOnly = source.local) { source.content.isCurrent }?.artwork
+        }
+    }
     val stores = remember(source) { SourceModels() }
     DisposableEffect(loader, stores) { onDispose { stores.retire(); loader.shutdown() } }
     val currentStores by rememberUpdatedState(stores)
@@ -191,6 +201,7 @@ internal fun MusicRoot(
     val hasTrack = target?.observeState()?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
+    CompositionLocalProvider(LocalRetainedTrackCovers provides coverRecordings) {
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)
@@ -239,7 +250,7 @@ internal fun MusicRoot(
     stores.Content {
       target?.let { active ->
         if (expanded) FullPlayer(active, loader, source.content, source.local,
-            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null },
+            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null }, accountMusic = player.music,
             onNavigate = { destination, returnTo ->
                 val before = navigation.currentBackStackEntry
                 pendingPlayerReturn = null
@@ -253,6 +264,7 @@ internal fun MusicRoot(
       actions?.let { selection ->
           MusicActionsSheet(selection, currentController.value, source.personal, loader, navigate) { actions = null }
       }
+    }
     }
 }
 

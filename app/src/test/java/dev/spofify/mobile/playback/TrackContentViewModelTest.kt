@@ -1,6 +1,7 @@
 package dev.spofify.mobile.playback
 
 import androidx.lifecycle.ViewModelStore
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,6 +125,31 @@ class TrackContentViewModelTest {
         advanceUntilIdle()
         assertNull(label("new-occurrence"))
         assertEquals(TrackContentFailure.INVALID_RESPONSE, model.state.value.waveformFailure)
+    }
+
+    @Test fun exactLocalSelectionNeverBorrowsLiveContentOrReadsAcrossSameDurationReplacement() = runTest(dispatcher) {
+        val api = Api()
+        val model = model(api)
+        val late = CompletableDeferred<Unit>()
+        val previous = MusicRecording("old-digest", "old-instance")
+        val successor = MusicRecording("new-digest", "new-instance")
+        model.select("one", "occurrence")
+        advanceUntilIdle()
+        assertNotNull(model.state.value.lyrics)
+        model.select("one", "occurrence", previous, allowLive = false, readRetained = {
+            withContext(NonCancellable) { late.await() }; null
+        })
+        runCurrent()
+        assertNull(model.state.value.lyrics)
+        model.select("one", "occurrence", successor, allowLive = false, readRetained = null)
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(successor, model.state.value.recording)
+        assertNull(model.state.value.lyrics)
+        assertNull(model.state.value.waveform)
+        assertFalse(model.state.value.loading)
+        assertEquals(listOf("one"), api.lyricReads)
+        assertEquals(listOf("one"), api.waveReads)
     }
 
     @Test fun selectNullClearsSynchronouslyAndLateNonCooperativeWorkCannotRestoreIt() = runTest(dispatcher) {

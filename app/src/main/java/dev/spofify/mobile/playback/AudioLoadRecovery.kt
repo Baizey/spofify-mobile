@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.atomic.AtomicReference
 import dev.spofify.mobile.core.playback.AudioResult
+import dev.spofify.mobile.core.cache.MusicRecording
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -52,6 +53,7 @@ internal const val AUDIO_PREPARATION_TIMEOUT_MS = 20_000L
  * once an interruption belongs to a binding, never hand its period/task to another binding. */
 internal class AudioSourceOwner(val key: String, val trackId: String) {
     val job = SupervisorJob()
+    @Volatile var localRecording: MusicRecording? = null
     @Volatile var downloadRetention: (() -> Boolean)? = null
     val verifiedDownload get() = downloadRetention?.invoke() == true
     @Volatile var drainOnLoss = false

@@ -1,5 +1,7 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
+
 import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.OptionalAlbumArtistSerializer
 import kotlinx.serialization.EncodeDefault
@@ -151,6 +153,8 @@ data class PlaybackView(
     val isolatedOutput: Boolean = false,
     /** Decoded duration of the exact current local prepared binding, never populated by the v3 wire. */
     val localDecodedDurationSeconds: Double? = null,
+    val localRecording: MusicRecording? = null,
+    val localContentReady: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

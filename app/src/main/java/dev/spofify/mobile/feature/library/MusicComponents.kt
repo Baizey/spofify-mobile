@@ -40,19 +40,24 @@ import coil3.request.ImageRequest
 import coil3.decode.DataSource
 import dev.spofify.mobile.R
 import dev.spofify.mobile.core.library.*
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.playback.CurrentTrackCue
 import java.io.IOException
 import okio.Buffer
 
-private data class Cover(val kind: MusicKind, val id: String)
+private data class Cover(val kind: MusicKind, val id: String, val recording: MusicRecording?)
+internal val LocalRetainedTrackCovers = compositionLocalOf<Map<String, MusicRecording>> { emptyMap() }
 
 /** A loader belongs to one account graph. No cookie headers or disk cache in presentation. */
-internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false): ImageLoader =
+internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false,
+    retained: suspend (String, MusicRecording) -> ByteArray? = { _, _ -> null }): ImageLoader =
     ImageLoader.Builder(context).diskCache(null).components {
         add(object : Fetcher.Factory<Cover> {
             override fun create(data: Cover, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
-                val bytes = api.artwork(data.kind, data.id) ?: throw IOException("Artwork unavailable")
-                SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null, if (local) DataSource.DISK else DataSource.NETWORK)
+                val cached = data.recording?.let { retained(data.id, it) }
+                val bytes = cached ?: api.artwork(data.kind, data.id) ?: throw IOException("Artwork unavailable")
+                SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null,
+                    if (cached != null || local) DataSource.DISK else DataSource.NETWORK)
             }
         })
     }.build()
@@ -64,11 +69,16 @@ internal fun MusicArtwork(item: MusicItem, loader: ImageLoader, modifier: Modifi
 @Composable
 internal fun MusicArtwork(
     kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier, cue: TrackRowCue = TrackRowCue.NONE,
+    exactRecordingOnly: Boolean = false, recording: MusicRecording? = null,
 ) {
     val context = LocalContext.current
-    var loaded by remember(kind, id, loader) { mutableStateOf(false) }
-    val request = remember(context, kind, id) {
-        ImageRequest.Builder(context).data(Cover(kind, id)).memoryCacheKey("${kind.name}:$id").build()
+    val retained = if (kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id]?.takeIf {
+        !exactRecordingOnly || it == recording
+    } else null
+    var loaded by remember(kind, id, loader, retained) { mutableStateOf(false) }
+    val request = remember(context, kind, id, retained) {
+        val key = retained?.let { "retained:${it.instance}" } ?: "${kind.name}:$id"
+        ImageRequest.Builder(context).data(Cover(kind, id, retained)).memoryCacheKey(key).build()
     }
     val shape = if (kind == MusicKind.ARTIST) CircleShape else SpofifySurfaces.artwork
     Box(modifier.size(48.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),

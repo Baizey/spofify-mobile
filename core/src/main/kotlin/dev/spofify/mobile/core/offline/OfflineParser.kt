@@ -123,6 +123,13 @@ internal object OfflineParser {
         return OfflineMediaDescriptor(requestedId, version, digest, length, format, mime, path)
     }
 
+    fun bundle(bytes: ByteArray, requestedId: String): OfflineTrackAdmission {
+        val root = StrictJsonObject.parse(bytes, OFFLINE_BUNDLE_BYTES)
+        root.fields("media", "content")
+        val media = media(root.obj("media").toString().toByteArray(Charsets.UTF_8), requestedId)
+        return OfflineTrackBundle(media, OfflineBundleContent.parse(root["content"], requestedId))
+    }
+
     fun ack(bytes: ByteArray, receipt: OfflinePlayReceipt): OfflineReceiptAck {
         val root = StrictJsonObject.parse(bytes, 8 * 1024, maxDepth = 16)
         root.fields("eventId", "receivedAtMs", "duplicate")

@@ -44,16 +44,17 @@ internal object TrackContentParser {
         }
     }
 
-    fun lyrics(bytes: ByteArray, requestedId: String): TrackLyrics = safely {
+    fun lyrics(bytes: ByteArray, requestedId: String, offline: Boolean = false): TrackLyrics = safely {
         val root = document(bytes, 260 * 1024, setOf("version", "trackId", "recordingVersion", "sourceGeneration",
             "state", "plainText", "lines", "provenance", "attribution", "reason", "storedAt", "expiresAt",
             "nextAttemptAt", "offlineTransferAllowed"))
         require(root.long("version") == 1L && root.string("trackId") == validTrackId(requestedId))
         val transfer = root.getValue("offlineTransferAllowed") as? JsonPrimitive
-        require(transfer != null && !transfer.isString && transfer.content == "false")
+        require(transfer != null && !transfer.isString && transfer.content == offline.toString())
         val recording = opaque(root.string("recordingVersion"))
         val source = opaque(root.string("sourceGeneration"))
         val state = enumValue<LyricsState>(root.string("state"))
+        if (offline) require(state == LyricsState.PLAIN || state == LyricsState.TIMED)
         val plain = root.optionalString("plainText").orEmpty()
         text(plain, 64 * 1024)
         val plainLines = plain.split('\n')
@@ -94,7 +95,7 @@ internal object TrackContentParser {
         // to display a physical lyric file. Availability belongs to the server.
         if (stored != null && expires != null) require(timestamp(stored) <= timestamp(expires))
         TrackLyrics(requestedId, state, recording, source, plain, lines, provenance, attribution, reason,
-            stored, expires, next)
+            stored, expires, next, offlineTransferAllowed = offline)
     }
 
     private fun document(bytes: ByteArray, limit: Int, fields: Set<String>): JsonObject {

@@ -59,6 +59,24 @@ class OfflineClientTest {
         assertNull(failure.cause)
     }
 
+    @Test fun bundleEscapesOneSegmentAndBoundsResponseBeforeLegacyFallback() = runBlocking {
+        fixture { server, sessions, identity ->
+            val id = "one /?#é"
+            val escaped = "one%20%2F%3F%23%C3%A9"
+            val media = OfflineTestData.media(id, escaped)
+            val client = OfflineClient(sessions, identity)
+            server.enqueue(json("""{"media":$media,"content":{}}"""))
+            assertEquals(OfflineParser.media(media.toByteArray(), id), client.prepareBundle(id).media)
+            val bundlePath = "/api/me/offline/v1/tracks/$escaped/bundle"
+            assertEquals(bundlePath, server.takeRequest(2, TimeUnit.SECONDS)?.path)
+            server.enqueue(json(" ".repeat(OFFLINE_BUNDLE_BYTES + 1)))
+            server.enqueue(json(media))
+            assertEquals(OfflineParser.media(media.toByteArray(), id), client.prepareBundle(id))
+            assertEquals(bundlePath, server.takeRequest(2, TimeUnit.SECONDS)?.path)
+            assertEquals("/api/me/offline/v1/tracks/$escaped/media", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        }
+    }
+
     @Test fun completeManifestUsesOnlyDocumentedPaginationAndPreservesDuplicateTrackOccurrences() = runBlocking {
         fixture { server, sessions, identity ->
             server.enqueue(json(OfflineTestData.page(ids = listOf("one", "one"), total = 3, next = "of1_next")))

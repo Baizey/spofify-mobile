@@ -36,7 +36,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }
     private val api = OfflineClient(sessions, identity)
     private val repository = scope.async {
-        storage.initialized.await()?.let { OfflinePlaylistRepository(it, owner, api::manifest, api::prepareMedia) { media ->
+        storage.initialized.await()?.let { OfflinePlaylistRepository(it, owner, api::manifest, api::prepareBundle) { media ->
             sessions.versionedAudio(identity, media)
         } }
     }
@@ -83,6 +83,23 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         }) }
     }.stateIn(scope, SharingStarted.Eagerly, emptySet())
     val trackDownloads = MutableStateFlow<Set<String>>(emptySet())
+    val retainedExtras: StateFlow<Map<String, StoredSong>> = flow {
+        storage.initialized.await()?.let { store -> emitAll(store.songs.map { songs ->
+            songs.filter { it.key.owner == owner && it.contentRecording != null }.associateBy { it.key.id }
+        }) }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    fun hasRetainedContent(id: String, recording: MusicRecording, downloadOnly: Boolean): Boolean =
+        sessions.isCurrent(identity) && storage.ready.value?.songs?.value?.any {
+            it.key == SongKey(owner, id) && it.contentRecording == recording && (!downloadOnly || it.offline)
+        } == true
+
+    suspend fun readRetainedContent(id: String, recording: MusicRecording, downloadOnly: Boolean, current: () -> Boolean): RetainedTrackContent? =
+        withContext(Dispatchers.IO) {
+            storage.ready.value?.retainedContent(SongKey(owner, id), recording, downloadOnly) {
+                sessions.isCurrent(identity) && current() && (downloadOnly || !sessions.manualOffline.value)
+            }
+        }
 
     fun setPlaylistOffline(id: String, save: Boolean) {
         if (!save || onlinePlayback.value && personal.replica.canPlaySharedPlaylist(id)) offlinePlaylists.set(id, save)
@@ -102,7 +119,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                     withContext(Dispatchers.IO) {
                         val job = coroutineContext.job
                         store.download(SongKey(owner, track.id), track.name, cache.options.value.cap,
-                            { job.isActive && sessions.onlineGrant.value === grant }, { api.prepareMedia(track.id) },
+                            { job.isActive && sessions.onlineGrant.value === grant }, { api.prepareBundle(track.id) },
                             commit = { publish ->
                                 var committed = false
                                 sessions.publishIfCurrent(grant) {

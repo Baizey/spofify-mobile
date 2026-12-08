@@ -45,6 +45,7 @@ internal class AppPlayback(val controller: AccountChannel,
         val present = presentation
         val live = if (present.view.localOutput) present.copy(view = present.view.copy(
             localDecodedDurationSeconds = controller.liveLocalDecodedDurationSeconds(),
+            localRecording = controller.liveLocalRecording(),
         )) else present
         val seconds = target.secondsIfCurrent(live, content) ?: return false
         return !activate || seek(target.visit.context, seconds)
@@ -109,6 +110,10 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     fun trackContentBinding(trackKey: Long): String =
         "${view.sessionId}:${view.connectionId}:${view.established}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:" +
             "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
+
+    /** Unversioned live content must never annotate verified audio from a different blob. */
+    val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending &&
+        view.localRecording == null && (!view.localOutput || view.localContentReady)
 
     /** Server content tied to a shared visit must not follow a retained private output. */
     fun sharedTrackSelection(): PlayerTrackSelection? {

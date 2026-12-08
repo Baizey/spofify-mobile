@@ -105,11 +105,16 @@ internal fun PlayerLyricsSheet(
                 when {
                     lyricEntry(bound) == LyricEntry.AVAILABLE && lyrics != null -> {
                         val visit by playback.project { it.lyricVisit()?.takeIf { visit -> visit.binding == bound.binding } }
-                        val clock by playback.project { if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null }
+                        val clock by playback.project {
+                            val recording = bound.recording
+                            if (recording != null) it.savedLyricClock(recording)
+                            else if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null
+                        }
+                        val seekClock by playback.project { if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null }
                         val hasReport by playback.project { it.actual != null }
                         // A pending command can hide the report. Keep the known duration for this
                         // visit, but never derive a highlight or an action from speculative elapsed.
-                        var verifiedDuration by remember(visit, lyrics.recordingVersion) { mutableStateOf<Long?>(null) }
+                        var verifiedDuration by remember(visit, bound.binding, bound.recording, lyrics.recordingVersion) { mutableStateOf<Long?>(null) }
                         val reportedDuration = clock?.takeIf { it.elapsedMs != null }?.throughMs
                         SideEffect { if (reportedDuration != null || hasReport && clock == null) verifiedDuration = reportedDuration }
                         val throughMs = reportedDuration ?: if (hasReport && clock == null) null else verifiedDuration
@@ -117,9 +122,9 @@ internal fun PlayerLyricsSheet(
                         val index = if (timedThrough != null) clock?.elapsedMs?.let(lyrics::timelineIndex) else null
                         val renderedVisit = visit?.takeIf { timedThrough != null && clock?.elapsedMs != null && !bound.loadingLyrics &&
                             lyrics.trackId == track.id && lyrics.recordingVersion.isNotBlank() && lyrics.sourceGeneration.isNotBlank() }
-                        key(bound.binding, lyrics.recordingVersion, lyrics.sourceGeneration) {
+                        key(bound.binding, bound.recording, lyrics.recordingVersion, lyrics.sourceGeneration) {
                             LyricsViewport(lyrics, timedThrough, index, seekTarget = { i, line ->
-                                renderedVisit?.takeIf { line.text.isNotBlank() && line.startMs < (clock?.seekBeforeMs ?: 0) }
+                                renderedVisit?.takeIf { line.text.isNotBlank() && line.startMs < (seekClock?.seekBeforeMs ?: 0) }
                                     ?.let { LyricSeek(it, track.id, bound.lyricsRead, lyrics, i) }
                             }, seek = { target, activate ->
                                 owner.active && controller.lyricSeek(target, liveContent(), activate)

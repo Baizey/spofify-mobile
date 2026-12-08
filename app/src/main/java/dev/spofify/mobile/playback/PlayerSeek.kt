@@ -29,7 +29,12 @@ internal fun PlaybackSeek(playback: State<PlayerPresentation>, binding: Playback
     val state by playback.project { SeekFrame(it.elapsed, it.duration, it.ready) }
     val seconds = state.elapsed
     val total = state.duration
-    val waveform = content.project { it.waveform }.value?.waveformForDuration(total)
+    val waveform = playback.project { present ->
+        val bound = content.value
+        val duration = if (bound.recording == null) present.duration
+            else present.view.localDecodedDurationSeconds?.takeIf { present.view.localRecording == bound.recording }
+        duration?.let(bound::waveformForDuration)
+    }.value
     key(binding) {
         var preview by remember { mutableStateOf<Float?>(null) }
         var focused by remember { mutableStateOf(false) }

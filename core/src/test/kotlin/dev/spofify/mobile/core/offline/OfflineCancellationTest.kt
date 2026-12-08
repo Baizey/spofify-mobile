@@ -121,6 +121,33 @@ class OfflineCancellationTest {
         }
     }
 
+    @Test fun bundleFallbackIsOnlyForUnavailableCapabilityOrUnusableSuccess() = runTest {
+        val json = "application/json"
+        val media = FeatureResponse(200, OfflineTestData.media().toByteArray(), json)
+        for (unavailable in listOf(FeatureResponse(404, byteArrayOf(), null), FeatureResponse(200, byteArrayOf(), json))) {
+            val f = fixture()
+            f.transport.exchange = { if (f.transport.reads.get() == 1) unavailable else media }
+            assertEquals(OfflineParser.media(media.bytes, "one"), f.client.prepareBundle("one"))
+            assertEquals(listOf("bundle", "media"), f.transport.routes.toList())
+        }
+        val errors = listOf(404 to OfflineFailure.NOT_FOUND, 401 to OfflineFailure.UNAUTHORIZED,
+            403 to OfflineFailure.FORBIDDEN, 409 to OfflineFailure.SOURCE_UNAVAILABLE, 429 to OfflineFailure.BUSY,
+            503 to OfflineFailure.UNAVAILABLE)
+        for ((status, failure) in errors) {
+            val f = fixture()
+            val code = if (status == 409) "SOURCE_UNAVAILABLE" else "FIXTURE_ERROR"
+            f.transport.exchange = { FeatureResponse(status, """{"error":{"code":"$code","message":"text"}}""".toByteArray(), json, 300_001) }
+            val result = runCatching { f.client.prepareBundle("one") }.exceptionOrNull()
+            if (status == 401) assertTrue(result is CancellationException || (result as? OfflineException)?.failure == failure)
+            else assertEquals(failure, (result as? OfflineException)?.failure)
+            assertEquals(listOf("bundle"), f.transport.routes.toList())
+        }
+        val f = fixture()
+        f.transport.exchange = { throw CancellationException("Bundle read cancelled") }
+        assertTrue(runCatching { f.client.prepareBundle("one") }.exceptionOrNull() is CancellationException)
+        assertEquals(listOf("bundle"), f.transport.routes.toList())
+    }
+
     private fun mediaTimeout() = OfflineException(OfflineFailure.TIMEOUT, 503, versionedAudioTimeout = true)
 
     private fun failures(): List<Exception> = listOf(
@@ -156,6 +183,7 @@ class OfflineCancellationTest {
         override val origin = ServerOrigin.parse("http://offline.test:6030")
         val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")
         val reads = AtomicInteger()
+        val routes = java.util.concurrent.ConcurrentLinkedQueue<String>()
         var audioReads = 0
         var openAudio: (OfflineMediaDescriptor) -> AudioStream = { throw OfflineException(OfflineFailure.BUSY, 429, 1_000) }
         var exchange: suspend () -> FeatureResponse = { error("Unexpected request") }
@@ -168,6 +196,7 @@ class OfflineCancellationTest {
             artwork: Boolean, preserveUnavailableBody: Boolean, onHeaders: (Int, String?) -> Unit): FeatureResponse {
             check(!preserveUnavailableBody)
             reads.incrementAndGet()
+            routes.add(segments.last())
             return exchange().also { onHeaders(it.status, null) }
         }
         override suspend fun mutate(segments: List<String>, method: String, body: String, cookie: String,

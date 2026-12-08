@@ -3,6 +3,8 @@ package dev.spofify.mobile.playback
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.spofify.mobile.core.content.*
+import dev.spofify.mobile.core.cache.MusicRecording
+import dev.spofify.mobile.core.offline.RetainedTrackContent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +23,7 @@ data class TrackContentState(
     val waveformFailure: TrackContentFailure? = null,
     val lyricsFailure: TrackContentFailure? = null,
     val lyricsRead: Long = 0,
+    val recording: MusicRecording? = null,
 ) {
     val loading: Boolean get() = loadingWaveform || loadingLyrics
 
@@ -53,6 +56,8 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
     private var waveformSource: String? = null
     private var waveformProduct: String? = null
     private var lyricRecording: String? = null
+    private var useLive = true
+    private var cached: (suspend () -> RetainedTrackContent?)? = null
 
     init {
         viewModelScope.launch {
@@ -61,15 +66,22 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
     }
 
     /** binding must change for occurrence, output, mode, or recording changes, not clock ticks. */
-    fun select(trackId: String?, binding: String) {
+    fun select(trackId: String?, binding: String) = select(trackId, binding, null, true, null)
+
+    internal fun select(trackId: String?, binding: String, recording: MusicRecording?, allowLive: Boolean,
+        readRetained: (suspend () -> RetainedTrackContent?)?) {
         if (!api.isCurrent || retired) { retire(); return }
-        if (trackId != null && mutable.value.trackId == trackId && mutable.value.binding == binding) return
+        val existing = mutable.value
+        if (trackId != null && existing.trackId == trackId && existing.binding == binding && existing.recording == recording &&
+            useLive == allowLive && (cached == null) == (readRetained == null)) return
+        useLive = allowLive
+        cached = readRetained
         cancelRequests()
         waveformSource = null
         waveformProduct = null
         lyricRecording = null
         // Clearing happens synchronously, before a successor job can start.
-        mutable.value = TrackContentState(trackId = trackId, binding = if (trackId == null) "" else binding)
+        mutable.value = TrackContentState(trackId = trackId, binding = if (trackId == null) "" else binding, recording = recording)
         if (trackId != null) fetch()
     }
 
@@ -87,6 +99,19 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
         val trackId = mutable.value.trackId ?: return
         val token = ++generation
         val binding = mutable.value.binding
+        val read = cached
+        if (read != null) {
+            mutable.value = mutable.value.copy(loadingWaveform = true, loadingLyrics = true, lyricsRead = token)
+            waveformRequest = viewModelScope.launch {
+                val result = try { read() } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (current(token, trackId, binding)) mutable.value = mutable.value.copy(
+                    waveform = result?.waveform, lyrics = result?.lyrics,
+                    loadingWaveform = false, loadingLyrics = false)
+            }
+            return
+        }
+        if (!useLive) return
         mutable.value = mutable.value.copy(loadingWaveform = !local, loadingLyrics = !local,
             waveformFailure = null, lyricsFailure = null, lyricsRead = token)
         waveformRequest = viewModelScope.launch {
@@ -140,6 +165,7 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
         waveformSource = null
         waveformProduct = null
         lyricRecording = null
+        cached = null
         mutable.value = TrackContentState()
     }
 
