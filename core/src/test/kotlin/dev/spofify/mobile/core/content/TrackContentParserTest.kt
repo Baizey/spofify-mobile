@@ -1,6 +1,8 @@
 package dev.spofify.mobile.core.content
 
+import java.io.File
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class TrackContentParserTest {
@@ -25,6 +27,35 @@ class TrackContentParserTest {
         assertEquals("source-a", ready.sourceGeneration)
         assertEquals("product-a", ready.productVersion)
         assertEquals(listOf(0, 0, 0, 0), waveform(WAVEFORM.replace("[0,128,255,64]", "[0,0,0,0]")).bins)
+    }
+
+    @Test fun integratedLoudnessIsOptionalFiniteAndOnlyOnReady() {
+        fun withLoudness(raw: String) = waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLufs\":$raw}")
+        val legacy = waveform()
+        assertNull(legacy.integratedLoudnessLufs)
+        listOf("-12.4" to -12.4, "0" to 0.0, "-70" to -70.0).forEach { (raw, expected) ->
+            val measured = withLoudness(raw)
+            assertEquals(expected, measured.integratedLoudnessLufs!!, 0.0)
+            assertEquals(legacy, measured.copy(integratedLoudnessLufs = null))
+        }
+        listOf("null", "\"-12.4\"", "true", "[0]", "1e999", "NaN", "-70.1", "0,\"integratedLoudnessLufs\":-12.4")
+            .forEach { raw -> rejected { withLoudness(raw) } }
+        rejected { waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLUFS\":-12.4}") }
+    }
+
+    @Test fun exactGoWaveformWirePairWhenSupplied() {
+        val directory = System.getenv("SPOFIFY_WAVEFORM_WIRE_DIR")
+        assumeTrue("Run with exact pre/post Go response fixtures", directory != null)
+        fun read(file: String) = TrackContentParser.waveform(File(requireNotNull(directory), file).readBytes(), "tone")
+        val pre = read("pre.json")
+        val post = read("post.json")
+        assertNull(pre.integratedLoudnessLufs)
+        assertEquals(-21.1, post.integratedLoudnessLufs!!, 0.2)
+        assertEquals(pre.bins, post.bins)
+        assertEquals(pre.durationSeconds, post.durationSeconds)
+        assertEquals(pre.channels, post.channels)
+        assertEquals(pre.sampleRate, post.sampleRate)
+        assertEquals(pre.frames, post.frames)
     }
 
     @Test fun durationToleranceUsesLargerOfQuarterSecondAndOneBinAndRejectsUnknownDurations() {
@@ -85,6 +116,7 @@ class TrackContentParserTest {
             assertEquals(state, waveform(body).state)
             rejected { waveform(body.dropLast(1) + ",\"bins\":[]}") }
             rejected { waveform(body.dropLast(1) + ",\"durationSeconds\":null}") }
+            rejected { waveform(body.dropLast(1) + ",\"integratedLoudnessLufs\":-12.4}") }
         }
     }
 
