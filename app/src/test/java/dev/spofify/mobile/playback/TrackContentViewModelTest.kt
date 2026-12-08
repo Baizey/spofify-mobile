@@ -119,6 +119,8 @@ class TrackContentViewModelTest {
         model.refresh()
         runCurrent()
         api.active.value = false
+        assertNotNull(model.state.value.lyrics) // The flow observer has not cleared composition yet.
+        assertNull(model.liveLyrics()) // A row activation independently verifies the live content grant.
         runCurrent()
         assertEquals(TrackContentState(), model.state.value)
         gate.complete(Unit)

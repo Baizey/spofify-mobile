@@ -61,6 +61,7 @@ enum class SpofifyGlyph(
     Copy("M8 3h13v13H8ZM3 8v13h13"),
     Edit("m4 16 12-12 4 4L8 20H4ZM14 6l4 4"),
     Trash("M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15"),
+    Back("M19 12H5m7-7-7 7 7 7"),
     Close("m6 6 12 12M18 6 6 18"),
     Lyrics("M9 5.5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1M12 18v3.5m-3.5 0h7"),
     Flame("M12 2c1 5 6 5 6 11a6 6 0 0 1-12 0c0-2 1-4 3-6 0 3 1 3 2 4 2-3 1-5 1-9Z"),
