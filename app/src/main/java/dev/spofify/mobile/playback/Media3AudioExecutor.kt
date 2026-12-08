@@ -2,6 +2,7 @@ package dev.spofify.mobile.playback
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Looper
 import android.util.Log
 import androidx.media3.common.*
@@ -30,6 +31,7 @@ internal class Media3AudioExecutor(
     private val scope: CoroutineScope,
     private val onPlayerChanged: (ExoPlayer) -> Unit = {},
 ) : AudioExecutor, Closeable {
+    private val admitDuringPreparation = Build.VERSION.SDK_INT >= 35
     private var audioLoadScope: AudioLoadScope? = null
     private val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
     private inner class Deck(focus: Boolean) {
@@ -76,10 +78,9 @@ internal class Media3AudioExecutor(
             val hasError = player.playerError != null
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && state == Player.STATE_ENDED && !hasError &&
                 traversalBinding == current && (pending == null || pending.reportsNativeEnd(state, hasError, player.duration))) endedBinding = current
-            pending?.outcome(state, hasError, player.duration)?.let { outcome ->
+            pending?.observe(state, hasError, player.duration)?.let { outcome ->
                 if (state == Player.STATE_ENDED) Log.i("SpofifyPlayer",
                     "Native terminal preparation: playRequested=${pending.playRequested}, result=$outcome")
-                pending.result.complete(outcome)
             }
             mutableObservations.tryEmit(AudioObservation(current, facts()))
         }
@@ -134,20 +135,14 @@ internal class Media3AudioExecutor(
         // A known terminal position cannot start sound or justify foreground admission.
         if (track != null && desiredPlaying && player.playbackState != Player.STATE_ENDED) {
             val nativeGeneration = generation
-            playbackAuthority = {
-                !released && this.binding == binding && generation == nativeGeneration && isAuthorized()
-            }
-            admittingStart = nativeGeneration
+            // Older Android still binds after READY and lets Media3 own its foreground promotion.
             val admitted = try {
-                requestPlaybackStart()
+                admitDuringPreparation || requestNativeAdmission(binding, nativeGeneration, isAuthorized)
             } catch (cancelled: CancellationException) {
                 if (!released && generation == nativeGeneration) pause(retireMedia = true)
                 throw cancelled
-            } finally {
-                if (admittingStart == nativeGeneration) admittingStart = null
             }
-            // Admission may suspend while Media3 connects and publishes the notification. A pause,
-            // newer execute or retired grant must not be turned into a blocked successor or sound.
+            // A pause, newer execute or retired grant cannot start or block a successor.
             val current = { !released && this.binding == binding && generation == nativeGeneration }
             if (!current()) return AudioResult.REJECTED
             if (!hasPlaybackAuthority()) { pause(retireMedia = true); return AudioResult.REJECTED }
@@ -187,6 +182,14 @@ internal class Media3AudioExecutor(
         }
         mutableObservations.tryEmit(AudioObservation(binding, facts()))
         return AudioResult.OK
+    }
+
+    private suspend fun requestNativeAdmission(next: AudioBinding, token: Long, isAuthorized: () -> Boolean): Boolean {
+        playbackAuthority = { !released && binding == next && generation == token && isAuthorized() }
+        admittingStart = token
+        return try { requestPlaybackStart() } finally {
+            if (admittingStart == token) admittingStart = null
+        }
     }
 
     private suspend fun load(
@@ -229,10 +232,21 @@ internal class Media3AudioExecutor(
                 player.seekTo(position)
             }
             if (!wait.matches(generation, binding, player.currentMediaItem?.mediaId)) return AudioResult.REJECTED
-            wait.outcome(player.playbackState, player.playerError != null, player.duration)?.let(wait.result::complete)
-            val outcome = owner.awaitPreparation(wait.result)
+            wait.observe(player.playbackState, player.playerError != null, player.duration)
+            val outcome = if (!admitDuringPreparation || !playRequested) owner.awaitPreparation(wait.result)
+            else wait.awaitWithAdmission({ owner.awaitPreparation(wait.result) }) {
+                if (token != generation || binding != next || !isAuthorized()) return@awaitWithAdmission AudioResult.REJECTED
+                val admitted = requestNativeAdmission(next, token, isAuthorized)
+                if (token != generation || binding != next || !hasPlaybackAuthority()) AudioResult.REJECTED
+                else if (admitted) AudioResult.OK else AudioResult.BLOCKED
+            }
             if (token != generation || binding != next) return AudioResult.REJECTED
-            return if (outcome == AudioResult.MEDIA) stopFailedStart(outcome, "prepare") else outcome
+            return when (outcome) {
+                AudioResult.BLOCKED -> stopFailedStart(outcome, "admission")
+                AudioResult.MEDIA -> stopFailedStart(outcome, "prepare")
+                AudioResult.REJECTED -> outcome.also { pause(retireMedia = true) }
+                AudioResult.OK -> outcome
+            }
         } catch (cancelled: CancellationException) {
             if (!released && token == generation) pause()
             throw cancelled
@@ -501,6 +515,11 @@ internal class Media3AudioExecutor(
         player.stop()
         player.clearMediaItems()
     }
+
+    internal fun isPreparingPlay(): Boolean = admitDuringPreparation && preparation?.let {
+        it.playRequested && it.matches(generation, binding, player.currentMediaItem?.mediaId) &&
+            player.playbackState != Player.STATE_ENDED && player.playerError == null
+    } == true
 
     /** Service reattachment cannot renew or manufacture the Core-owned execution lease. */
     fun hasPlaybackAuthority(): Boolean {

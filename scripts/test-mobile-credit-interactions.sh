@@ -42,8 +42,10 @@ mkdir -p "$outputs"
 "$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
 "$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
+runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
+background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -69,3 +71,21 @@ fi
 for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
+
+# Fresh debug-app data, exact test selector, and an explicit result marker; a skipped test is not a pass.
+"$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
+expect_early=${SPOFIFY_EXPECT_EARLY_MEDIA_FOREGROUND:-true}
+case "$expect_early" in
+    true) marker=held-fgs-and-advanced ;;
+    false) marker=baseline-held-no-fgs ;; # Build only the fixture/script on the unpatched revision for this control.
+    *) exit 2 ;;
+esac
+status=0
+"$adb" -s "$serial" shell am instrument -w -r -e class "$background_test" \
+    -e expectEarlyMediaForeground "$expect_early" "$runner" \
+    | tee "$outputs/background-playback-instrumentation.txt" || status=$?
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/background-playback-instrumentation.txt" ||
+    ! grep -q "^INSTRUMENTATION_STATUS: background_playback_admission=$marker" "$outputs/background-playback-instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/background-playback-logcat.txt"
+    exit 1
+fi

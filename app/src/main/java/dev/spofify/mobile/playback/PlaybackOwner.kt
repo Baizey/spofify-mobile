@@ -173,7 +173,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         val facts = p.audio.facts()
         handlePlaybackServiceLoss(view, facts, p.audio.player.playWhenReady,
             p.audio.hasPlaybackAuthority(), { canRecover && recoverPlayingSession(request.session) },
-            p.audio::pause, p.audio::backgroundStartBlocked)
+            p.audio::pause, p.audio::backgroundStartBlocked, preparingPlay = p.audio.isPreparingPlay())
     }
 
     private fun recoverPlayingSession(session: MediaSession): Boolean {
@@ -201,7 +201,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         }
     }
     private fun NativePlayer.hasPendingNativePlayback(): Boolean =
-        hasPendingNativePlayback(audio.facts(), audio.player.playWhenReady)
+        hasPendingNativePlayback(audio.facts(), audio.player.playWhenReady, audio.isPreparingPlay())
 
     private fun localPlayer(session: MediaSession): NativePlayer? =
         current?.takeIf { it.mediaSession === session && it.view?.localOutput == true }
@@ -289,7 +289,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         // Media3's notification controller can briefly lag the native play immediately after
         // admission. Keep foreground for actual authorized work, not for the controller's echo.
         if (p.audio.hasPlaybackAuthority() && p.audio.player.isReadyForForeground() &&
-            hasPendingNativePlayback(facts, playWhenReady)) return true
+            hasPendingNativePlayback(facts, playWhenReady, p.audio.isPreparingPlay())) return true
         // Media3 owns the grace period on an already foreground output between tracks or after pause.
         if (!media3Requested || !service.hasMediaForeground()) return false
         return !shouldStopPlaybackService(view, facts, playWhenReady)
