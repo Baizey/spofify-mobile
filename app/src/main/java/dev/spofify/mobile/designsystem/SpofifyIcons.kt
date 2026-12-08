@@ -33,10 +33,8 @@ enum class SpofifyGlyph(
     ),
     Play("M8 5v14l11-7z", filled = true, strokeWidth = 0f),
     Pause("M8 5v14m8-14v14", strokeWidth = 4f),
-    Devices(
-        "M4 4h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" +
-            "M6 20h7M16.5 9h4a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-9a1.5 1.5 0 0 1 1.5-1.5z",
-    ),
+    DesktopOutput("M4 4h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 16v4m-5 0h10"),
+    MobileOutput("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"),
     More(
         "M2 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +
             "M10 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +

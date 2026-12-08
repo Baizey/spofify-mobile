@@ -25,7 +25,15 @@ internal fun secondsMs(seconds: Double): Long = playbackPositionMs(seconds)
 internal fun Long.seconds() = this / 1_000.0
 
 @Serializable internal data class AccountOwner(val generation: Long, val deviceId: String? = null)
-@Serializable internal data class AccountDevice(val deviceId: String, val name: String, val canPlay: Boolean)
+@Serializable internal data class AccountDevice(
+    val deviceId: String, val name: String, val canPlay: Boolean, val deviceKind: String? = null,
+) {
+    fun project() = PlaybackDevice(deviceId, name, true, canPlay, when (deviceKind) {
+        "desktop" -> PlaybackDeviceKind.DESKTOP
+        "mobile" -> PlaybackDeviceKind.MOBILE
+        else -> PlaybackDeviceKind.NEUTRAL
+    })
+}
 @Serializable internal data class AccountCursor(val key: Long, val occurrence: String? = null,
     val positionMs: Long, val desiredPlaying: Boolean) {
     fun sameVisit(other: AccountCursor) = key == other.key && occurrence == other.occurrence

@@ -48,22 +48,27 @@ import kotlin.math.max
 
 internal data class PlayerTrackSelection(val track: PlaybackTrack, val binding: String, val occurrenceId: String?) {
     fun creditReturn(place: PlayerCreditPlace): PlayerCreditReturn? = occurrenceId?.takeIf(String::isNotBlank)?.let {
-        PlayerCreditReturn(it, track.id, place)
+        PlayerCreditReturn(it, track.id, place, binding)
     }
 }
 
 internal enum class PlayerCreditPlace { NOW_PLAYING, QUEUE, LYRICS }
 
 /** Saved with the destination entry, from the player selection that rendered the credit. */
-internal data class PlayerCreditReturn(val occurrenceId: String, val trackId: String, val place: PlayerCreditPlace) : Serializable {
-    fun placeFor(selection: PlayerTrackSelection?): PlayerCreditPlace? =
-        place.takeIf { selection?.occurrenceId == occurrenceId && selection.track.id == trackId }
+internal data class PlayerCreditReturn(
+    val occurrenceId: String, val trackId: String, val place: PlayerCreditPlace, val binding: String,
+) : Serializable {
+    fun placeFor(selection: PlayerTrackSelection?): PlayerCreditPlace? {
+        if (selection == null || selection.occurrenceId != occurrenceId || selection.track.id != trackId) return null
+        // The player root remains a safe destination; only the content-bound panel expires.
+        return if (place == PlayerCreditPlace.LYRICS && binding != selection.binding) PlayerCreditPlace.NOW_PLAYING else place
+    }
 }
 
 internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
     val track = queue?.current ?: return null
     val occurrence = queue?.occurrence?.eventId
-    val binding = "${view.sessionId}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:$occurrence:${track.key}"
+    val binding = trackContentBinding(track.key)
     return PlayerTrackSelection(track, binding, occurrence)
 }
 
@@ -162,9 +167,12 @@ internal fun FullPlayer(
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                FullPlayerOutput(playback) { overlay = PlayerOverlay.Devices }
+                                PlayerOutputButton(playback) { overlay = PlayerOverlay.Devices }
                             }
-                            Spacer(Modifier.weight(3f))
+                            // The optional measurement must not grow the controls or move Play.
+                            Box(Modifier.weight(3f).height(48.dp), contentAlignment = Alignment.Center) {
+                                TrackLoudness(playback, currentContent)
+                            }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton({ overlay = PlayerOverlay.Queue }, Modifier.size(48.dp)) { SpofifyIcon(SpofifyGlyph.Queue, "See queue") }
                             }
@@ -230,12 +238,6 @@ private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller:
             if (repeat == "one") SpofifyGlyph.RepeatOne else SpofifyGlyph.Repeat, state.ready,
             active = repeat != "off") { controller.cycleRepeat() }
     }
-}
-
-@Composable
-private fun FullPlayerOutput(playback: State<PlayerPresentation>, onOpen: () -> Unit) {
-    val output by playback.project { it.outputState() }
-    PlayerOutputButton(output, onOpen)
 }
 
 @Composable

@@ -40,6 +40,11 @@ private data class DevicesView(
     val selectedDeviceId: String?, val transferring: Boolean, val notice: String?,
 )
 
+internal fun outputGlyph(kind: PlaybackDeviceKind): SpofifyGlyph = when (kind) {
+    PlaybackDeviceKind.DESKTOP -> SpofifyGlyph.DesktopOutput
+    PlaybackDeviceKind.MOBILE, PlaybackDeviceKind.NEUTRAL -> SpofifyGlyph.MobileOutput
+}
+
 @Composable
 internal fun DevicesSheet(controller: AccountChannel, onDismiss: () -> Unit) {
     val state by controller.state.collectAsStateWithLifecycle().project {
@@ -61,7 +66,7 @@ internal fun DevicesSheet(controller: AccountChannel, onDismiss: () -> Unit) {
                         Row(Modifier.weight(1f).heightIn(min = 80.dp).then(target)
                             .semantics { selected = active }.padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SpofifyIcon(SpofifyGlyph.Devices, null)
+                            SpofifyIcon(outputGlyph(device.kind), null)
                             Column(Modifier.weight(1f)) {
                                 Text(device.name)
                                 val kind = when {

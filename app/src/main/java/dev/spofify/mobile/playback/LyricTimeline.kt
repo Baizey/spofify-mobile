@@ -8,10 +8,7 @@ import kotlin.math.roundToLong
 internal data class LyricVisit(val context: PlaybackGestureContext, val established: Long, val binding: String)
 
 internal fun PlayerPresentation.lyricVisit(): LyricVisit? {
-    if (!onlineReady || view.isolatedOutput || view.transferPending || view.snapshot?.transfer != null) return null
-    val selection = trackSelection() ?: return null
-    val visit = queue?.occurrence ?: return null
-    if (visit.eventId.isBlank() || visit.key != selection.track.key || visit.trackId != selection.track.id) return null
+    val selection = sharedTrackSelection() ?: return null
     return LyricVisit(gestureContext, view.established, selection.binding)
 }
 

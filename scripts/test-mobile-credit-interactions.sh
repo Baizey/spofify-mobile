@@ -45,8 +45,9 @@ mkdir -p "$outputs"
 runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
+picker_test=dev.spofify.mobile.playback.DevicePickerTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -73,23 +74,50 @@ for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
 
+# Verify the real picker on the stock emulator configuration before resizing for lyrics.
+status=0
+"$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test#swappedLabelsRenderKindsAndKeepRenameSeparateFromSelect" "$runner" \
+    | tee "$outputs/device-picker-instrumentation.txt" || status=$?
+picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
+    device-picker-trigger-unknown.png device-picker-trigger-offline.png)
+for name in "${picker_renders[@]}"; do
+    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+    fi
+done
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/device-picker-instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
+    exit 1
+fi
+for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
+
 # Use the actual Android configuration on this disposable emulator, not a local-density override.
 "$adb" -s "$serial" shell wm size 640x1140
 "$adb" -s "$serial" shell wm density 320
 run_lyrics_case() {
-    local scale=$1 method=$2 render=$3 status=0
+    local scale=$1 method=$2 prefix=${3%.png} render status=0
+    shift 2
     "$adb" -s "$serial" shell settings put system font_scale "$scale"
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
-        | tee "$outputs/${render%.png}-instrumentation.txt" || status=$?
-    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/${render%.png}-instrumentation.txt"; then
-        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/${render%.png}-logcat.txt"
+        | tee "$outputs/$prefix-instrumentation.txt" || status=$?
+    # Keep any frames rendered before a failed assertion; passing cases still require every frame.
+    for render in "$@"; do
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
+        fi
+    done
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/$prefix-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/$prefix-logcat.txt"
         return 1
     fi
-    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
-    test -s "$outputs/$render"
+    for render in "$@"; do
+        test -s "$outputs/$render"
+    done
 }
 run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause lyrics-compact-320dp.png
 run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png
+run_lyrics_case 1.0 integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence \
+    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png
 run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast lyrics-compact-320dp-large.png
 "$adb" -s "$serial" shell settings put system font_scale 1.0
 "$adb" -s "$serial" shell wm density reset
