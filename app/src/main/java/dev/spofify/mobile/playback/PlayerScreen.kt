@@ -63,7 +63,7 @@ internal data class PlayerCreditReturn(val occurrenceId: String, val trackId: St
 internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
     val track = queue?.current ?: return null
     val occurrence = queue?.occurrence?.eventId
-    val binding = "${view.sessionId}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:$occurrence:${track.key}"
+    val binding = trackContentBinding(track.key)
     return PlayerTrackSelection(track, binding, occurrence)
 }
 
@@ -156,6 +156,7 @@ internal fun FullPlayer(
                                 lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))
                             if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, headerNavigation, Modifier.fillMaxWidth().padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
+                            TrackLoudness(playback, currentContent)
                         }
                         val seekContext = playback.project { it.gestureContext }.value
                         PlaybackSeek(playback, seekContext, currentContent) { controller.seek(seekContext, it) }
