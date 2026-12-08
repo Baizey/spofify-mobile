@@ -1,12 +1,10 @@
 package dev.spofify.mobile.playback
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import java.util.Locale
 import kotlin.math.abs
 
@@ -30,6 +28,6 @@ internal fun PlayerPresentation.currentLoudnessLabel(content: TrackContentState)
 @Composable
 internal fun TrackLoudness(playback: State<PlayerPresentation>, content: State<TrackContentState>) {
     val label = playback.project { it.currentLoudnessLabel(content.value) }.value ?: return
-    Text(label, Modifier.padding(top = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall)
+    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }

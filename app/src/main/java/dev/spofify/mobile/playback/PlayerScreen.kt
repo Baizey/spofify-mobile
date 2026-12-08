@@ -161,7 +161,6 @@ internal fun FullPlayer(
                                 lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))
                             if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, headerNavigation, Modifier.fillMaxWidth().padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
-                            TrackLoudness(playback, currentContent)
                         }
                         val seekContext = playback.project { it.gestureContext }.value
                         PlaybackSeek(playback, seekContext, currentContent) { controller.seek(seekContext, it) }
@@ -170,7 +169,10 @@ internal fun FullPlayer(
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 FullPlayerOutput(playback) { overlay = PlayerOverlay.Devices }
                             }
-                            Spacer(Modifier.weight(3f))
+                            // The optional measurement must not grow the controls or move Play.
+                            Box(Modifier.weight(3f).height(48.dp), contentAlignment = Alignment.Center) {
+                                TrackLoudness(playback, currentContent)
+                            }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton({ overlay = PlayerOverlay.Queue }, Modifier.size(48.dp)) { SpofifyIcon(SpofifyGlyph.Queue, "See queue") }
                             }

@@ -234,16 +234,16 @@ class LyricsTimelineTest {
             override suspend fun waveform(trackId: String): TrackWaveform {
                 val read = ++reads
                 val level = when (read) {
-                    1 -> -21.1
-                    2 -> try {
+                    1, 4 -> null // A ready waveform from an older server or unmeasured recording.
+                    2 -> -21.1
+                    3 -> try {
                         withContext(NonCancellable) {
                             lateStarted.complete(Unit)
                             lateReply.await()
                             -31.4
                         }
                     } finally { lateFinished.complete(Unit) }
-                    3 -> null // A ready waveform from an older server or unmeasured recording.
-                    4 -> -15.0
+                    5 -> -15.0
                     else -> error("Unexpected waveform read $read")
                 }
                 return TrackWaveform(trackId, WaveformState.READY, "wave-$read", "synthetic-product",
@@ -271,24 +271,46 @@ class LyricsTimelineTest {
         fun assertNoLevel() = compose.onNode(hasText("LUFS", substring = true), useUnmergedTree = true)
             .assertDoesNotExist()
         val waveform = hasContentDescription("Waveform seek")
+        val seek = compose.onNode(waveform)
+        val play = compose.onNodeWithContentDescription("Play")
+        val output = compose.onNodeWithContentDescription("Playback devices:", substring = true)
+        val queue = compose.onNodeWithContentDescription("See queue")
+        fun controlBounds() = listOf(seek, play, output, queue).map { it.getUnclippedBoundsInRoot() }
 
         try {
+            compose.waitUntilExactlyOneExists(waveform, 5_000)
+            assertNoLevel()
+            val unmeasuredOpening = controlBounds()
+            visit(2)
             val first = "−21.1 LUFS"
             compose.waitUntilExactlyOneExists(hasText(first), 5_000)
+            val measuredOpening = controlBounds()
+            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+                putString("loudness_opening_controls_dp",
+                    "seek, Play, output, queue: unmeasured=$unmeasuredOpening; measured=$measuredOpening")
+            })
+            assertEquals("LUFS changed the initial seek, Play, output, or queue bounds",
+                unmeasuredOpening, measuredOpening)
+
+            // Ancillary metadata may be below the fold. Reveal the entire existing button row.
+            queue.performScrollTo().assertIsDisplayed()
             save("loudness-compact-320dp-measured.png")
             val level = label(first).assertIsDisplayed().assert(hasClickAction().not())
-            val title = label("Night Drive").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
-            val artist = label("Halcyon Avenue").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            assertEquals("Play must be fully visible with the revealed control row",
+                play.getUnclippedBoundsInRoot(), play.getBoundsInRoot())
+            val outputBounds = output.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+            val queueBounds = queue.fetchSemanticsNode().boundsInWindow
             val levelBounds = level.fetchSemanticsNode().boundsInWindow
-            assertEquals(title.left, levelBounds.left, 1f)
-            assertEquals(artist.left, levelBounds.left, 1f)
-            assertTrue(title.bottom <= artist.top && artist.bottom <= levelBounds.top)
+            assertTrue(outputBounds.right <= levelBounds.left && levelBounds.right <= queueBounds.left)
+            assertEquals((outputBounds.center.x + queueBounds.center.x) / 2f, levelBounds.center.x, 1f)
+            assertEquals(outputBounds.center.y, levelBounds.center.y, 1f)
+            assertEquals(queueBounds.center.y, levelBounds.center.y, 1f)
             assertLoudnessFits(level, first)
 
-            visit(2)
+            visit(3)
             compose.waitUntil(5_000) { lateStarted.isCompleted }
             assertNoLevel() // The previous occurrence's value must not stick while this one loads.
-            visit(3)
+            visit(4)
             compose.waitUntilExactlyOneExists(waveform, 5_000)
             assertNoLevel() // Missing loudness doesn't discard the ready waveform.
             lateReply.complete(Unit)
@@ -296,7 +318,7 @@ class LyricsTimelineTest {
             assertNoLevel() // The late measurement belongs to the previous occurrence.
             save("loudness-compact-320dp-unmeasured.png")
 
-            visit(4)
+            visit(5)
             compose.waitUntilExactlyOneExists(hasText("−15.0 LUFS"), 5_000)
             assertLoudnessFits(label("−15.0 LUFS").assertIsDisplayed(), "−15.0 LUFS")
             label(first).assertDoesNotExist()
