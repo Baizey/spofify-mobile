@@ -178,7 +178,8 @@ internal fun FullPlayer(
             PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE)) { overlay = null }
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
-                PlayerLyricsSheet(track, currentContent, playback, creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
+                PlayerLyricsSheet(track, currentContent, playback, controller, contentModel::liveLyrics,
+                    creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
             }
             null -> Unit
         }

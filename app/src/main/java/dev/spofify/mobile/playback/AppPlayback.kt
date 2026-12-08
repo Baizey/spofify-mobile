@@ -76,7 +76,7 @@ internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val
 /** Queue intent and accepted observations are independent; intent never proves sound. */
 internal data class PlayerPresentation(val view: PlaybackView, private val localIndexReady: Boolean = true) {
     val queue get() = view.snapshot?.state
-    private val actual get() = view.playback?.takeIf {
+    internal val actual get() = view.playback?.takeIf {
         ready && it.hasReportedPlayback && it.outputVersion == view.snapshot?.outputVersion && it.eventId == queue?.occurrence?.eventId
     }
     val duration get() = (actual?.duration?.takeIf { it > 0.0 } ?: queue?.current?.duration ?: 0.0).coerceAtLeast(0.0)

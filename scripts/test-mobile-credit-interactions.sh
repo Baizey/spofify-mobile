@@ -44,8 +44,9 @@ mkdir -p "$outputs"
 # Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
 runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
+lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -71,6 +72,27 @@ fi
 for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
+
+# Use the actual Android configuration on this disposable emulator, not a local-density override.
+"$adb" -s "$serial" shell wm size 640x1140
+"$adb" -s "$serial" shell wm density 320
+run_lyrics_case() {
+    local scale=$1 method=$2 render=$3 status=0
+    "$adb" -s "$serial" shell settings put system font_scale "$scale"
+    "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
+        | tee "$outputs/${render%.png}-instrumentation.txt" || status=$?
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/${render%.png}-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/${render%.png}-logcat.txt"
+        return 1
+    fi
+    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
+    test -s "$outputs/$render"
+}
+run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause lyrics-compact-320dp.png
+run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast lyrics-compact-320dp-large.png
+"$adb" -s "$serial" shell settings put system font_scale 1.0
+"$adb" -s "$serial" shell wm density reset
+"$adb" -s "$serial" shell wm size reset
 
 # Fresh debug-app data, exact test selector, and an explicit result marker; a skipped test is not a pass.
 "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
