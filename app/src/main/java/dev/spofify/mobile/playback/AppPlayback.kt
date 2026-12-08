@@ -104,4 +104,19 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     val error get() = playbackFailureNotice(view.playback?.error)
     val gestureContext get() = PlaybackGestureContext(view.sessionId, view.connectionId, view.snapshot?.outputVersion,
         view.offline, view.localOutput, queue?.occurrence?.eventId, queue?.current?.key)
+
+    /** Source, output, and occurrence identity; independent of play/pause and clock samples. */
+    fun trackContentBinding(trackKey: Long): String =
+        "${view.sessionId}:${view.connectionId}:${view.established}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:" +
+            "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
+
+    /** Server content tied to a shared visit must not follow a retained private output. */
+    fun sharedTrackSelection(): PlayerTrackSelection? {
+        if (!onlineReady || view.isolatedOutput || view.transferPending || view.snapshot?.transfer != null) return null
+        val selection = trackSelection() ?: return null
+        val visit = queue?.occurrence ?: return null
+        return selection.takeIf {
+            visit.eventId.isNotBlank() && visit.key == it.track.key && visit.trackId == it.track.id
+        }
+    }
 }

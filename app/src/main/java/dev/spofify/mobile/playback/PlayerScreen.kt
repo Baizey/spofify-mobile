@@ -48,16 +48,21 @@ import kotlin.math.max
 
 internal data class PlayerTrackSelection(val track: PlaybackTrack, val binding: String, val occurrenceId: String?) {
     fun creditReturn(place: PlayerCreditPlace): PlayerCreditReturn? = occurrenceId?.takeIf(String::isNotBlank)?.let {
-        PlayerCreditReturn(it, track.id, place)
+        PlayerCreditReturn(it, track.id, place, binding)
     }
 }
 
 internal enum class PlayerCreditPlace { NOW_PLAYING, QUEUE, LYRICS }
 
 /** Saved with the destination entry, from the player selection that rendered the credit. */
-internal data class PlayerCreditReturn(val occurrenceId: String, val trackId: String, val place: PlayerCreditPlace) : Serializable {
-    fun placeFor(selection: PlayerTrackSelection?): PlayerCreditPlace? =
-        place.takeIf { selection?.occurrenceId == occurrenceId && selection.track.id == trackId }
+internal data class PlayerCreditReturn(
+    val occurrenceId: String, val trackId: String, val place: PlayerCreditPlace, val binding: String,
+) : Serializable {
+    fun placeFor(selection: PlayerTrackSelection?): PlayerCreditPlace? {
+        if (selection == null || selection.occurrenceId != occurrenceId || selection.track.id != trackId) return null
+        // The player root remains a safe destination; only the content-bound panel expires.
+        return if (place == PlayerCreditPlace.LYRICS && binding != selection.binding) PlayerCreditPlace.NOW_PLAYING else place
+    }
 }
 
 internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
