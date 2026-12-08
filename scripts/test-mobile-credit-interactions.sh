@@ -82,12 +82,17 @@ run_lyrics_case() {
     "$adb" -s "$serial" shell settings put system font_scale "$scale"
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
         | tee "$outputs/$prefix-instrumentation.txt" || status=$?
+    # Keep any frames rendered before a failed assertion; passing cases still require every frame.
+    for render in "$@"; do
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
+        fi
+    done
     if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/$prefix-instrumentation.txt"; then
         "$adb" -s "$serial" logcat -d -t 200 > "$outputs/$prefix-logcat.txt"
         return 1
     fi
     for render in "$@"; do
-        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
         test -s "$outputs/$render"
     done
 }

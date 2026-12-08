@@ -1,6 +1,7 @@
 package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
+import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -274,6 +275,7 @@ class LyricsTimelineTest {
         try {
             val first = "−21.1 LUFS"
             compose.waitUntilExactlyOneExists(hasText(first), 5_000)
+            save("loudness-compact-320dp-measured.png")
             val level = label(first).assertIsDisplayed().assert(hasClickAction().not())
             val title = label("Night Drive").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
             val artist = label("Halcyon Avenue").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
@@ -281,13 +283,7 @@ class LyricsTimelineTest {
             assertEquals(title.left, levelBounds.left, 1f)
             assertEquals(artist.left, levelBounds.left, 1f)
             assertTrue(title.bottom <= artist.top && artist.bottom <= levelBounds.top)
-            val layouts = mutableListOf<TextLayoutResult>()
-            level.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val layout = layouts.single()
-            assertEquals(1, layout.lineCount)
-            assertFalse(layout.hasVisualOverflow)
-            assertEquals(first.length, layout.getLineEnd(0, visibleEnd = true))
-            save("loudness-compact-320dp-measured.png")
+            assertLoudnessFits(level, first)
 
             visit(2)
             compose.waitUntil(5_000) { lateStarted.isCompleted }
@@ -302,13 +298,44 @@ class LyricsTimelineTest {
 
             visit(4)
             compose.waitUntilExactlyOneExists(hasText("−15.0 LUFS"), 5_000)
-            label("−15.0 LUFS").assertIsDisplayed()
+            assertLoudnessFits(label("−15.0 LUFS").assertIsDisplayed(), "−15.0 LUFS")
             label(first).assertDoesNotExist()
             label("−31.4 LUFS").assertDoesNotExist()
             assertNoCommands()
         } finally {
             lateReply.complete(Unit)
         }
+    }
+
+    private fun assertLoudnessFits(label: SemanticsNodeInteraction, text: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        val glyphs = text.indices.map(layout::getBoundingBox)
+        val lineLeft = layout.getLineLeft(0)
+        val lineRight = layout.getLineRight(0)
+        val clipped = label.getBoundsInRoot()
+        val full = label.getUnclippedBoundsInRoot()
+        val diagnostics = "text=$text, didOverflowWidth=${layout.didOverflowWidth}, " +
+            "didOverflowHeight=${layout.didOverflowHeight}, size=${layout.size}px, constraints=${layout.layoutInput.constraints}, " +
+            "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}px, " +
+            "lineX=[$lineLeft,$lineRight]px, firstGlyph=${glyphs.first()}, lastGlyph=${glyphs.last()}, " +
+            "viewportDp=$clipped, fullNodeDp=$full"
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("loudness_layout", diagnostics)
+        })
+        assertEquals(diagnostics, 1, layout.lineCount)
+        assertEquals(diagnostics, text.length, layout.getLineEnd(0, visibleEnd = true))
+        assertFalse(diagnostics, layout.didOverflowHeight)
+        // Plain Text semantics rebuild a MultiParagraph at the parent's max width
+        // but retain the actual shrink-wrapped size. Compare laid-out text, not that width.
+        val tolerance = 0.5f // Pixel rounding only.
+        assertTrue(diagnostics, lineLeft >= -tolerance && lineRight <= layout.size.width + tolerance)
+        assertTrue(diagnostics, glyphs.all {
+            it.left >= -tolerance && it.top >= -tolerance &&
+                it.right <= layout.size.width + tolerance && it.bottom <= layout.size.height + tolerance
+        })
+        assertEquals(diagnostics, full, clipped)
     }
 
     private fun startPlayback(expectedScale: Float) {
