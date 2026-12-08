@@ -1,5 +1,7 @@
 package dev.spofify.mobile.core.content
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,6 +27,40 @@ class TrackContentParserTest {
         assertEquals("source-a", ready.sourceGeneration)
         assertEquals("product-a", ready.productVersion)
         assertEquals(listOf(0, 0, 0, 0), waveform(WAVEFORM.replace("[0,128,255,64]", "[0,0,0,0]")).bins)
+    }
+
+    @Test fun integratedLoudnessIsOptionalFiniteAndOnlyOnReady() {
+        fun withLoudness(raw: String) = waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLufs\":$raw}")
+        val legacy = waveform()
+        assertNull(legacy.integratedLoudnessLufs)
+        listOf("-12.4" to -12.4, "0" to 0.0, "-70" to -70.0).forEach { (raw, expected) ->
+            val measured = withLoudness(raw)
+            assertEquals(expected, measured.integratedLoudnessLufs!!, 0.0)
+            assertEquals(legacy, measured.copy(integratedLoudnessLufs = null))
+        }
+        listOf("null", "\"-12.4\"", "true", "[0]", "1e999", "NaN", "-70.1", "0,\"integratedLoudnessLufs\":-12.4")
+            .forEach { raw -> rejected { withLoudness(raw) } }
+        rejected { waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLUFS\":-12.4}") }
+    }
+
+    @Test fun exactGoWaveformWirePairKeepsEnvelopeAndAddsOnlyOptionalLoudness() {
+        fun read(file: String): ByteArray = requireNotNull(javaClass.getResourceAsStream("/waveform-wire/$file")) {
+            "Missing captured Go waveform fixture $file"
+        }.use { it.readBytes() }
+        val preBody = read("pre.json")
+        val postBody = read("post.json")
+        val pre = TrackContentParser.waveform(preBody, "tone")
+        val post = TrackContentParser.waveform(postBody, "tone")
+        assertEquals(WaveformState.READY, pre.state)
+        assertEquals(2048, pre.bins.size)
+        assertNull(pre.integratedLoudnessLufs)
+        assertEquals(-21.1, requireNotNull(post.integratedLoudnessLufs), 0.0)
+        // Independent synthetic publications generate different opaque source tokens.
+        assertEquals(pre.copy(sourceGeneration = post.sourceGeneration), post.copy(integratedLoudnessLufs = null))
+        val preWire = Json.parseToJsonElement(preBody.decodeToString()).jsonObject
+        val postWire = Json.parseToJsonElement(postBody.decodeToString()).jsonObject
+        assertFalse(preWire.containsKey("integratedLoudnessLufs"))
+        assertEquals(preWire - "sourceGeneration", postWire - "sourceGeneration" - "integratedLoudnessLufs")
     }
 
     @Test fun durationToleranceUsesLargerOfQuarterSecondAndOneBinAndRejectsUnknownDurations() {
@@ -85,6 +121,7 @@ class TrackContentParserTest {
             assertEquals(state, waveform(body).state)
             rejected { waveform(body.dropLast(1) + ",\"bins\":[]}") }
             rejected { waveform(body.dropLast(1) + ",\"durationSeconds\":null}") }
+            rejected { waveform(body.dropLast(1) + ",\"integratedLoudnessLufs\":-12.4}") }
         }
     }
 

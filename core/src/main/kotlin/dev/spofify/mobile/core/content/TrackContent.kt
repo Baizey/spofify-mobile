@@ -19,6 +19,7 @@ data class TrackWaveform(
     val channels: Int? = null,
     val durationSeconds: Double? = null,
     val bins: List<Int> = emptyList(),
+    val integratedLoudnessLufs: Double? = null,
 ) {
     /** Use only for the current occurrence's version-pinned response; null preserves ordinary seek. */
     fun waveformForDuration(actualSeconds: Double): TrackWaveform? {

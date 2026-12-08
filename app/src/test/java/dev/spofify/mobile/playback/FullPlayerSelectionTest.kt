@@ -1,5 +1,7 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.content.TrackWaveform
+import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.TrackRowCue
 import org.junit.Assert.*
@@ -29,6 +31,8 @@ class FullPlayerSelectionTest {
         assertNotEquals(initial?.binding, withSnapshot(snapshot.copy(state = rerun))?.binding)
         assertNotEquals(initial?.binding, withSnapshot(snapshot.copy(outputVersion = 2))?.binding)
         assertNotEquals(initial?.binding, withSnapshot(snapshot.copy(selectedDeviceId = "other device"))?.binding)
+        assertNotEquals(initial?.binding, PlayerPresentation(view.copy(isolatedOutput = true)).trackSelection()?.binding)
+        assertNotEquals(initial?.binding, PlayerPresentation(view.copy(established = view.established + 1)).trackSelection()?.binding)
         assertNull(withSnapshot(snapshot.copy(state = PlaybackQueueState())))
     }
 
@@ -48,6 +52,81 @@ class FullPlayerSelectionTest {
         }
         assertNull(selected.copy(occurrenceId = null).creditReturn(PlayerCreditPlace.QUEUE))
         assertNull(selected.copy(occurrenceId = " ").creditReturn(PlayerCreditPlace.LYRICS))
+    }
+
+    @Test fun creditBackKeepsSafeDestinationsButDoesNotReopenLyricsAcrossContentRebind() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot)
+        val before = requireNotNull(PlayerPresentation(view).trackSelection())
+        val rebound = listOf(
+            view.copy(connectionId = "new connection"),
+            view.copy(snapshot = snapshot.copy(outputVersion = 2, selectedDeviceId = "remote")),
+            view.copy(isolatedOutput = true),
+        ).map { requireNotNull(PlayerPresentation(it).trackSelection()) }
+        for (next in rebound) {
+            assertEquals(before.track.key, next.track.key)
+            assertEquals(before.occurrenceId, next.occurrenceId)
+            assertNotEquals(before.binding, next.binding)
+            for (place in PlayerCreditPlace.entries) {
+                val expected = if (place == PlayerCreditPlace.LYRICS) PlayerCreditPlace.NOW_PLAYING else place
+                assertEquals(expected, before.creditReturn(place)?.placeFor(next))
+            }
+        }
+    }
+
+    @Test fun retainedPrivateOutputCannotShowServerLoudnessEvenAfterTheContentRebinds() {
+        val view = view().copy(localOutput = true, localDecodedDurationSeconds = 60.0)
+        val shared = PlayerPresentation(view)
+        val isolated = PlayerPresentation(view.copy(isolatedOutput = true))
+        val previous = measuredContent(shared)
+        val renewed = measuredContent(isolated)
+        assertTrue(isolated.onlineReady)
+        assertNotEquals(previous.binding, renewed.binding)
+        assertEquals("−21.1 LUFS", shared.currentLoudnessLabel(previous))
+        assertNull(isolated.currentLoudnessLabel(previous))
+        assertNull(isolated.currentLoudnessLabel(renewed))
+    }
+
+    @Test fun remoteLoudnessUsesCatalogDurationRatherThanAClaimedDecodedOrReportedDuration() {
+        val view = view()
+        val report = requireNotNull(view.playback)
+        val remote = PlayerPresentation(view.copy(playback = report.copy(duration = 90.0)))
+        assertEquals("−21.1 LUFS", remote.currentLoudnessLabel(measuredContent(remote)))
+        val snapshot = requireNotNull(view.snapshot)
+        val track = requireNotNull(snapshot.state.current).copy(duration = 90.0)
+        val mismatch = PlayerPresentation(view.copy(localDecodedDurationSeconds = 60.0,
+            snapshot = snapshot.copy(state = snapshot.state.copy(queue = listOf(track)))))
+        assertNull(mismatch.currentLoudnessLabel(measuredContent(mismatch)))
+    }
+
+    @Test fun sharedLocalLoudnessRequiresMatchingDecodedDurationAndExactVisit() {
+        val view = view().copy(localOutput = true)
+        for (duration in listOf(null, 90.0, Double.NaN, 0.0, 60.0)) {
+            val local = PlayerPresentation(view.copy(localDecodedDurationSeconds = duration))
+            assertEquals(if (duration == 60.0) "−21.1 LUFS" else null,
+                local.currentLoudnessLabel(measuredContent(local)))
+        }
+        val snapshot = requireNotNull(view.snapshot)
+        val visit = requireNotNull(snapshot.state.occurrence)
+        val good = PlayerPresentation(view.copy(localDecodedDurationSeconds = 60.0))
+        val catalogMismatch = good.copy(view = good.view.copy(snapshot = snapshot.copy(
+            state = snapshot.state.copy(queue = listOf(requireNotNull(snapshot.state.current).copy(duration = 90.0))))))
+        assertEquals("−21.1 LUFS", catalogMismatch.currentLoudnessLabel(measuredContent(catalogMismatch)))
+        val otherVisit = good.copy(view = good.view.copy(snapshot = snapshot.copy(
+            state = snapshot.state.copy(occurrence = visit.copy(eventId = "repeated")))))
+        assertNull(otherVisit.currentLoudnessLabel(measuredContent(good)))
+        for (badVisit in listOf(null, visit.copy(trackId = "wrong"), visit.copy(key = 2))) {
+            val bad = good.copy(view = good.view.copy(snapshot = snapshot.copy(state = snapshot.state.copy(occurrence = badVisit))))
+            assertNull(bad.currentLoudnessLabel(measuredContent(bad)))
+        }
+    }
+
+    private fun measuredContent(player: PlayerPresentation): TrackContentState {
+        val selected = requireNotNull(player.trackSelection())
+        return TrackContentState(selected.track.id, selected.binding,
+            waveform = TrackWaveform(selected.track.id, WaveformState.READY, "synthetic", "product",
+                "peak-u8-two-pass-v1-half-up", frames = 60_000, sampleRate = 1000,
+                channels = 1, durationSeconds = 60.0, bins = List(2048) { 24 }, integratedLoudnessLufs = -21.1))
     }
 
     @Test fun oldSeekContextCannotCrossRebindModeOrRepeatedVisit() {

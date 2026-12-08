@@ -25,10 +25,14 @@ class LyricTimelineTest {
         val player = playback()
         val visit = requireNotNull(player.lyricVisit())
         val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
-        fun seek(index: Int, p: PlayerPresentation = player): Double? {
-            val expected = visit.copy(context = visit.context.copy(localOutput = p.view.localOutput))
-            return LyricSeek(expected, "track", 7, lyrics, index).secondsIfCurrent(p, content)
-        }
+        fun seek(index: Int, p: PlayerPresentation = player): Double? =
+            LyricSeek(visit, "track", 7, lyrics, index).secondsIfCurrent(p, content)
+
+        val local = playback(local = true, decoded = 1.5)
+        val localVisit = requireNotNull(local.lyricVisit())
+        val localContent = content.copy(binding = localVisit.binding)
+        val localTarget = LyricSeek(localVisit, "track", 7, lyrics, 0)
+        fun localSeek(p: PlayerPresentation = local): Double? = localTarget.secondsIfCurrent(p, localContent)
         assertEquals(1.25, seek(1))
         assertNull(seek(2)) // Clearing marker.
         assertNull(seek(3)) // Exact-duration marker never seeks to EOF.
@@ -38,10 +42,14 @@ class LyricTimelineTest {
         assertNull(seek(3, playback(duration = 41.0)))
         assertEquals(1.25, seek(0, playback(duration = 1.2504))) // Still strictly before the fractional endpoint.
         assertNull(seek(0, playback(duration = 1.25)))
-        assertNull(seek(0, playback(local = true, decoded = 1.25)))
-        assertEquals(1.25, seek(0, playback(local = true, decoded = 1.5)))
-        assertNull(seek(0, playback(duration = 1.25, local = true, decoded = 60.0)))
-        assertNull(seek(0, playback(local = true))) // No current decoder proof; no catalog fallback on owner.
+        assertEquals(visit.context.occurrence, localVisit.context.occurrence)
+        assertNotEquals(visit.binding, localVisit.binding)
+        assertNull(seek(0, local))
+        assertNull(localTarget.secondsIfCurrent(local, content)) // Old output's content, even with a current target.
+        assertNull(localSeek(playback(local = true, decoded = 1.25)))
+        assertEquals(1.25, localSeek())
+        assertNull(localSeek(playback(duration = 1.25, local = true, decoded = 60.0)))
+        assertNull(localSeek(playback(local = true))) // No current decoder proof; no catalog fallback on owner.
         assertNull(seek(0, playback(loading = true)))
         assertNull(seek(0, player.copy(view = player.view.copy(isolatedOutput = true))))
         assertNull(seek(0, player.copy(view = player.view.copy(transferPending = true))))
