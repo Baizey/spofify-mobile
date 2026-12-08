@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.scrollToIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.spofify.mobile.core.content.LyricLine
@@ -67,10 +69,11 @@ private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic, onDis
         }
         Column(Modifier.weight(1f)) {
             Text(track.name, Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 18.sp),
+                fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (track.artists.isNotEmpty()) MusicCredits(track.artistCredits(), onNavigate,
-                maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                maxLines = 1, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.SansSerif))
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -119,9 +122,7 @@ internal fun PlayerLyricsSheet(
                                 renderedVisit?.takeIf { line.text.isNotBlank() && line.startMs < durationMs }
                                     ?.let { LyricSeek(it, track.id, bound.lyricsRead, lyrics, i) }
                             }, seek = { target, activate ->
-                                val seconds = if (owner.active) target.secondsIfCurrent(controller.presentation, liveContent()) else null
-                                if (activate && seconds != null) controller.seek(target.visit.context, seconds)
-                                seconds != null
+                                owner.active && controller.lyricSeek(target, liveContent(), activate)
                             }, modifier = Modifier.weight(1f).fillMaxWidth())
                         }
                     }
@@ -189,7 +190,7 @@ private fun LyricsViewport(
                 }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
                 if (lyrics.state == LyricsState.PLAIN) item("plain") {
                     Text(lyrics.plainText, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        style = lyricBodyStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else itemsIndexed(lyrics.lines, key = { i, _ -> i }) { i, line ->
                     val target = seekTarget(i, line)
                     val tap = if (target != null) Modifier.lyricTap(target,
@@ -215,19 +216,20 @@ private suspend fun LazyListState.centerLyric(index: Int) {
 
 @Composable
 private fun LyricsFollowRail(following: Boolean, onResume: () -> Unit) {
-    val style = MaterialTheme.typography.labelLarge
+    val style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.SansSerif)
     val height = maxOf(48.dp, with(LocalDensity.current) { style.lineHeight.toDp() } + 16.dp)
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterEnd) {
         if (following) Row(Modifier.padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FollowDot()
-            Text("Following", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Following", style = style, fontWeight = FontWeight.Normal, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else FilledTonalButton(onResume, Modifier.fillMaxHeight(), shape = SpofifySurfaces.control,
+            colors = ButtonDefaults.filledTonalButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             contentPadding = PaddingValues(horizontal = 12.dp)) {
             FollowDot(target = true)
             Spacer(Modifier.width(6.dp))
-            Text("Current line", maxLines = 1, style = style)
+            Text("Current line", maxLines = 1, style = style, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -267,11 +269,16 @@ private fun LyricRow(line: LyricLine, timed: Boolean, active: Boolean, gutter: D
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
             Spacer(Modifier.width(19.dp))
         }
-        Text(line.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+        Text(line.text, Modifier.weight(1f), style = lyricBodyStyle(),
             color = if (active) colors.onSurface else colors.onSurfaceVariant,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
     }
 }
+
+@Composable
+private fun lyricBodyStyle() = MaterialTheme.typography.bodyLarge.copy(
+    fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 20.sp,
+)
 
 /** A press binds exactly one rendered row, before any scroll, and rechecks its live fences on release. */
 @Composable

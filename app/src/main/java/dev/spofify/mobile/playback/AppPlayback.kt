@@ -35,8 +35,15 @@ internal class AppPlayback(val controller: AccountChannel,
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
-    fun seek(expected: PlaybackGestureContext, seconds: Double) {
-        if (presentation.gestureContext == expected && presentation.ready) seek(seconds)
+    fun seek(expected: PlaybackGestureContext, seconds: Double): Boolean {
+        val currentPresentation = presentation
+        return currentPresentation.gestureContext == expected && currentPresentation.ready && dispatch { seek(seconds) } == true
+    }
+
+    fun lyricSeek(target: LyricSeek, content: TrackContentState?, activate: Boolean): Boolean {
+        if (!current()) return false
+        val seconds = target.secondsIfCurrent(presentation, content) ?: return false
+        return !activate || seek(target.visit.context, seconds)
     }
     fun jump(key: Long) { dispatch { jump(key) } }
     fun remove(key: Long) { dispatch { remove(key) } }

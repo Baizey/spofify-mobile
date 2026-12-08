@@ -4,9 +4,17 @@ import dev.spofify.mobile.core.content.LyricLine
 import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.playback.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LyricTimelineTest {
     private val first = PlaybackTrack("track", "Night Drive", emptyList(), "", "", 42.0, 1, 1, "low")
     private val second = first.copy(key = 2, order = 2)
@@ -52,6 +60,65 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, content.copy(loadingLyrics = true)))
         assertNull(seek.secondsIfCurrent(player, content.copy(lyricsRead = 8)))
         assertNull(seek.secondsIfCurrent(player, null))
+    }
+
+    @Test fun exactPausedSeekDispatchesOnceAndNeverStartsAudio() = runTest {
+        val frames = Channel<String>(Channel.UNLIMITED)
+        val commands = mutableListOf<JsonObject>()
+        val socket = object : PlaybackConnection {
+            override val isOpen get() = true
+            override val messages = frames.receiveAsFlow()
+            override fun send(text: String): Boolean {
+                val message = Json.parseToJsonElement(text).jsonObject
+                if (message["type"]?.jsonPrimitive?.content == "command") commands += message
+                return true
+            }
+            override fun close() { frames.close() }
+        }
+        val executions = mutableListOf<Pair<Double, Boolean>>()
+        val audio = object : AudioExecutor {
+            override val observations = emptyFlow<AudioObservation>()
+            private var facts = AudioFacts()
+            override fun facts() = facts
+            override fun pause() { facts = facts.copy(isPlaying = false) }
+            override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("not used")
+            override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+                desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
+                if (!isAuthorized()) return AudioResult.REJECTED
+                executions += elapsed to desiredPlaying
+                facts = AudioFacts(binding, elapsed, 120.0, isPlaying = desiredPlaying)
+                return AudioResult.OK
+            }
+        }
+        val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, audio, backgroundScope)
+        var accountCurrent = true
+        val app = AppPlayback(channel) { accountCurrent }
+        try {
+            channel.connect("Phone", "phone")
+            frames.trySend(accountSnapshot("socket", true).replace("\"desiredPlaying\":true", "\"desiredPlaying\":false")).getOrThrow()
+            runCurrent()
+            val visit = requireNotNull(app.presentation.lyricVisit())
+            val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
+            val target = LyricSeek(visit, "track", 7, lyrics, 0)
+            assertFalse(app.lyricSeek(target, content.copy(lyricsRead = 8), activate = true))
+            accountCurrent = false
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            accountCurrent = true
+            assertTrue(app.lyricSeek(target, content, activate = false))
+            assertTrue(commands.isEmpty())
+            assertTrue(app.lyricSeek(target, content, activate = true))
+            val command = commands.single()
+            assertEquals(Json.parseToJsonElement("""{"type":"seek","positionMs":1250}"""), command["action"])
+            assertEquals(Json.parseToJsonElement("""{"sessionId":"room","generation":1,"revision":1,"occurrence":"visit","key":1}"""), command["basis"])
+            val execute = """{"type":"execute","generation":1,"revision":1,"command":$command}"""
+            repeat(2) { frames.trySend(execute).getOrThrow(); runCurrent() }
+            assertEquals(listOf(0.0 to false, 1.25 to false), executions)
+            assertFalse(app.presentation.wantsPause)
+            assertFalse(app.presentation.isPlaying)
+            assertEquals(1, commands.size)
+        } finally {
+            channel.close()
+        }
     }
 
     @Test fun followsByMeasuredRowHeightAndShowsLeadingTextForOversizeRows() {
