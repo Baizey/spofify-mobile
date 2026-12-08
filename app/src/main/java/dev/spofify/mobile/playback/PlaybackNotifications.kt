@@ -19,6 +19,7 @@ import dev.spofify.mobile.R
 internal class PlaybackNotifications(
     private val service: PlaybackService,
     private val controlToken: (MediaSession) -> String,
+    private val notificationBuilt: () -> Unit,
     private val artworkLoaded: (MediaSession) -> Unit,
     private val delegate: MediaNotification.Provider = DefaultMediaNotificationProvider.Builder(service).build().apply {
         setSmallIcon(R.drawable.ic_spofify_mark)
@@ -29,7 +30,7 @@ internal class PlaybackNotifications(
         mediaButtonPreferences: ImmutableList<CommandButton>,
         actionFactory: MediaNotification.ActionFactory,
         callback: MediaNotification.Provider.Callback,
-    ): MediaNotification = build(session, mediaButtonPreferences, actionFactory)
+    ): MediaNotification = build(session, mediaButtonPreferences, actionFactory).also { notificationBuilt() }
 
     // The default provider builds a real MediaStyle notification with the platform session token,
     // reading the session's player directly (no notification controller or timeline mirror).

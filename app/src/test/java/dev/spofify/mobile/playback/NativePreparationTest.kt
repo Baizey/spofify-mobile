@@ -3,6 +3,7 @@ package dev.spofify.mobile.playback
 import androidx.media3.common.Player
 import dev.spofify.mobile.core.playback.AudioBinding
 import dev.spofify.mobile.core.playback.AudioResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
@@ -37,6 +38,44 @@ class NativePreparationTest {
         assertEquals(AudioResult.OK, start.await())
         assertTrue(mediaForeground)
         assertEquals(1, promotions)
+    }
+
+    @Test fun terminalPreparationCancelsItsDelayedBindAndDoesNotWaitForAdmissionTimeout() = runTest {
+        for (error in listOf(false, true)) {
+            val load = preparation(120_000, play = true)
+            val promotion = CompletableDeferred<Boolean>()
+            var activeTicket: CompletableDeferred<Boolean>? = null
+            var played = false
+            val start = async {
+                load.awaitWithAdmission({ load.result.await() }) {
+                    activeTicket = promotion
+                    try {
+                        if (awaitPlaybackServiceAdmission(promotion) { activeTicket === promotion }) {
+                            played = true
+                            AudioResult.OK
+                        } else AudioResult.BLOCKED
+                    } finally {
+                        if (activeTicket === promotion) activeTicket = null
+                    }
+                }
+            }
+            runCurrent()
+            assertSame(promotion, activeTicket)
+            assertFalse(start.isCompleted)
+            val now = testScheduler.currentTime
+            load.observe(if (error) Player.STATE_IDLE else Player.STATE_ENDED, error, 120_000)
+            runCurrent()
+            assertTrue("terminal result must not await the service timeout", start.isCompleted)
+            assertEquals(now, testScheduler.currentTime)
+            assertEquals(if (error) AudioResult.MEDIA else AudioResult.OK, start.await())
+            assertNull(activeTicket)
+            val replacement = CompletableDeferred<Boolean>()
+            activeTicket = replacement
+            promotion.complete(true) // Delayed bind acknowledgment no longer belongs to this play.
+            runCurrent()
+            assertFalse(played)
+            assertSame(replacement, activeTicket)
+        }
     }
 
     @Test fun rejectedOrRefusedAdmissionDoesNotWaitForReadiness() = runTest {

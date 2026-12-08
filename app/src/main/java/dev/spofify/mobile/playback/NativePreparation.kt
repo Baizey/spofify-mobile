@@ -4,6 +4,10 @@ import androidx.media3.common.Player
 import dev.spofify.mobile.core.playback.AudioBinding
 import dev.spofify.mobile.core.playback.AudioResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 
 /** One pending native setup; a later generation must never complete its predecessor. */
 internal class NativePreparation(
@@ -28,15 +32,32 @@ internal class NativePreparation(
         else -> null
     }
 
-    suspend fun awaitWithAdmission(awaitPrepared: suspend () -> AudioResult, admit: suspend () -> AudioResult): AudioResult {
-        // Waiting for READY can outlive the Activity's foreground-start allowance. Protect
-        // this exact requested load without setting playWhenReady before Android admits it.
-        if (playRequested) {
-            val permission = admit()
-            if (permission != AudioResult.OK) return permission
-        }
-        return awaitPrepared()
+    private val terminal = CompletableDeferred<AudioResult>()
+
+    fun observe(state: Int, hasError: Boolean, durationMs: Long): AudioResult? = outcome(state, hasError, durationMs)?.also {
+        // READY is not terminal. Media may reach EOF while a service bind is still in flight.
+        if (hasError || state == Player.STATE_ENDED) terminal.complete(it)
+        result.complete(it)
     }
+
+    suspend fun awaitWithAdmission(awaitPrepared: suspend () -> AudioResult, admit: suspend () -> AudioResult): AudioResult =
+        coroutineScope {
+            if (!playRequested) return@coroutineScope awaitPrepared()
+            if (terminal.isCompleted) return@coroutineScope terminal.await()
+            // Request foreground before READY. A real terminal state wins over a delayed bind;
+            // cancel and join its exact admission so it cannot promote after this load finishes.
+            val admission = async(start = CoroutineStart.UNDISPATCHED) { admit() }
+            try {
+                val admitted = select {
+                    terminal.onAwait { it }
+                    admission.onAwait { it }
+                }
+                if (terminal.isCompleted) terminal.await()
+                else if (admitted == AudioResult.OK) awaitPrepared() else admitted
+            } finally {
+                admission.cancel()
+            }
+        }
 
     fun reportsNativeEnd(state: Int, hasError: Boolean, durationMs: Long): Boolean =
         playRequested && state == Player.STATE_ENDED && outcome(state, hasError, durationMs) == AudioResult.OK
