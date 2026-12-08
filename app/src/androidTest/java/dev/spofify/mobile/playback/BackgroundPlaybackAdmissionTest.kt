@@ -22,6 +22,8 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -71,15 +73,17 @@ class BackgroundPlaybackAdmissionTest {
                     app.sessions.signIn("http://127.0.0.1:${server.port}", "synthetic", "synthetic")
                     signedIn = true
                 }
-                await("synthetic playback socket READY") {
+                val diagnostics = { describe(origin) }
+                await("synthetic authentication", diagnostics) { app.sessions.state.value is AuthState.Authenticated }
+                await("synthetic playback socket READY", diagnostics) {
                     val view = app.playback.current?.view
                     view?.connection == PlaybackConnectionState.READY && view.localOutput
                 }
                 main {
                     assertTrue(requireNotNull(app.playback.current?.target?.value).playTrack(PlaybackTrackReference(TRACK)))
                 }
-                assertTrue("actual WAV open must arrive and remain held", origin.audioRequested.await(5, SECONDS))
-                if (expectEarly) await("media foreground while source is held", ::isMediaForeground)
+                if (!origin.audioRequested.await(5, SECONDS)) fail("Actual WAV open did not arrive (${main(diagnostics)})")
+                if (expectEarly) await("media foreground while source is held", diagnostics, ::isMediaForeground)
                 assertHeldSource()
                 // Input is on the isolated hosted emulator via instrumentation, never a host device.
                 ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"))
@@ -89,13 +93,14 @@ class BackgroundPlaybackAdmissionTest {
                 assertEquals("framework foreground while backgrounded before source release", expectEarly, isMediaForeground())
                 origin.releaseAudio.countDown()
                 if (expectEarly) {
-                    await("real Media3 playback advances in background") {
+                    await("real Media3 playback advances in background", diagnostics) {
                         val player = app.playback.current?.audio?.player ?: return@await false
                         player.isPlaying && player.currentPosition >= 250 && isMediaForeground()
                     }
                 }
                 instrumentation.sendStatus(2, Bundle().apply {
                     putString("background_playback_admission", if (expectEarly) "held-fgs-and-advanced" else "baseline-held-no-fgs")
+                    putString("background_playback_fixture", main(diagnostics))
                 })
             } finally {
                 origin.releaseAudio.countDown()
@@ -123,46 +128,86 @@ class BackgroundPlaybackAdmissionTest {
 
     private fun <T> main(block: () -> T): T = FutureTask<T> { block() }.also(instrumentation::runOnMainSync).get()
 
-    private fun await(label: String, condition: () -> Boolean) {
+    private fun describe(fixture: Fixture): String {
+        val auth = when (val state = app.sessions.state.value) {
+            AuthState.Starting -> "starting"
+            AuthState.SigningIn -> "signing-in"
+            AuthState.Validating -> "validating"
+            is AuthState.SignedOut -> "signed-out/${state.notice}"
+            is AuthState.Unavailable -> "unavailable/${state.notice}"
+            is AuthState.Authenticated -> "authenticated/${state.notice}"
+        }
+        val binding = app.playback.current?.view
+        return "auth=$auth binding=${binding?.connection ?: "absent"} local=${binding?.localOutput} ${fixture.counts()}"
+    }
+
+    private fun await(label: String, describe: () -> String = { "no details" }, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 5_000
         do {
             if (main(condition)) return
             SystemClock.sleep(20)
         } while (SystemClock.uptimeMillis() < deadline)
-        fail("Timed out waiting for $label")
+        fail("Timed out waiting for $label (${main(describe)})")
     }
 
     private class Fixture : Dispatcher() {
+        // Report only allowlisted route counts and frame phases: no raw paths, headers, IDs, or payloads.
+        private enum class Route(val path: String?) {
+            LOGIN("/api/auth/login"), SESSION("/api/auth/session"), LOGOUT("/api/auth/logout"),
+            CONNECT("/api/me/player/connect"), SOCKET("/api/me/player/socket"), WAV("/api/library/tracks/$TRACK/audio"), OTHER(null),
+        }
+        private val requests = AtomicIntegerArray(Route.entries.size)
+        private val hello = AtomicInteger()
+        private val snapshots = AtomicInteger()
+        private val play = AtomicInteger()
+
+        fun counts(): String = Route.entries.joinToString(prefix = "requests[", postfix = "]") {
+            "${it.name.lowercase()}=${requests.get(it.ordinal)}"
+        } + " frames[hello=${hello.get()}, snapshot=${snapshots.get()}, play=${play.get()}]"
+
         val audioRequested = CountDownLatch(1)
         val releaseAudio = CountDownLatch(1)
         private val wav = syntheticWav()
 
-        override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
-            "/api/auth/login" -> json(SESSION).setHeader("Set-Cookie", "spofify_session=synthetic; Path=/; HttpOnly")
-            "/api/auth/session" -> json(SESSION)
-            "/api/auth/logout" -> MockResponse().setResponseCode(204)
-            "/api/me/player/connect" -> json("""{"ticket":"synthetic"}""")
-            "/api/me/player/socket" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    val frame = Json.parseToJsonElement(text).jsonObject
-                    when (frame.getValue("type").jsonPrimitive.content) {
-                        "hello" -> {
-                            val id = frame.getValue("deviceId")
-                            webSocket.send("""{"type":"snapshot","sessionId":"room","connectionId":"fixture","revision":1,"owner":{"generation":1,"deviceId":$id},"devices":[{"deviceId":$id,"name":"Phone","canPlay":true}],"player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},"serverTimeMs":${System.currentTimeMillis()}}""")
-                        }
-                        "command" -> if (frame["action"]?.jsonObject?.get("type")?.jsonPrimitive?.content == "play") {
-                            webSocket.send("""{"type":"state","generation":1,"revision":2,"command":$frame,"delta":$PLAY_DELTA}""")
-                        }
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path?.substringBefore('?')
+            val route = Route.entries.firstOrNull { it.path == path } ?: Route.OTHER
+            requests.incrementAndGet(route.ordinal)
+            return when (route) {
+                Route.LOGIN -> json(SESSION).setHeader("Set-Cookie", COOKIE)
+                Route.SESSION -> json(SESSION)
+                Route.LOGOUT -> MockResponse().setResponseCode(204)
+                Route.CONNECT -> json("""{"ticket":"synthetic"}""")
+                Route.SOCKET -> playbackSocket()
+                Route.WAV -> {
+                    audioRequested.countDown()
+                    if (!releaseAudio.await(12, SECONDS)) MockResponse().setResponseCode(503)
+                    else wavResponse(request)
+                }
+                Route.OTHER -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        private fun playbackSocket() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = Json.parseToJsonElement(text).jsonObject
+                when (frame.getValue("type").jsonPrimitive.content) {
+                    "hello" -> {
+                        hello.incrementAndGet()
+                        val id = frame.getValue("deviceId")
+                        val snapshot = """{"type":"snapshot","sessionId":"room","connectionId":"fixture","revision":1,
+                            "owner":{"generation":1,"deviceId":$id},"devices":[{"deviceId":$id,"name":"Phone","canPlay":true}],
+                            "player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},
+                            "serverTimeMs":${System.currentTimeMillis()}}"""
+                        if (webSocket.send(snapshot)) snapshots.incrementAndGet()
+                    }
+                    "command" -> if (frame["action"]?.jsonObject?.get("type")?.jsonPrimitive?.content == "play") {
+                        play.incrementAndGet()
+                        webSocket.send("""{"type":"state","generation":1,"revision":2,"command":$frame,"delta":$PLAY_DELTA}""")
                     }
                 }
-            })
-            "/api/library/tracks/$TRACK/audio" -> {
-                audioRequested.countDown()
-                if (!releaseAudio.await(12, SECONDS)) MockResponse().setResponseCode(503)
-                else wavResponse(request)
             }
-            else -> MockResponse().setResponseCode(404)
-        }
+        })
 
         private fun wavResponse(request: RecordedRequest): MockResponse {
             val reply = MockResponse().setHeader("Content-Type", "audio/wav").setHeader("ETag", "\"fixture-wav\"")
@@ -180,6 +225,8 @@ class BackgroundPlaybackAdmissionTest {
 
     private companion object {
         const val TRACK = "background-wave"
+        // Received auth cookies need an absolute expiry (as in OkHttpAuthApiTest).
+        const val COOKIE = "spofify_session=synthetic; Path=/; HttpOnly; Max-Age=3600; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
         const val SESSION = """{"accountId":"background-fixture","username":"synthetic","role":"user","csrfToken":"synthetic"}"""
         const val PLAY_DELTA = """{"queue":{"kind":"replace","rows":[{"id":"background-wave","name":"Synthetic WAV","artists":[],"albumId":"fixture","albumName":"Fixture","duration":20,"key":1,"order":1,"intent":"low"}]},"cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
 
