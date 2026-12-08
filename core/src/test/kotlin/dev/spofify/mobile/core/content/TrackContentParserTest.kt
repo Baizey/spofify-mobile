@@ -1,8 +1,8 @@
 package dev.spofify.mobile.core.content
 
-import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class TrackContentParserTest {
@@ -43,19 +43,24 @@ class TrackContentParserTest {
         rejected { waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLUFS\":-12.4}") }
     }
 
-    @Test fun exactGoWaveformWirePairWhenSupplied() {
-        val directory = System.getenv("SPOFIFY_WAVEFORM_WIRE_DIR")
-        assumeTrue("Run with exact pre/post Go response fixtures", directory != null)
-        fun read(file: String) = TrackContentParser.waveform(File(requireNotNull(directory), file).readBytes(), "tone")
-        val pre = read("pre.json")
-        val post = read("post.json")
+    @Test fun exactGoWaveformWirePairKeepsEnvelopeAndAddsOnlyOptionalLoudness() {
+        fun read(file: String): ByteArray = requireNotNull(javaClass.getResourceAsStream("/waveform-wire/$file")) {
+            "Missing captured Go waveform fixture $file"
+        }.use { it.readBytes() }
+        val preBody = read("pre.json")
+        val postBody = read("post.json")
+        val pre = TrackContentParser.waveform(preBody, "tone")
+        val post = TrackContentParser.waveform(postBody, "tone")
+        assertEquals(WaveformState.READY, pre.state)
+        assertEquals(2048, pre.bins.size)
         assertNull(pre.integratedLoudnessLufs)
-        assertEquals(-21.1, post.integratedLoudnessLufs!!, 0.2)
-        assertEquals(pre.bins, post.bins)
-        assertEquals(pre.durationSeconds, post.durationSeconds)
-        assertEquals(pre.channels, post.channels)
-        assertEquals(pre.sampleRate, post.sampleRate)
-        assertEquals(pre.frames, post.frames)
+        assertEquals(-21.1, requireNotNull(post.integratedLoudnessLufs), 0.0)
+        // Independent synthetic publications generate different opaque source tokens.
+        assertEquals(pre.copy(sourceGeneration = post.sourceGeneration), post.copy(integratedLoudnessLufs = null))
+        val preWire = Json.parseToJsonElement(preBody.decodeToString()).jsonObject
+        val postWire = Json.parseToJsonElement(postBody.decodeToString()).jsonObject
+        assertFalse(preWire.containsKey("integratedLoudnessLufs"))
+        assertEquals(preWire - "sourceGeneration", postWire - "sourceGeneration" - "integratedLoudnessLufs")
     }
 
     @Test fun durationToleranceUsesLargerOfQuarterSecondAndOneBinAndRejectsUnknownDurations() {
