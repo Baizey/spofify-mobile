@@ -171,7 +171,7 @@ internal fun PlayerPresentation.outputState(): PlayerOutputState {
 internal fun PlayerOutputButton(state: PlayerOutputState, onClick: () -> Unit) {
     IconButton(onClick, enabled = state.enabled, modifier = Modifier.size(PlayerTouchTarget)) {
         Box(contentAlignment = Alignment.Center) {
-            SpofifyIcon(SpofifyGlyph.Devices,
+            SpofifyIcon(SpofifyGlyph.NeutralOutput,
                 "Playback devices: ${if (state.playing) "playing" else "paused"} on ${state.name}",
                 tint = if (state.remote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.remote) Text("↗", Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp),

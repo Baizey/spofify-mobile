@@ -45,8 +45,9 @@ mkdir -p "$outputs"
 runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
+picker_test=dev.spofify.mobile.playback.DevicePickerTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -72,6 +73,22 @@ fi
 for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
+
+# Verify the real picker on the stock emulator configuration before resizing for lyrics.
+status=0
+"$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test#swappedLabelsRenderKindsAndKeepRenameSeparateFromSelect" "$runner" \
+    | tee "$outputs/device-picker-instrumentation.txt" || status=$?
+picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png)
+for name in "${picker_renders[@]}"; do
+    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+    fi
+done
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/device-picker-instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
+    exit 1
+fi
+for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 
 # Use the actual Android configuration on this disposable emulator, not a local-density override.
 "$adb" -s "$serial" shell wm size 640x1140
