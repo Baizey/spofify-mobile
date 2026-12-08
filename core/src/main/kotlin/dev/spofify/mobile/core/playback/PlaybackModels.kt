@@ -149,7 +149,7 @@ data class PlaybackView(
     val desiredPlaying: Boolean get() = snapshot?.state?.desiredPlaying == true
     /** Loading is cancellable, but a detached remote output can only be resumed. */
     val wantsPause: Boolean get() = desiredPlaying && playback?.error.isNullOrEmpty() &&
-        (localOutput || snapshot?.let { s -> s.devices.any { it.deviceId == s.selectedDeviceId && it.available } } == true)
+        (localOutput || snapshot?.let { s -> s.devices.any { it.deviceId == s.selectedDeviceId && it.available && it.canPlay } } == true)
     val devices: List<PlaybackDevice> get() = snapshot?.devices.orEmpty()
     // Never use desiredPlaying, acceptance or an ACK as evidence of sound.
     val isPlaying: Boolean get() = playback?.hasReportedPlayback == true && playback.isPlaying

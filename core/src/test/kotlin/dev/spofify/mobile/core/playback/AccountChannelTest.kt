@@ -132,6 +132,11 @@ class AccountChannelTest {
         assertEquals(before, f.view.snapshot!!.state)
         assertTrue(f.view.desiredPlaying) // Retained server intent is not reachability.
         assertFalse(f.view.wantsPause)
+        f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "other")),
+            "devices" to encode(listOf(AccountDevice("self", "Phone", true), AccountDevice("other", "Other", false))))
+        runCurrent()
+        assertTrue(f.view.devices.single { it.deviceId == "other" }.available)
+        assertFalse(f.view.wantsPause) // The same reserved ID may return as a controller only.
         assertTrue(f.channel.toggle())
         val resume = f.socket.commands().single()
         assertEquals("resume", resume.action.kind)
