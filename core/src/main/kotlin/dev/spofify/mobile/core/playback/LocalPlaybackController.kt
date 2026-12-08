@@ -60,7 +60,7 @@ class LocalPlaybackController(
     @Volatile private var promotingFrom: Operation? = null
     private var orderedAdmission: Job? = null
 
-    private class Operation(val binding: AudioBinding) {
+    private class Operation(val binding: AudioBinding, val queueKey: Long) {
         var job: Job? = null
         var ready = false
         var earlyEnd: AudioFacts? = null
@@ -318,6 +318,17 @@ class LocalPlaybackController(
         audio.facts().takeIf { op.ready && authorized(op) && it.binding == op.binding }
     }
 
+    // A settled transport pause revokes operational authority but can leave the very same
+    // prepared media in the decoder. This binding is for read-only facts, never callbacks/start.
+    private data class PausedMedia(val binding: AudioBinding, val queueKey: Long)
+    private var pausedMedia: PausedMedia? = null
+
+    internal fun samplePrepared(queueKey: Long): AudioFacts? {
+        if (active?.queueKey == queueKey) return sampleCurrent()
+        val paused = pausedMedia?.takeIf { it.queueKey == queueKey && allowed() } ?: return null
+        return audio.facts().takeIf { it.binding == paused.binding && !it.isPlaying }
+    }
+
     /** Read the native EOF latch before another action invalidates its binding.
      * AudioFacts.ended comes from an actual callback, never an elapsed-time comparison. */
     internal fun consumeNativeEnd() {
@@ -327,7 +338,14 @@ class LocalPlaybackController(
     }
 
     internal fun pauseAt(next: PlaybackQueueState) {
+        val visit = next.occurrence
+        val prepared = visit?.let {
+            samplePrepared(it.key)?.takeUnless { facts -> facts.ended || facts.error.isNotEmpty() }?.binding
+                ?.takeIf { binding -> binding.eventId == it.eventId && binding.trackId == it.trackId }
+                ?.let { binding -> PausedMedia(binding, it.key) }
+        }
         invalidate()
+        pausedMedia = prepared
         mutableState.value = next.copy(isPlaying = false, isBuffering = false, isLoading = false)
     }
 
@@ -337,6 +355,7 @@ class LocalPlaybackController(
     private fun loaderAuthorized(op: Operation): Boolean = (active === op || promotingFrom === op) && allowed()
 
     private fun invalidate(pauseNative: Boolean = true) {
+        pausedMedia = null
         val op = active ?: return
         active = null // Revoke the callback before any synchronous native or cancellation callback.
         if (pauseNative) audio.pause()
@@ -406,7 +425,7 @@ class LocalPlaybackController(
         if (outgoing == null) invalidate()
         val serial = ++generation
         val id = "local-$owner-$serial"
-        val op = Operation(AudioBinding(id, outputVersion?.invoke() ?: serial, next.occurrence?.eventId ?: id, track.id))
+        val op = Operation(AudioBinding(id, outputVersion?.invoke() ?: serial, next.occurrence?.eventId ?: id, track.id), track.key)
         promotingFrom = outgoing
         active = op
         if (outgoing != null) {

@@ -89,6 +89,7 @@ run_lyrics_case() {
     test -s "$outputs/$render"
 }
 run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause lyrics-compact-320dp.png
+run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png
 run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast lyrics-compact-320dp-large.png
 "$adb" -s "$serial" shell settings put system font_scale 1.0
 "$adb" -s "$serial" shell wm density reset

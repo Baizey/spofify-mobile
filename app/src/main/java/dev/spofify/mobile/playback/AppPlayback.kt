@@ -42,7 +42,11 @@ internal class AppPlayback(val controller: AccountChannel,
 
     fun lyricSeek(target: LyricSeek, content: TrackContentState?, activate: Boolean): Boolean {
         if (!current()) return false
-        val seconds = target.secondsIfCurrent(presentation, content) ?: return false
+        val present = presentation
+        val live = if (present.view.localOutput) present.copy(view = present.view.copy(
+            localDecodedDurationSeconds = controller.liveLocalDecodedDurationSeconds(),
+        )) else present
+        val seconds = target.secondsIfCurrent(live, content) ?: return false
         return !activate || seek(target.visit.context, seconds)
     }
     fun jump(key: Long) { dispatch { jump(key) } }

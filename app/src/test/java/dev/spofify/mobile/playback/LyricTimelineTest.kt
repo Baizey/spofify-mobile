@@ -25,13 +25,23 @@ class LyricTimelineTest {
         val player = playback()
         val visit = requireNotNull(player.lyricVisit())
         val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
-        fun seek(index: Int, p: PlayerPresentation = player) = LyricSeek(visit, "track", 7, lyrics, index).secondsIfCurrent(p, content)
+        fun seek(index: Int, p: PlayerPresentation = player): Double? {
+            val expected = visit.copy(context = visit.context.copy(localOutput = p.view.localOutput))
+            return LyricSeek(expected, "track", 7, lyrics, index).secondsIfCurrent(p, content)
+        }
         assertEquals(1.25, seek(1))
         assertNull(seek(2)) // Clearing marker.
         assertNull(seek(3)) // Exact-duration marker never seeks to EOF.
         assertNull(seek(0, playback(reported = false)))
         assertNull(seek(0, playback(duration = 0.0)))
-        assertNull(seek(0, playback(duration = 41.0))) // One out-of-bounds start invalidates timing.
+        assertEquals(1.25, seek(0, playback(duration = 41.0))) // Valid prefix survives an out-of-range final row.
+        assertNull(seek(3, playback(duration = 41.0)))
+        assertEquals(1.25, seek(0, playback(duration = 1.2504))) // Still strictly before the fractional endpoint.
+        assertNull(seek(0, playback(duration = 1.25)))
+        assertNull(seek(0, playback(local = true, decoded = 1.25)))
+        assertEquals(1.25, seek(0, playback(local = true, decoded = 1.5)))
+        assertNull(seek(0, playback(duration = 1.25, local = true, decoded = 60.0)))
+        assertNull(seek(0, playback(local = true))) // No current decoder proof; no catalog fallback on owner.
         assertNull(seek(0, playback(loading = true)))
         assertNull(seek(0, player.copy(view = player.view.copy(isolatedOutput = true))))
         assertNull(seek(0, player.copy(view = player.view.copy(transferPending = true))))
@@ -76,17 +86,19 @@ class LyricTimelineTest {
             override fun close() { frames.close() }
         }
         val executions = mutableListOf<Pair<Double, Boolean>>()
+        var decoded = 2.0
+        var nativeFacts = AudioFacts()
+        var installNewBinding = true
         val audio = object : AudioExecutor {
             override val observations = emptyFlow<AudioObservation>()
-            private var facts = AudioFacts()
-            override fun facts() = facts
-            override fun pause() { facts = facts.copy(isPlaying = false) }
+            override fun facts() = nativeFacts
+            override fun pause() { nativeFacts = nativeFacts.copy(isPlaying = false) }
             override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("not used")
             override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
                 desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
                 if (!isAuthorized()) return AudioResult.REJECTED
                 executions += elapsed to desiredPlaying
-                facts = AudioFacts(binding, elapsed, 120.0, isPlaying = desiredPlaying)
+                if (installNewBinding) nativeFacts = AudioFacts(binding, elapsed, decoded, isPlaying = desiredPlaying)
                 return AudioResult.OK
             }
         }
@@ -95,8 +107,14 @@ class LyricTimelineTest {
         val app = AppPlayback(channel) { accountCurrent }
         try {
             channel.connect("Phone", "phone")
-            frames.trySend(accountSnapshot("socket", true).replace("\"desiredPlaying\":true", "\"desiredPlaying\":false")).getOrThrow()
+            frames.trySend(accountSnapshot("socket", true)).getOrThrow()
             runCurrent()
+            // Ordinary pause revokes playback authority, but leaves exactly this prepared media.
+            frames.trySend("""{"type":"state","generation":1,"revision":2,
+                "delta":{"cursor":{"key":1,"occurrence":"visit","positionMs":0,"desiredPlaying":false}}}""").getOrThrow()
+            runCurrent()
+            assertFalse(app.presentation.wantsPause)
+            assertEquals(2.0, channel.liveLocalDecodedDurationSeconds())
             val visit = requireNotNull(app.presentation.lyricVisit())
             val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
             val target = LyricSeek(visit, "track", 7, lyrics, 0)
@@ -105,16 +123,36 @@ class LyricTimelineTest {
             assertFalse(app.lyricSeek(target, content, activate = true))
             accountCurrent = true
             assertTrue(app.lyricSeek(target, content, activate = false))
+            val prepared = nativeFacts
+            nativeFacts = nativeFacts.copy(duration = 1.25)
+            // The composited/published snapshot still shows 2s; dispatch reads the actual binding.
+            assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            nativeFacts = prepared
             assertTrue(commands.isEmpty())
             assertTrue(app.lyricSeek(target, content, activate = true))
             val command = commands.single()
             assertEquals(Json.parseToJsonElement("""{"type":"seek","positionMs":1250}"""), command["action"])
-            assertEquals(Json.parseToJsonElement("""{"sessionId":"room","generation":1,"revision":1,"occurrence":"visit","key":1}"""), command["basis"])
-            val execute = """{"type":"execute","generation":1,"revision":1,"command":$command}"""
+            assertEquals(Json.parseToJsonElement("""{"sessionId":"room","generation":1,"revision":2,"occurrence":"visit","key":1}"""), command["basis"])
+            val execute = """{"type":"execute","generation":1,"revision":2,"command":$command}"""
             repeat(2) { frames.trySend(execute).getOrThrow(); runCurrent() }
-            assertEquals(listOf(0.0 to false, 1.25 to false), executions)
+            assertEquals(listOf(0.0 to true, 1.25 to false), executions)
             assertFalse(app.presentation.wantsPause)
             assertFalse(app.presentation.isPlaying)
+            assertEquals(1, commands.size)
+
+            // Same recording, same output generation, but another visit. A delayed decoder still
+            // reporting the old visit must not authorize even an otherwise valid current row.
+            installNewBinding = false
+            frames.trySend(accountSnapshot("socket", true, revision = 3, occurrence = "visit-2")).getOrThrow()
+            runCurrent()
+            val successor = requireNotNull(app.presentation.lyricVisit())
+            assertNotEquals(visit, successor)
+            assertEquals("visit", nativeFacts.binding?.eventId)
+            assertNull(channel.liveLocalDecodedDurationSeconds())
+            val newContent = content.copy(binding = successor.binding)
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            assertFalse(app.lyricSeek(target.copy(visit = successor), newContent, activate = true))
             assertEquals(1, commands.size)
         } finally {
             channel.close()
@@ -128,13 +166,14 @@ class LyricTimelineTest {
     }
 
     private fun playback(track: PlaybackTrack = first, occurrence: String = "visit", duration: Double = 42.0,
-        reported: Boolean = true, loading: Boolean = false): PlayerPresentation {
-        val status = PlaybackStatus(1, 1, 1, occurrence, reported, 1.5, duration, false, false, loading, "")
-        val q = PlaybackQueueState(queue = listOf(first, second), position = if (track.key == first.key) 0 else 1,
+        reported: Boolean = true, loading: Boolean = false, local: Boolean = false, decoded: Double? = null): PlayerPresentation {
+        val status = PlaybackStatus(1, 1, 1, occurrence, reported, 1.5, 120.0, false, false, loading, "")
+        val q = PlaybackQueueState(queue = listOf(first.copy(duration = duration), second.copy(duration = duration)),
+            position = if (track.key == first.key) 0 else 1,
             occurrence = PlaybackOccurrence(track.key, track.id, occurrence, 0.0, reported))
         val snapshot = PlaybackSnapshot("room", 1, 1, q, status,
             listOf(PlaybackDevice("remote", "Fixture", true, true)), "remote", "", null, 0)
         return PlayerPresentation(PlaybackView(PlaybackConnectionState.READY, "room", "socket", "phone",
-            snapshot, status, established = 1))
+            snapshot, status, localOutput = local, established = 1, localDecodedDurationSeconds = decoded))
     }
 }

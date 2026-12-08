@@ -3,6 +3,8 @@ package dev.spofify.mobile.playback
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,15 +13,17 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.spofify.mobile.core.content.LyricLine
-import dev.spofify.mobile.core.content.LyricsState
-import dev.spofify.mobile.core.content.TrackLyrics
+import coil3.ImageLoader
+import dev.spofify.mobile.core.content.*
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.feature.personal.captureSettledWindow
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import org.json.JSONObject
@@ -77,10 +81,13 @@ class LyricsTimelineTest {
         assertNoCommands()
         compose.runOnIdle { fixture.live = content.value }
         row.performTouchInput { down(center) }
-        compose.runOnIdle { fixture.authorized = false }
+        compose.runOnIdle {
+            assertTrue(fixture.playback.presentation.onlineReady)
+            fixture.contentGranted = false // Independently revoke only the content grant while the transport stays ready.
+        }
         row.performTouchInput { up() }
         assertNoCommands()
-        compose.runOnIdle { fixture.authorized = true }
+        compose.runOnIdle { fixture.contentGranted = true }
 
         val plain = timedLyrics.copy(state = LyricsState.PLAIN, lines = emptyList(), plainText = "Read-only lyrics")
         changeContent(plain)
@@ -150,7 +157,69 @@ class LyricsTimelineTest {
         heading.assertDoesNotExist()
     }
 
-    private fun show(expectedScale: Float) {
+    @Test fun artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence() {
+        startPlayback(expectedScale = 1f)
+        val loader = ImageLoader.Builder(compose.activity).build()
+        val api = object : TrackContentApi {
+            override val active = MutableStateFlow(true)
+            override val isCurrent get() = active.value
+            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, "")
+            override suspend fun lyrics(trackId: String) = timedLyrics
+        }
+        var artist by mutableStateOf(false)
+        var anchor by mutableStateOf<PlayerCreditReturn?>(null)
+        var creditActivations = 0
+        var playerDismissals = 0
+        compose.setContent {
+            SpofifyTheme {
+                BackHandler(enabled = artist) { artist = false }
+                if (artist) Text("Artist destination")
+                else FullPlayer(fixture.playback, loader, api, localContent = false, creditReturn = anchor,
+                    onCreditReturnUsed = { anchor = null }, onNavigate = { destination, back ->
+                        assertEquals(MusicDestination.Detail(MusicKind.ARTIST, "artist"), destination)
+                        assertEquals(PlayerCreditPlace.LYRICS, back?.place)
+                        creditActivations++
+                        anchor = back
+                        artist = true
+                    }, onDismiss = { playerDismissals++ })
+            }
+        }
+        val close = compose.onNodeWithContentDescription("Close lyrics")
+        val opener = compose.onNode(hasText(lines[5].text) and hasClickAction())
+        fun artistTap() {
+            close.assertIsDisplayed()
+            // Identify the text in the lyrics dialog rather than the underlying player's credit.
+            val link = compose.onNode(hasText("Halcyon Avenue") and
+                hasAnyAncestor(hasAnyDescendant(hasContentDescription("Close lyrics"))), useUnmergedTree = true)
+            val layouts = mutableListOf<TextLayoutResult>()
+            link.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            link.performTouchInput { click(layouts.single().getBoundingBox(1).center) }
+        }
+        fun back() = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        opener.performClick()
+        artistTap()
+        compose.onNodeWithText("Artist destination").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("visit-1", anchor?.occurrenceId); assertEquals(1, creditActivations) }
+        back()
+        close.assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Close lyrics").assertCountEquals(1)
+        save("lyrics-credit-return.png")
+        back()
+        close.assertDoesNotExist()
+        opener.assertIsDisplayed()
+        opener.performClick()
+        artistTap()
+        compose.onNodeWithText("Artist destination").assertIsDisplayed()
+        compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
+        compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == "visit-2" }
+        back()
+        close.assertDoesNotExist()
+        opener.assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals) }
+        assertNoCommands()
+    }
+
+    private fun startPlayback(expectedScale: Float) {
         assumeTrue("Hosted lyrics fixture must run at its explicit display configuration",
             InstrumentationRegistry.getArguments().getString("lyricsHosted") == "true")
         assertEquals(320, compose.activity.resources.configuration.screenWidthDp)
@@ -160,12 +229,16 @@ class LyricsTimelineTest {
             fixture.snapshot(lines[5].startMs, revision = 1)
         }
         compose.waitUntil(5_000) { fixture.playback.presentation.lyricClock()?.elapsedMs == lines[5].startMs }
+    }
+
+    private fun show(expectedScale: Float) {
+        startPlayback(expectedScale)
         changeContent(timedLyrics)
         compose.setContent {
             SpofifyTheme {
                 val playback = fixture.playback.observeState()
                 if (visible.value) PlayerLyricsSheet(fixture.track, content, playback, fixture.playback,
-                    { fixture.live.takeIf { fixture.authorized } }, { error("No music destination needed for this fixture") }) {
+                    { fixture.live.takeIf { fixture.contentGranted } }, { error("No music destination needed for this fixture") }) {
                     visible.value = false
                 }
             }
@@ -215,7 +288,7 @@ class LyricsTimelineTest {
     private class Fixture {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val socket = Socket()
-        var authorized = true
+        var contentGranted = true
         var live = TrackContentState()
         val track = PlaybackTrack("night", "Night Drive", listOf(PlaybackArtist("Halcyon Avenue", "artist")),
             "Midnight", "album", 250.0, 1, 1, "low")
@@ -227,9 +300,9 @@ class LyricsTimelineTest {
             override fun pause() = Unit
             override fun facts() = AudioFacts()
         }, scope)
-        val playback = AppPlayback(channel) { authorized }
+        val playback = AppPlayback(channel) { true }
 
-        fun snapshot(ms: Long, revision: Long) {
+        fun snapshot(ms: Long, revision: Long, occurrence: String = "visit-1") {
             val now = System.currentTimeMillis()
             socket.frames.trySend("""{
                 "type":"snapshot","sessionId":"room","connectionId":"socket","revision":$revision,
@@ -237,8 +310,8 @@ class LyricsTimelineTest {
                 "devices":[{"deviceId":"phone","name":"Phone","canPlay":true},{"deviceId":"remote","name":"Remote","canPlay":true}],
                 "player":{"queue":[{"id":"night","name":"Night Drive","artists":[{"name":"Halcyon Avenue","id":"artist"}],
                   "albumId":"album","albumName":"Midnight","duration":250,"key":1,"order":1,"intent":"low"}],
-                  "cursor":{"key":1,"occurrence":"visit-1","positionMs":$ms,"desiredPlaying":false},"repeat":"off","shuffle":false},
-                "observation":{"key":1,"occurrence":"visit-1","positionMs":$ms,"sampledAtMs":$now,"status":"paused"},"serverTimeMs":$now
+                  "cursor":{"key":1,"occurrence":"$occurrence","positionMs":$ms,"desiredPlaying":false},"repeat":"off","shuffle":false},
+                "observation":{"key":1,"occurrence":"$occurrence","positionMs":$ms,"sampledAtMs":$now,"status":"paused"},"serverTimeMs":$now
             }""").getOrThrow()
         }
         fun close() { channel.close(); scope.cancel() }

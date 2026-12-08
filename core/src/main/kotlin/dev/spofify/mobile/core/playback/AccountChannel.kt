@@ -125,6 +125,24 @@ class AccountChannel(
         return personalSync
     }
     fun matchesLocalAudio(binding: AudioBinding): Boolean = localAuthority && engine.operationIsCurrent(binding)
+
+    /** Player-looper check for actions; the published duration may outlive native media by a frame. */
+    fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::decodedDuration)
+
+    private fun decodedDuration(q: PlaybackQueueState): Double? {
+        if (!current() || !isOwner() || !localAuthority || superseded || desynced || nativeAhead() ||
+            !nativeCursor.sameVisit(confirmed.cursor)) return null
+        val row = q.current ?: return null
+        val visit = q.occurrence ?: return null
+        if (row.key != nativeCursor.key || visit.key != row.key || visit.eventId != nativeCursor.occurrence ||
+            visit.trackId != row.id) return null
+        val facts = engine.samplePrepared(row.key)
+            ?.takeUnless { it.ended || it.isBuffering || it.isLoading || it.error.isNotEmpty() } ?: return null
+        val binding = facts.binding ?: return null
+        if (binding.outputVersion != owner.generation || binding.eventId != visit.eventId || binding.trackId != row.id) return null
+        return facts.duration.takeIf { it.isFinite() && it > 0 }
+    }
+
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
     private fun projected() = projection.project(confirmed, pending.values)
@@ -164,7 +182,8 @@ class AccountChannel(
             if (online) owner.deviceId.orEmpty() else "", if (isOwner()) connectionId else "", null, 0)
         val next = PlaybackView(connection, sessionId, connectionId, deviceId, snap, p, error,
             localAuthority, !online && !superseded, superseded, established,
-            transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal)
+            transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal,
+            localDecodedDurationSeconds = decodedDuration(q))
         if (next != v) view.value = next
     }
 

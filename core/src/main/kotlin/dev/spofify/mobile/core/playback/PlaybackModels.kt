@@ -143,6 +143,8 @@ data class PlaybackView(
     val transferPending: Boolean = false,
     /** An existing on-device visit remains private after transport recovery. */
     val isolatedOutput: Boolean = false,
+    /** Decoded duration of the exact current local prepared binding, never populated by the v3 wire. */
+    val localDecodedDurationSeconds: Double? = null,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

@@ -15,25 +15,43 @@ internal fun PlayerPresentation.lyricVisit(): LyricVisit? {
     return LyricVisit(gestureContext, view.established, selection.binding)
 }
 
-internal data class LyricClock(val durationMs: Long, val elapsedMs: Long?)
+internal data class LyricClock(val throughMs: Long, val seekBeforeMs: Long, val elapsedMs: Long?)
 
-// Require a matching accepted playback report. PlayerPresentation's general-purpose duration
-// and elapsed can fall back to queue metadata and speculative transport positions.
+// v3 reports elapsed/status, not decoded duration. Remote lyric seeks deliberately use the
+// canonical queue's catalog duration (also the server's ordinary SeekCursor cap). The local
+// owner additionally requires exact prepared-media facts and caps by the shorter duration.
 internal fun PlayerPresentation.lyricClock(): LyricClock? {
     val report = actual ?: return null
-    if (!report.duration.isFinite() || report.duration <= 0 || report.duration > MAX_LYRIC_DURATION_MS / 1000.0) return null
-    val durationMs = (report.duration * 1000).roundToLong().takeIf { it > 0 } ?: return null
+    val catalog = queue?.current?.duration?.takeIf { it.isFinite() && it > 0 } ?: return null
+    val decoded = if (view.localOutput) view.localDecodedDurationSeconds ?: return null else catalog
+    val duration = minOf(catalog, decoded)
+    if (!duration.isFinite() || duration <= 0 || duration > MAX_LYRIC_DURATION_MS / 1000.0) return null
+    val floorMs = (duration * 1000).toLong()
+    // Strict before EOF, including when a fractional millisecond follows an authored start.
+    val seekBeforeMs = floorMs + if (floorMs / 1000.0 < duration) 1 else 0
     val output = view.snapshot?.let { s -> s.devices.any { it.deviceId == s.selectedDeviceId && it.available && it.canPlay } }
     val elapsedMs = report.elapsed.takeIf {
         (view.localOutput || output == true) && !report.isLoading && !report.isBuffering &&
             report.error.isEmpty() && it.isFinite() && it >= 0
-    }?.let { (it.coerceAtMost(report.duration) * 1000).roundToLong() }
-    return LyricClock(durationMs, elapsedMs)
+    }?.let { (it * 1000).roundToLong().coerceAtMost(floorMs) }
+    return LyricClock(floorMs, seekBeforeMs, elapsedMs)
 }
 
-internal fun TrackLyrics.hasTimeline(durationMs: Long): Boolean = state == LyricsState.TIMED &&
-    withinDuration(durationMs) && lines.all { it.startMs in 0..durationMs } &&
-    (1 until lines.size).all { lines[it - 1].startMs <= lines[it].startMs } && lines.any { it.text.isNotBlank() }
+internal fun TrackLyrics.hasTimeline(throughMs: Long): Boolean = state == LyricsState.TIMED &&
+    throughMs in 0..MAX_LYRIC_DURATION_MS && lines.all { it.startMs in 0..MAX_LYRIC_DURATION_MS } &&
+    (1 until lines.size).all { lines[it - 1].startMs <= lines[it].startMs } &&
+    lines.any { it.startMs <= throughMs && it.text.isNotBlank() }
+
+/** Called for validated timings only. Last equal timestamp wins, including clearing lines. */
+internal fun TrackLyrics.timelineIndex(elapsedMs: Long): Int? {
+    var from = 0
+    var to = lines.size
+    while (from < to) {
+        val middle = (from + to) / 2
+        if (lines[middle].startMs <= elapsedMs) from = middle + 1 else to = middle
+    }
+    return (from - 1).takeIf { it >= 0 }
+}
 
 /** Snapshot identity of this executable row, not just its song or timestamp. */
 internal data class LyricSeek(
@@ -49,8 +67,8 @@ internal data class LyricSeek(
             content.lyrics !== lyrics || lyrics.trackId != trackId ||
             lyrics.recordingVersion.isBlank() || lyrics.sourceGeneration.isBlank()) return null
         val clock = playback.lyricClock()?.takeIf { it.elapsedMs != null } ?: return null
-        if (!lyrics.hasTimeline(clock.durationMs)) return null
-        val line = lyrics.lines.getOrNull(index)?.takeIf { it.text.isNotBlank() && it.startMs < clock.durationMs } ?: return null
+        if (!lyrics.hasTimeline(clock.throughMs)) return null
+        val line = lyrics.lines.getOrNull(index)?.takeIf { it.text.isNotBlank() && it.startMs < clock.seekBeforeMs } ?: return null
         return line.startMs / 1000.0
     }
 }
