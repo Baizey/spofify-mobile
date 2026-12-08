@@ -1,8 +1,11 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.LyricLine
 import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackLyrics
+import dev.spofify.mobile.core.content.TrackWaveform
+import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.playback.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -80,6 +83,42 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, null))
     }
 
+    @Test fun savedPresentationUsesUnclampedDecoderGeometryAndClockButSharedSeekCapsAtCatalogue() {
+        val recording = MusicRecording("sha", "pinned")
+        val shared = playback(duration = 1.5, local = true, decoded = 3.0).let {
+            it.copy(view = it.view.copy(localRecording = recording, localDecodedElapsedSeconds = 2.4))
+        }
+        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture", durationSeconds = 3.0, bins = List(2048) { 0 })
+        val content = TrackContentState("track", requireNotNull(shared.lyricVisit()).binding, waveform = wave, recording = recording)
+        val frame = shared.seekFrame(content)
+        assertEquals(1.5, shared.elapsed, 0.0) // Account playback remains catalog-clamped.
+        assertEquals(3.0, frame.duration, 0.0)
+        assertEquals(2.4, frame.elapsed, 0.0)
+        assertEquals(3f, frame.axisEnd, 0f)
+        assertEquals(1.5f, frame.previewAt(2.7f), 0f)
+        assertSame(wave, frame.waveform)
+        assertEquals(2400L, shared.savedLyricClock(recording)?.elapsedMs)
+        assertEquals(3000L, shared.savedLyricClock(recording)?.throughMs)
+        assertEquals(1500L, shared.lyricClock()?.throughMs) // The existing shared lyric seek cap remains.
+        val isolated = shared.copy(view = shared.view.copy(isolatedOutput = true))
+        assertEquals(2.7f, isolated.seekFrame(content).previewAt(2.7f), 0f)
+        assertEquals(2400L, isolated.savedLyricClock(recording)?.elapsedMs)
+        assertNull(isolated.lyricVisit())
+        val old = recording.copy(instance = "duplicate-storage-entry")
+        assertNull(shared.seekFrame(content.copy(recording = old)).waveform)
+        assertNull(shared.savedLyricClock(old))
+        assertNull(shared.copy(view = shared.view.copy(localDecodedElapsedSeconds = null)).seekFrame(content).waveform)
+        assertNull(shared.seekFrame(content.copy(waveform = wave.copy(durationSeconds = 4.0))).waveform)
+        assertNull(shared.seekFrame(content.copy(recording = null)).waveform) // A stale live DTO is not the installed blob.
+
+        val short = shared.copy(view = shared.view.copy(localDecodedDurationSeconds = 0.5, localDecodedElapsedSeconds = 0.25))
+        assertEquals(0.5f, short.seekFrame(content.copy(waveform = wave.copy(durationSeconds = 0.5))).axisEnd, 0f)
+        val remote = playback()
+        val remoteWave = wave.copy(durationSeconds = remote.duration)
+        assertSame(remoteWave, remote.seekFrame(content.copy(waveform = remoteWave, recording = null)).waveform)
+        assertEquals(remote.elapsed, remote.seekFrame(content.copy(recording = null)).elapsed, 0.0)
+    }
+
     @Test fun exactPausedSeekDispatchesOnceAndNeverStartsAudio() = runTest {
         val frames = Channel<String>(Channel.UNLIMITED)
         val commands = mutableListOf<JsonObject>()
@@ -136,6 +175,15 @@ class LyricTimelineTest {
             // The composited/published snapshot still shows 2s; dispatch reads the actual binding.
             assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
             assertFalse(app.lyricSeek(target, content, activate = true))
+            val recording = MusicRecording("sha", "newly-installed")
+            nativeFacts = prepared.copy(localRecording = recording)
+            // Same occurrence and valid, NONNULL live lyrics, but their unversioned decoder was replaced.
+            assertNull(app.presentation.view.localRecording)
+            assertNotNull(content.lyrics)
+            assertFalse(app.lyricSeek(target, content, activate = false))
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            assertFalse(app.seek(app.presentation.gestureContext, 1.25, recording.copy(instance = "retired")))
+            assertNull(target.secondsIfCurrent(app.presentation.copy(view = app.presentation.view.copy(localRecording = recording)), content))
             nativeFacts = prepared
             assertTrue(commands.isEmpty())
             assertTrue(app.lyricSeek(target, content, activate = true))

@@ -23,12 +23,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
-import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
 
 private val PlayerTouchTarget = 48.dp
@@ -91,7 +91,8 @@ internal fun MiniPlayer(
                             val neighbour = if (offset > 0) previous else next
                             if (neighbour != null) Box(Modifier.matchParentSize().graphicsLayer {
                                 translationX = if (offset > 0) -width + offset else width + offset
-                            }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize()) }
+                            }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize(),
+                                cover = TrackCoverPreference.Retained(state.requiresDownloadedRecording)) }
                         }) {
                         MiniIdentity(track, loader, Modifier.fillMaxWidth()
                             .semantics {
@@ -99,7 +100,7 @@ internal fun MiniPlayer(
                             }
                             .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
                             .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate,
-                            exactRecordingOnly = true, recording = state.view.localRecording)
+                            cover = state.playingCover)
                     }
                 }
                 PlayerOutputButton(playback, onDevices)
@@ -140,7 +141,7 @@ internal fun miniPlayerProgress(elapsed: Double, duration: Double): Float? =
 
 @Composable
 private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, onNavigate: NavigateMusic? = null,
-    exactRecordingOnly: Boolean = false, recording: MusicRecording? = null) {
+    cover: TrackCoverPreference? = null) {
     // The identity stays tappable when large text hides artwork, and can grow with the text.
     Row(
         modifier.heightIn(min = PlayerTouchTarget).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(vertical = 4.dp),
@@ -148,7 +149,7 @@ private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Mo
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (LocalDensity.current.fontScale < 1.5f) MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.size(40.dp),
-            exactRecordingOnly = exactRecordingOnly, recording = recording)
+            cover = cover)
         Column(Modifier.weight(1f)) {
             Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.9.sp, lineHeight = 16.77.sp, fontWeight = FontWeight.SemiBold))

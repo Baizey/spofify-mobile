@@ -102,7 +102,7 @@ internal fun FullPlayer(
         factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, local = localContent) } })
     val content = contentModel.state.collectAsStateWithLifecycle()
     val recording by playback.project { it.view.localRecording }
-    val downloadOnly by playback.project { it.view.offline || it.view.isolatedOutput }
+    val downloadOnly by playback.project { it.requiresDownloadedRecording }
     val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
@@ -160,7 +160,7 @@ internal fun FullPlayer(
                         // Keep the swipe region's original corners; MusicArtwork paints the shared tile.
                         MusicArtwork(MusicKind.TRACK, track.id, loader,
                             Modifier.size(size).clip(RoundedCornerShape(7.dp)).then(dismissGesture),
-                            exactRecordingOnly = true, recording = recording?.takeIf { canReadRetained })
+                            cover = playback.project { it.playingCover }.value)
                     },
                     gap = { height ->
                         FullPlayerLyricEntry(playback, currentContent, height, dismissGesture) {
@@ -176,7 +176,7 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        PlaybackSeek(playback, seekContext, currentContent) { controller.seek(seekContext, it) }
+                        PlaybackSeek(playback, seekContext, currentContent) { seconds, source -> controller.seek(seekContext, seconds, source) }
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

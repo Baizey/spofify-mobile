@@ -37,6 +37,7 @@ import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.musicCredit
@@ -55,7 +56,7 @@ internal fun PersonalSongRow(
     availability: String? = "Unavailable".takeUnless { track.hasAudio },
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = availability, currentTrack = currentTrack, onOpen = onPlay)
+        availability = availability, currentTrack = currentTrack, cover = TrackCoverPreference.Retained(), onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */
@@ -179,7 +180,7 @@ internal fun PersonalSongActions(
             item("heading") {
                 Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                    MusicArtwork(track.musicItem(), loader, Modifier.size(48.dp))
+                    MusicArtwork(track.musicItem(), loader, Modifier.size(48.dp), TrackCoverPreference.Retained())
                     Column(Modifier.weight(1f)) {
                         Text(track.name.ifBlank { "Unavailable track" }, style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp), modifier = Modifier.semantics { heading() })

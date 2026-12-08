@@ -16,38 +16,51 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.feature.library.duration
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean)
+internal data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean, val waveform: TrackWaveform?,
+    val recording: MusicRecording? = null, val seekLimit: Double = duration) {
+    val axisEnd: Float get() = if (recording != null) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
+    fun previewAt(seconds: Float): Float = if (recording == null) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
+}
+
+internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame {
+    val recording = content.recording
+    if (recording != null) {
+        val clock = savedPlaybackClock(recording)
+        val waveform = clock?.let { content.waveformForDuration(it.duration) }
+        if (clock != null && waveform != null)
+            return SeekFrame(clock.elapsed, clock.duration, ready, waveform, recording, savedSeekLimit(clock.duration))
+    }
+    return SeekFrame(elapsed, duration, ready, if (recording == null && view.localRecording == null)
+        content.waveformForDuration(duration) else null)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PlaybackSeek(playback: State<PlayerPresentation>, binding: PlaybackGestureContext, content: State<TrackContentState>, onSeek: (Double) -> Unit) {
-    val state by playback.project { SeekFrame(it.elapsed, it.duration, it.ready) }
+internal fun PlaybackSeek(playback: State<PlayerPresentation>, binding: PlaybackGestureContext, content: State<TrackContentState>,
+    onSeek: (Double, MusicRecording?) -> Unit) {
+    val state by playback.project { it.seekFrame(content.value) }
     val seconds = state.elapsed
     val total = state.duration
-    val waveform = playback.project { present ->
-        val bound = content.value
-        val duration = if (bound.recording == null) present.duration
-            else present.view.localDecodedDurationSeconds?.takeIf { present.view.localRecording == bound.recording }
-        duration?.let(bound::waveformForDuration)
-    }.value
+    val waveform = state.waveform
     key(binding) {
-        var preview by remember { mutableStateOf<Float?>(null) }
+        var preview by remember(state.recording) { mutableStateOf<Float?>(null) }
         var focused by remember { mutableStateOf(false) }
-        val value = (preview ?: seconds.toFloat()).coerceIn(0f, total.toFloat().coerceAtLeast(1f))
+        val value = (preview ?: seconds.toFloat()).coerceIn(0f, state.axisEnd)
         val enabled = state.ready && total > 0
         val colors = MaterialTheme.colorScheme
         val showFocus = enabled && focused
         val active = if (showFocus) colors.tertiary else colors.primary
         val inactive = colors.onSurfaceVariant
         Column(Modifier.fillMaxWidth()) {
-            Slider(value, onValueChange = { preview = it }, enabled = enabled,
-                valueRange = 0f..total.toFloat().coerceAtLeast(1f),
-                onValueChangeFinished = { preview?.let { onSeek(it.toDouble()) }; preview = null },
+            Slider(value, onValueChange = { preview = state.previewAt(it) }, enabled = enabled,
+                valueRange = 0f..state.axisEnd,
+                onValueChangeFinished = { preview?.let { onSeek(it.toDouble(), state.recording) }; preview = null },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus }.semantics {
                     stateDescription = "${duration((value * 1000).toLong())} of ${duration((total * 1000).toLong())}"
                     contentDescription = if (waveform == null) "Playback position" else "Waveform seek"
@@ -59,12 +72,12 @@ internal fun PlaybackSeek(playback: State<PlayerPresentation>, binding: Playback
                 },
                 track = {
                     if (waveform == null) Canvas(Modifier.fillMaxWidth().height(48.dp)) {
-                        val x = size.width * value / total.toFloat().coerceAtLeast(1f)
+                        val x = size.width * value / state.axisEnd
                         drawLine(inactive.copy(alpha = .5f), Offset.Zero.copy(y = size.height / 2),
                             Offset(size.width, size.height / 2), strokeWidth = 3.dp.toPx())
                         drawLine(if (enabled) active else inactive, Offset(0f, size.height / 2),
                             Offset(x, size.height / 2), strokeWidth = 3.dp.toPx())
-                    } else WaveformTrack(waveform, value / total.toFloat().coerceAtLeast(1f), preview != null, active, showFocus)
+                    } else WaveformTrack(waveform, value / state.axisEnd, preview != null, active, showFocus)
                 })
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f).playerTimeLabelColumn(end = false)) {

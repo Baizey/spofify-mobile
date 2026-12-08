@@ -8,7 +8,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.designsystem.TrackRowCue
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -35,18 +37,23 @@ internal class AppPlayback(val controller: AccountChannel,
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
-    fun seek(expected: PlaybackGestureContext, seconds: Double): Boolean {
+    fun seek(expected: PlaybackGestureContext, seconds: Double, recording: MusicRecording? = null): Boolean {
         val currentPresentation = presentation
-        return currentPresentation.gestureContext == expected && currentPresentation.ready && dispatch { seek(seconds) } == true
+        if (!current() || currentPresentation.gestureContext != expected || !currentPresentation.ready) return false
+        val target = if (recording == null) seconds else {
+            val duration = controller.liveLocalDurationFor(recording) ?: return false
+            seconds.coerceIn(0.0, currentPresentation.savedSeekLimit(duration))
+        }
+        return dispatch { seek(target) } == true
     }
 
     fun lyricSeek(target: LyricSeek, content: TrackContentState?, activate: Boolean): Boolean {
         if (!current()) return false
         val present = presentation
-        val live = if (present.view.localOutput) present.copy(view = present.view.copy(
-            localDecodedDurationSeconds = controller.liveLocalDecodedDurationSeconds(),
-            localRecording = controller.liveLocalRecording(),
-        )) else present
+        val live = if (present.view.localOutput) {
+            val duration = controller.liveLocalDurationFor(content?.recording) ?: return false
+            present.copy(view = present.view.copy(localDecodedDurationSeconds = duration, localRecording = content?.recording))
+        } else present
         val seconds = target.secondsIfCurrent(live, content) ?: return false
         return !activate || seek(target.visit.context, seconds)
     }
@@ -85,6 +92,8 @@ internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val
     fun queueRow(key: Long): TrackRowCue = if (key == queueKey) cue else TrackRowCue.NONE
 }
 
+internal data class SavedPlaybackClock(val elapsed: Double, val duration: Double)
+
 /** Queue intent and accepted observations are independent; intent never proves sound. */
 internal data class PlayerPresentation(val view: PlaybackView, private val localIndexReady: Boolean = true) {
     val queue get() = view.snapshot?.state
@@ -110,6 +119,25 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     fun trackContentBinding(trackKey: Long): String =
         "${view.sessionId}:${view.connectionId}:${view.established}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:" +
             "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
+
+    val requiresDownloadedRecording get() = view.offline || view.isolatedOutput
+    val playingCover get() = TrackCoverPreference.Installed(
+        view.localRecording.takeIf { ready && view.localOutput }, requiresDownloadedRecording)
+
+    fun savedPlaybackClock(recording: MusicRecording): SavedPlaybackClock? {
+        if (!view.localOutput || view.localRecording != recording) return null
+        if (actual?.takeUnless { it.isLoading || it.isBuffering || it.error.isNotEmpty() } == null) return null
+        val duration = view.localDecodedDurationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return null
+        // The shared report can be clamped to catalog duration even on this device. It is an
+        // occurrence/authority fence only; take both coordinates from the paired decoder fact.
+        val elapsed = view.localDecodedElapsedSeconds?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        return SavedPlaybackClock(elapsed.coerceAtMost(duration), duration)
+    }
+
+    fun savedSeekLimit(decoded: Double): Double {
+        val sharedCap = queue?.current?.duration?.takeIf { onlineReady && !view.isolatedOutput && it.isFinite() && it > 0 }
+        return if (sharedCap == null) decoded else minOf(decoded, sharedCap)
+    }
 
     /** Unversioned live content must never annotate verified audio from a different blob. */
     val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending &&

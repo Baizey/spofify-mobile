@@ -1,5 +1,6 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.auth.OnlineGrant
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -128,7 +129,10 @@ class AccountChannel(
 
     /** Player-looper checks for actions; a published fact may outlive native media by a frame. */
     fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::displayAudio)?.decodedDuration()
-    fun liveLocalRecording() = view.value.snapshot?.state?.let(::displayAudio)?.localRecording
+
+    /** Sample duration and recording together; null matches only a prepared unversioned source. */
+    fun liveLocalDurationFor(recording: MusicRecording?): Double? =
+        view.value.snapshot?.state?.let(::displayAudio)?.takeIf { it.localRecording == recording }?.decodedDuration()
 
     private fun displayAudio(q: PlaybackQueueState): AudioFacts? {
         if (!current() || !localAuthority || superseded) return null
@@ -189,8 +193,9 @@ class AccountChannel(
         val next = PlaybackView(connection, sessionId, connectionId, deviceId, snap, p, error,
             localAuthority, !online && !superseded, superseded, established,
             transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal,
-            localDecodedDurationSeconds = displayAudio?.decodedDuration(), localRecording = displayAudio?.localRecording,
-            localContentReady = displayAudio != null)
+            localDecodedDurationSeconds = displayAudio?.decodedDuration(),
+            localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
+            localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null)
         if (next != v) view.value = next
     }
 

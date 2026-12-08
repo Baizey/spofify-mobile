@@ -153,6 +153,8 @@ data class PlaybackView(
     val isolatedOutput: Boolean = false,
     /** Decoded duration of the exact current local prepared binding, never populated by the v3 wire. */
     val localDecodedDurationSeconds: Double? = null,
+    /** Position on the same prepared decoder timeline, before shared catalog clamping. */
+    val localDecodedElapsedSeconds: Double? = null,
     val localRecording: MusicRecording? = null,
     val localContentReady: Boolean = false,
 ) {

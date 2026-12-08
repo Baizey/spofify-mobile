@@ -17,12 +17,9 @@ internal data class LyricClock(val throughMs: Long, val seekBeforeMs: Long, val 
 
 /** Cached text may follow an isolated decoder; this clock does not grant transport actions. */
 internal fun PlayerPresentation.savedLyricClock(recording: MusicRecording): LyricClock? {
-    if (!view.localOutput || view.localRecording != recording) return null
-    val report = actual ?: return null
-    val duration = view.localDecodedDurationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return null
-    val through = (duration * 1000).toLong().takeIf { it in 1..MAX_LYRIC_DURATION_MS } ?: return null
-    val elapsed = report.elapsed.takeIf { !report.isLoading && !report.isBuffering && report.error.isEmpty() && it.isFinite() && it >= 0 }
-        ?.let { (it * 1000).roundToLong().coerceAtMost(through) }
+    val decoded = savedPlaybackClock(recording) ?: return null
+    val through = (decoded.duration * 1000).toLong().takeIf { it in 1..MAX_LYRIC_DURATION_MS } ?: return null
+    val elapsed = (decoded.elapsed * 1000).roundToLong().coerceAtMost(through)
     return LyricClock(through, through, elapsed)
 }
 
@@ -73,7 +70,7 @@ internal data class LyricSeek(
     fun secondsIfCurrent(playback: PlayerPresentation, content: TrackContentState?): Double? {
         if (playback.lyricVisit() != visit || content == null || content.trackId != trackId ||
             content.binding != visit.binding || content.lyricsRead != read || content.loadingLyrics ||
-            content.lyrics !== lyrics || (content.recording != null && playback.view.localRecording != content.recording) || lyrics.trackId != trackId ||
+            content.lyrics !== lyrics || playback.view.localRecording != content.recording || lyrics.trackId != trackId ||
             lyrics.recordingVersion.isBlank() || lyrics.sourceGeneration.isBlank()) return null
         val clock = playback.lyricClock()?.takeIf { it.elapsedMs != null } ?: return null
         if (!lyrics.hasTimeline(clock.throughMs)) return null
