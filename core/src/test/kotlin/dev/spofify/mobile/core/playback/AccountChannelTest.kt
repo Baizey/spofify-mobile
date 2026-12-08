@@ -118,6 +118,47 @@ class AccountChannelTest {
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
     }
 
+    @Test fun toggleResumesDetachedRemoteOutputWithoutChangingTheVisitOrReplayingPause() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        f.snapshot(owner = "other", cursor = first.copy(positionMs = 6_500),
+            observation = AccountObservation(1, "first", 6_500, WALL, "loading"))
+        assertTrue(f.view.wantsPause) // Reachable loading output still offers Pause.
+        val before = f.view.snapshot!!.state
+        f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "other")),
+            "devices" to encode(listOf(AccountDevice("self", "Phone", true))))
+        runCurrent()
+        assertEquals("other", f.view.snapshot!!.selectedDeviceId)
+        assertEquals(before, f.view.snapshot!!.state)
+        assertTrue(f.view.desiredPlaying) // Retained server intent is not reachability.
+        assertFalse(f.view.wantsPause)
+        assertTrue(f.channel.toggle())
+        val resume = f.socket.commands().single()
+        assertEquals("resume", resume.action.kind)
+        assertEquals(AccountBasis("room", 1, 1, "first", 1), resume.basis)
+        assertTrue(f.audio.starts.isEmpty())
+    }
+
+    @Test fun toggleCanStillPauseLocalPlaybackDuringWorkOfflineAndPrivateRecovery() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.view.localOutput)
+        assertTrue(f.view.wantsPause)
+        f.channel.setOffline(true)
+        runCurrent()
+        assertTrue(f.view.offline)
+        assertTrue(f.view.wantsPause)
+        f.channel.setOffline(false)
+        f.socket = Socket()
+        f.connect(); f.snapshot(owner = "other", connection = "recovered")
+        assertTrue(f.view.isolatedOutput)
+        assertTrue(f.view.wantsPause)
+        assertTrue(f.channel.toggle())
+        runCurrent()
+        assertFalse(f.view.wantsPause)
+        assertTrue(f.socket.commands().isEmpty())
+    }
+
     @Test fun orderedTrackPlayNegotiatesExactWireAndNeverLeaksIntoOrdinaryCommands() = runTest {
         val f = Fixture(this)
         val ids = listOf("A", " b ", "B") // Exact strings; no case-folding or trimming.
