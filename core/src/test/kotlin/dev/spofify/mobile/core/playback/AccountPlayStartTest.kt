@@ -154,18 +154,27 @@ class AccountPlayStartTest {
         assertEquals("go-visit", f.reports.last().getValue("observation").jsonObject.string("occurrence"))
     }
 
-    @Test fun cancellationBeforeDemotionDoesNotReopenOutgoingAudio() = runTest {
+    @Test fun withdrawnRemoteHintRestoresTheStillOwnedCanonicalVisit() = runTest {
         val f = Rig(this, initial = outgoing)
-        assertTrue(f.channel.playTrack(PlaybackTrackReference("song")))
-        runCurrent()
-        val cmd = f.command
+        val remote = f.remoteCommand()
+        f.hint(remote.id)
+        val trial = f.audio.starts.last()
         assertEquals(listOf("outgoing", "song"), f.audio.starts.map { it.row.id })
-        f.receive(fields("type" to "playStartCancel", "generation" to 1L, "commandId" to cmd.id))
-        assertFalse(f.audio.facts().isPlaying)
-        assertEquals(2, f.audio.starts.size)
+        f.receive(fields("type" to "playStartCancel", "generation" to 1L, "commandId" to remote.id))
+        assertFalse(trial.authorized())
+        assertTrue(f.audio.facts().isPlaying)
+        assertEquals(listOf("outgoing", "song", "outgoing"), f.audio.starts.map { it.row.id })
+        assertEquals("outgoing-visit", f.channel.confirmedAudioEvent(f.audio.starts.last().binding))
+    }
+
+    @Test fun authoritativeDemotionDoesNotReopenOutgoingAudio() = runTest {
+        val f = Rig(this, initial = outgoing)
+        f.hint(f.remoteCommand().id)
+        val trial = f.audio.starts.last()
         f.receive(fields("type" to "ownership", "owner" to f.encode(AccountOwner(2, "other")), "devices" to JsonArray(emptyList())))
+        assertFalse(trial.authorized())
         assertFalse(f.audio.facts().isPlaying)
-        assertEquals(2, f.audio.starts.size)
+        assertEquals(listOf("outgoing", "song"), f.audio.starts.map { it.row.id })
     }
 
     @Test fun pauseSilencesTrialAndAddressesTheCommittedPlayWithoutRestartingIt() = runTest {

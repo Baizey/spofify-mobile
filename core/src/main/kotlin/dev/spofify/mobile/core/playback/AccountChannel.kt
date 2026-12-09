@@ -599,8 +599,9 @@ class AccountChannel(
     private fun cancelPlayStartHint(frame: JsonObject) {
         if (!startOwner() || frame.long("generation") != owner.generation) return
         val id = frame.string("commandId")
-        // A cancellation retracts advisory work; it is not permission to reopen outgoing audio.
-        if (playStart?.id == id) discardPlayStart(restore = false) else retireStart(id)
+        // Ordinary withdrawal preserves the confirmed visit. A handoff is
+        // published as a new-generation snapshot, never this frame.
+        if (playStart?.id == id) discardPlayStart() else retireStart(id)
     }
 
     private fun retireStart(id: String) {
