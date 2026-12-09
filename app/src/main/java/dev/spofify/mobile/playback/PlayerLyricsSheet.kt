@@ -37,10 +37,7 @@ import androidx.compose.ui.semantics.scrollToIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +76,7 @@ private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic, onDis
 }
 
 private class LyricsOverlayLifetime { var active = true }
+private data class LyricExtent(val throughMs: Long, val seekBeforeMs: Long)
 
 @Composable
 internal fun PlayerLyricsSheet(
@@ -108,18 +106,17 @@ internal fun PlayerLyricsSheet(
                         val hasReport by playback.project { it.actual != null }
                         // A pending command can hide the report. Keep the known duration for this
                         // visit, but never derive a highlight or an action from speculative elapsed.
-                        var verifiedDuration by remember(visit, lyrics.recordingVersion) { mutableStateOf<Long?>(null) }
-                        val reportedDuration = clock?.takeIf { it.elapsedMs != null }?.throughMs
-                        SideEffect { if (reportedDuration != null || hasReport && clock == null) verifiedDuration = reportedDuration }
-                        val throughMs = reportedDuration ?: if (hasReport && clock == null) null else verifiedDuration
-                        val timedThrough = remember(lyrics, throughMs) { throughMs?.takeIf(lyrics::hasTimeline) }
-                        val index = if (timedThrough != null) clock?.elapsedMs?.let(lyrics::timelineIndex) else null
-                        val renderedVisit = visit?.takeIf { timedThrough != null && clock?.elapsedMs != null && !bound.loadingLyrics &&
+                        var verifiedExtent by remember(visit, lyrics.recordingVersion) { mutableStateOf<LyricExtent?>(null) }
+                        val reportedExtent = clock?.let { LyricExtent(it.throughMs, it.seekBeforeMs) }
+                        SideEffect { if (reportedExtent != null || hasReport && clock == null) verifiedExtent = reportedExtent }
+                        val extent = reportedExtent ?: if (hasReport && clock == null) null else verifiedExtent
+                        val timed = remember(lyrics, extent) { extent?.takeIf { lyrics.hasTimeline(it.throughMs) } }
+                        val index = if (timed != null) clock?.elapsedMs?.let(lyrics::timelineIndex) else null
+                        val renderedVisit = visit?.takeIf { timed != null && clock?.elapsedMs != null && !bound.loadingLyrics &&
                             lyrics.trackId == track.id && lyrics.recordingVersion.isNotBlank() && lyrics.sourceGeneration.isNotBlank() }
                         key(bound.binding, lyrics.recordingVersion, lyrics.sourceGeneration) {
-                            LyricsViewport(lyrics, timedThrough, index, seekTarget = { i, line ->
-                                renderedVisit?.takeIf { line.text.isNotBlank() && line.startMs < (clock?.seekBeforeMs ?: 0) }
-                                    ?.let { LyricSeek(it, track.id, bound.lyricsRead, lyrics, i) }
+                            LyricsViewport(lyrics, timed, index, seekEnabled = renderedVisit != null, seekTarget = { i ->
+                                renderedVisit?.let { LyricSeek(it, track.id, bound.lyricsRead, lyrics, i) }
                             }, seek = { target, activate ->
                                 owner.active && controller.lyricSeek(target, liveContent(), activate)
                             }, modifier = Modifier.weight(1f).fillMaxWidth())
@@ -137,14 +134,18 @@ internal fun PlayerLyricsSheet(
 @Composable
 private fun LyricsViewport(
     lyrics: TrackLyrics,
-    timedThrough: Long?,
+    extent: LyricExtent?,
     active: Int?,
-    seekTarget: (Int, LyricLine) -> LyricSeek?,
+    seekEnabled: Boolean,
+    seekTarget: (Int) -> LyricSeek?,
     seek: (LyricSeek, activate: Boolean) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val timed = timedThrough != null
     val list = rememberLazyListState()
+    val scale = remember(lyrics, extent) { extent?.let { LyricCueScale(lyrics, it.seekBeforeMs) } }
+    var railPreview by remember { mutableStateOf<Int?>(null) }
+    var focusedCue by remember { mutableStateOf<LyricSeek?>(null) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var following by remember { mutableStateOf(true) }
     var browseEpoch by remember { mutableIntStateOf(0) }
     val manual = { browseEpoch++; following = false }
@@ -158,20 +159,19 @@ private fun LyricsViewport(
     }
     val scope = rememberCoroutineScope()
     val action by rememberUpdatedState(seek)
-    val stampStyle = MaterialTheme.typography.labelSmall
+    val currentTarget by rememberUpdatedState(seekTarget)
+    val currentScale by rememberUpdatedState(scale)
     val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val gutter = if (timedThrough != null) remember(lyrics, timedThrough, measurer, stampStyle, density) {
-        val stamps = lyrics.lines.takeWhile { it.startMs <= timedThrough }.map { duration(it.startMs) }.distinct()
-        val widthPx = stamps.maxOf { measurer.measure(it, style = stampStyle.copy(fontWeight = FontWeight.Bold)).size.width }
-        with(density) { widthPx.toDp() } + 2.dp
-    } else 0.dp
     Column(modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            LaunchedEffect(active, following, timed, constraints, density) {
-                if (timed && following && active != null) list.centerLyric(active)
+            val railPressed = railPreview != null
+            LaunchedEffect(active, following, extent, constraints, density, railPressed) {
+                if (extent != null && following && active != null && !railPressed) list.centerLyric(active)
             }
             LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(scroll)
+                .lyricRailInput(list, rtl, { currentScale }, { currentTarget(it) }, { target, activate ->
+                    action(target, activate)
+                }, { browseEpoch }, { railPreview = it })
                 .onPreviewKeyEvent {
                     if (it.type == KeyEventType.KeyDown && it.key in listOf(Key.DirectionDown, Key.DirectionUp,
                             Key.PageDown, Key.PageUp, Key.MoveHome, Key.MoveEnd)) manual()
@@ -187,24 +187,30 @@ private fun LyricsViewport(
                         if (index !in 0 until list.layoutInfo.totalItemsCount) false
                         else { manual(); scope.launch { list.scrollToItem(index) }; true }
                     }
-                }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                }, contentPadding = PaddingValues(horizontal = lyricHorizontalInset, vertical = 6.dp)) {
                 if (lyrics.state == LyricsState.PLAIN) item("plain") {
                     Text(lyrics.plainText, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                         style = lyricBodyStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else itemsIndexed(lyrics.lines, key = { i, _ -> i }) { i, line ->
-                    val target = seekTarget(i, line)
+                    val target = if (scale != null && i in scale) seekTarget(i) else null
                     val tap = if (target != null) Modifier.lyricTap(target,
                         eligible = { !list.isScrollInProgress && action(target, false) },
-                        epoch = { browseEpoch }, activate = { action(target, true) }) else Modifier
-                    val timestamped = timedThrough != null && line.startMs <= timedThrough
-                    LyricRow(line, timeline = timed, timestamped = timestamped,
-                        active = timestamped && i == active && line.text.isNotBlank(), gutter = gutter,
-                        first = i == 0, last = timedThrough != null && (lyrics.lines.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE) > timedThrough,
-                        reached = active != null && i <= active, tap = tap)
+                        epoch = { browseEpoch }, activate = { action(target, true) }, onFocus = { focused ->
+                            if (focused) focusedCue = target
+                            else if (focusedCue == target) focusedCue = null
+                        }) else Modifier
+                    val timestamped = extent != null && line.startMs <= extent.throughMs && line.text.isNotBlank()
+                    LyricRow(line, hasRail = scale?.first != null, timestamped = timestamped,
+                        active = timestamped && i == active, previewed = i == railPreview || target != null && target == focusedCue,
+                        tap = tap)
                 }
             }
+            if (scale != null) Box(Modifier.matchParentSize().padding(horizontal = lyricHorizontalInset)) {
+                LyricCueRail(list, scale, active, seekEnabled, focused = focusedCue != null,
+                    Modifier.align(Alignment.TopStart).width(lyricCueLaneWidth).fillMaxHeight())
+            }
         }
-        if (timed) LyricsFollowRail(following) { following = true }
+        if (extent != null) LyricsFollowRail(following) { following = true }
     }
 }
 
@@ -247,35 +253,22 @@ private fun FollowDot(target: Boolean = false) {
 }
 
 @Composable
-private fun LyricRow(line: LyricLine, timeline: Boolean, timestamped: Boolean, active: Boolean, gutter: Dp,
-    first: Boolean, last: Boolean, reached: Boolean, tap: Modifier) {
+private fun LyricRow(line: LyricLine, hasRail: Boolean, timestamped: Boolean, active: Boolean,
+    previewed: Boolean, tap: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val rail = if (timestamped) Modifier.drawBehind {
-        val fromStart = (6.dp + gutter + 8.dp).toPx()
-        val x = if (rtl) size.width - fromStart else fromStart
-        val y = size.height / 2
-        val completed = colors.primary.copy(alpha = .45f)
-        if (!first) drawLine(if (reached) completed else colors.outlineVariant, Offset(x, 0f), Offset(x, y), 1.dp.toPx())
-        if (!last) drawLine(if (reached && !active) completed else colors.outlineVariant,
-            Offset(x, y), Offset(x, size.height), 1.dp.toPx())
-        drawCircle(if (active) colors.primary else colors.onSurfaceVariant, (if (active) 4.dp else 2.5.dp).toPx(), Offset(x, y))
-    } else Modifier
     val background = if (active) Modifier.background(colors.primary.copy(alpha = .12f), SpofifySurfaces.control) else Modifier
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(background).then(rail).then(tap)
-        .semantics(mergeDescendants = true) { if (active) stateDescription = "Current lyric" }
-        .padding(start = if (timeline) 6.dp else 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (timeline) {
-            if (timestamped) Text(duration(line.startMs), Modifier.width(gutter), textAlign = TextAlign.End, maxLines = 1, softWrap = false,
-                style = MaterialTheme.typography.labelSmall, color = if (active) colors.primary else colors.onSurfaceVariant,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-            else Spacer(Modifier.width(gutter))
-            Spacer(Modifier.width(19.dp))
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(background).then(tap)
+        .semantics(mergeDescendants = true) {
+            if (timestamped) stateDescription = (if (active) "Current lyric, " else "") + duration(line.startMs)
         }
+        .padding(start = if (hasRail) lyricCueLaneWidth else 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(line.text, Modifier.weight(1f), style = lyricBodyStyle(),
-            color = if (active) colors.onSurface else colors.onSurfaceVariant,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+            color = when {
+                previewed -> colors.tertiary
+                active -> colors.onSurface
+                else -> colors.onSurfaceVariant
+            }, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
     }
 }
 
@@ -286,11 +279,11 @@ private fun lyricBodyStyle() = MaterialTheme.typography.bodyLarge.copy(
 
 /** A press binds exactly one rendered row, before any scroll, and rechecks its live fences on release. */
 @Composable
-private fun Modifier.lyricTap(target: LyricSeek, eligible: () -> Boolean, epoch: () -> Int, activate: () -> Boolean): Modifier {
-    var focused by remember(target) { mutableStateOf(false) }
+private fun Modifier.lyricTap(target: LyricSeek, eligible: () -> Boolean, epoch: () -> Int, activate: () -> Boolean,
+    onFocus: (Boolean) -> Unit): Modifier {
     var keyboardPress by remember(target) { mutableStateOf<Pair<Key, Int>?>(null) }
-    val focusColor = MaterialTheme.colorScheme.primary.copy(alpha = .16f)
-    return drawBehind { if (focused) drawRect(focusColor) }.pointerInput(target) {
+    DisposableEffect(target) { onDispose { onFocus(false) } }
+    return pointerInput(target) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val startEpoch = epoch()
@@ -323,8 +316,8 @@ private fun Modifier.lyricTap(target: LyricSeek, eligible: () -> Boolean, epoch:
             true
         }
     }.onFocusChanged {
-        focused = it.isFocused
-        if (!focused) keyboardPress = null
+        onFocus(it.isFocused)
+        if (!it.isFocused) keyboardPress = null
     }.focusable().semantics {
         role = Role.Button
         onClick(label = "Seek to ${duration(target.lyrics.lines[target.index].startMs)}") { eligible() && activate() }
