@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
@@ -13,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import dev.spofify.mobile.core.content.*
@@ -41,6 +43,7 @@ class LyricsTimelineTest {
     private val fixture = Fixture()
     private val visible = mutableStateOf(true)
     private val content = mutableStateOf(TrackContentState())
+    private lateinit var expectedLyricFont: FontFamily
     private val viewport get() = compose.onNode(hasScrollToIndexAction())
     private val heading get() = compose.onNodeWithText("Night Drive")
     private val active get() = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current lyric"))
@@ -55,6 +58,7 @@ class LyricsTimelineTest {
         show(expectedScale = 1f)
         status.assertIsDisplayed().assert(hasClickAction().not())
         active.assert(hasText(lines[5].text)).assertIsDisplayed()
+        listOf("Night Drive", "Halcyon Avenue", lines[5].text, "Following").forEach(::assertLyricFont)
         save("lyrics-compact-320dp.png")
         val headerBounds = heading.fetchSemanticsNode().boundsInWindow
         val viewportBounds = viewport.fetchSemanticsNode().boundsInWindow
@@ -92,6 +96,7 @@ class LyricsTimelineTest {
 
         val plain = timedLyrics.copy(state = LyricsState.PLAIN, lines = emptyList(), plainText = "Read-only lyrics")
         changeContent(plain)
+        assertLyricFont("Read-only lyrics")
         compose.onNodeWithText("Read-only lyrics").assert(hasClickAction().not()).performTouchInput { click() }
         status.assertDoesNotExist()
         recenter.assertDoesNotExist()
@@ -377,6 +382,8 @@ class LyricsTimelineTest {
         changeContent(timedLyrics)
         compose.setContent {
             SpofifyTheme {
+                val themeFont = requireNotNull(MaterialTheme.typography.bodyLarge.fontFamily)
+                SideEffect { expectedLyricFont = themeFont }
                 val playback = fixture.playback.observeState()
                 if (visible.value) PlayerLyricsSheet(fixture.track, content, playback, fixture.playback,
                     { fixture.live.takeIf { fixture.contentGranted } }, { error("No music destination needed for this fixture") }) {
@@ -395,11 +402,19 @@ class LyricsTimelineTest {
         compose.waitForIdle()
     }
 
-    private fun assertWrapped(text: String) {
+    private fun textLayout(text: String): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
+        return layouts.single()
+    }
+
+    private fun assertLyricFont(text: String) {
+        assertEquals("Lyric sheet font for $text", expectedLyricFont, textLayout(text).layoutInput.style.fontFamily)
+    }
+
+    private fun assertWrapped(text: String) {
+        val layout = textLayout(text)
         assertTrue("Expected wrapping: $text", layout.lineCount > 1)
         assertFalse("Lyric must not be clipped: $text", layout.hasVisualOverflow)
     }

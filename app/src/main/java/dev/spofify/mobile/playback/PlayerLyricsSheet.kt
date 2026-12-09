@@ -36,7 +36,6 @@ import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.scrollToIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -69,11 +68,11 @@ private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic, onDis
         }
         Column(Modifier.weight(1f)) {
             Text(track.name, Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 18.sp),
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (track.artists.isNotEmpty()) MusicCredits(track.artistCredits(), onNavigate,
-                maxLines = 1, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.SansSerif))
+                maxLines = 1, style = MaterialTheme.typography.bodyMedium)
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -220,7 +219,7 @@ private suspend fun LazyListState.centerLyric(index: Int) {
 
 @Composable
 private fun LyricsFollowRail(following: Boolean, onResume: () -> Unit) {
-    val style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.SansSerif)
+    val style = MaterialTheme.typography.labelMedium
     val height = maxOf(48.dp, with(LocalDensity.current) { style.lineHeight.toDp() } + 16.dp)
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterEnd) {
@@ -282,7 +281,7 @@ private fun LyricRow(line: LyricLine, timeline: Boolean, timestamped: Boolean, a
 
 @Composable
 private fun lyricBodyStyle() = MaterialTheme.typography.bodyLarge.copy(
-    fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 20.sp,
+    fontSize = 16.sp, lineHeight = 20.sp,
 )
 
 /** A press binds exactly one rendered row, before any scroll, and rechecks its live fences on release. */
