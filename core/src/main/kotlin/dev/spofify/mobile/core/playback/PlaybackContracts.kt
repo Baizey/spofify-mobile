@@ -60,6 +60,14 @@ interface AudioExecutor {
         desiredPlaying: Boolean,
         isAuthorized: () -> Boolean,
     ): AudioResult
+    /** Speculative local start: never open a network source, even if the cached file disappears. */
+    val supportsLocalStart: Boolean get() = false
+    suspend fun executeLocal(binding: AudioBinding, track: PlaybackTrack, isAuthorized: () -> Boolean,
+        onlineCacheAllowed: () -> Boolean): AudioResult = AudioResult.REJECTED
+
+    /** Update display metadata for the same prepared source without seeking or preparing. */
+    fun updateMetadata(binding: AudioBinding, track: PlaybackTrack) {}
+
     /** Synchronously cancel pending starts and stop sound; preserve prepared media. */
     fun pause()
     fun facts(): AudioFacts

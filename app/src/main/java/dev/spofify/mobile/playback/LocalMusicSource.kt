@@ -15,6 +15,7 @@ import java.io.InterruptedIOException
 internal class LocalMusicRanges(
     private val installed: AudioSourceOwner,
     private val current: () -> Boolean,
+    private val allowTemporary: () -> Boolean = { false },
     choice: (() -> Boolean) -> MusicSourceChoice,
 ) : Closeable {
     private fun active() = installed.job.isActive && current()
@@ -23,7 +24,7 @@ internal class LocalMusicRanges(
     fun open(key: String?, position: Long): AudioStream {
         if (key != installed.key || !active()) throw InterruptedIOException("Local audio source retired")
         return try {
-            choice.openLocal(installed.trackId, position, allowTemporary = { false },
+            choice.openLocal(installed.trackId, position, allowTemporary = { !installed.networkStopped && allowTemporary() },
                 onChoice = { installed.downloadRetention = it }) ?: throw IOException("Song unavailable locally")
         } catch (e: IOException) { onReadFailure(); throw e }
     }

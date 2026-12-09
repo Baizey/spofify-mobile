@@ -177,12 +177,16 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
 
     // A hint to replace an installed HTTP representation at the next playback command.
     // The loader still pins and validates the file; this is not a playable-availability check.
-    fun hasStoredAudio(trackId: String): Boolean = storage.ready.value?.songs?.value?.any {
-        it.key.owner == owner && it.key.id == trackId && (it.offline || it.auto)
-    } == true
+    fun hasStoredAudio(trackId: String): Boolean = storedAudio(trackId) != null
 
-    fun hasPlayableDownload(trackId: String, allowed: () -> Boolean): Boolean =
-        storage.ready.value?.pin(SongKey(owner, trackId), downloadOnly = true) {
+    fun storedAudio(trackId: String): StoredSong? = storage.ready.value?.songs?.value?.firstOrNull {
+        it.key.owner == owner && it.key.id == trackId && (it.offline || it.auto)
+    }
+
+    fun hasPlayableDownload(trackId: String, allowed: () -> Boolean): Boolean = hasPlayableLocal(trackId, true, allowed)
+
+    fun hasPlayableLocal(trackId: String, downloadOnly: Boolean, allowed: () -> Boolean): Boolean =
+        storage.ready.value?.pin(SongKey(owner, trackId), downloadOnly) {
             allowed() && sessions.isCurrent(identity)
         }?.use { true } == true
 
