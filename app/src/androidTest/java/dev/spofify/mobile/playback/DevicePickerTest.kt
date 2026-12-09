@@ -90,7 +90,7 @@ class DevicePickerTest {
         assertTrue("Computer glyph should be wider than tall: $pcInk", pcInk.first > pcInk.second)
         assertTrue("Phone glyph should be taller than wide: $phoneInk", phoneInk.first < phoneInk.second)
         assertSameGlyphBounds(pcInk, triggerInk)
-        assertSameGlyphBounds(phoneInk, receiverInk)
+        assertTrue("Neutral speaker glyph should be square: $receiverInk", abs(receiverInk.first - receiverInk.second) <= 1.5 * density)
         save("device-picker-swapped-labels.png", captureSettledWindow())
 
         controllerOnly.performTouchInput { click() }
@@ -133,13 +133,13 @@ class DevicePickerTest {
         compose.waitUntil(5_000) { channel.state.value.snapshot?.selectedDeviceId == RECEIVER_ID }
         val unknown = compose.onNodeWithContentDescription("Playback devices: paused on Receiver").assertIsEnabled()
             .captureToImage().asAndroidBitmap()
-        assertSameGlyphBounds(phoneInk, glyphInk(unknown, leading = false))
+        assertSameGlyphBounds(receiverInk, glyphInk(unknown, leading = false))
         save("device-picker-trigger-unknown.png", unknown)
 
         compose.runOnIdle { channel.setOffline(true) }
         val offline = compose.onNodeWithContentDescription("Playback devices: paused on this phone").assertIsNotEnabled()
             .captureToImage().asAndroidBitmap()
-        assertSameGlyphBounds(phoneInk, glyphInk(offline, leading = false))
+        assertSameGlyphBounds(receiverInk, glyphInk(offline, leading = false))
         save("device-picker-trigger-offline.png", offline)
         compose.runOnIdle { assertEquals(2, socket.writes.size) }
     }
