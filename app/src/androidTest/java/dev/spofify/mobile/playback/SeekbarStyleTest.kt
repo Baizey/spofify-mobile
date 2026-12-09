@@ -14,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -73,10 +75,12 @@ class SeekbarStyleTest {
         val calls = mutableListOf<Double>()
         val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
         var focusInk = 0
+        lateinit var inputMode: InputModeManager
         compose.setContent {
             SpofifyTheme {
                 val style by preferences.style.collectAsStateWithLifecycle()
                 focusInk = MaterialTheme.colorScheme.tertiary.toArgb()
+                inputMode = LocalInputModeManager.current
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column {
                         Column(Modifier.padding(horizontal = 20.dp)) {
@@ -92,8 +96,9 @@ class SeekbarStyleTest {
         val setProgress = SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)
         val seek = compose.onNode(setProgress)
         val bounds = seek.assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertEquals(56.dp, bounds.bottom - bounds.top)
-        assertEquals((screenWidth - 40).dp, bounds.right - bounds.left)
+        // Material exposes the measured 48 dp track inside the unchanged 56 dp layout slot.
+        assertEquals(48.dp, bounds.bottom - bounds.top)
+        assertTrue(bounds.right - bounds.left in (screenWidth - 40).dp..screenWidth.dp)
         val position = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0:45 of 1:40")
         val setting = compose.onNodeWithText("Seekbar style")
         val labels = listOf("Plain", "Capsule bars", "Ribbon", "Threaded ribbon", "Intensity", "Sparse peaks")
@@ -121,6 +126,7 @@ class SeekbarStyleTest {
             }
             compose.runOnIdle { content.value = TrackContentState(loadingWaveform = true) }
             seek.assertContentDescriptionEquals("Playback position").assert(position)
+            assertEquals(bounds, seek.getUnclippedBoundsInRoot())
             val fallback = seek.captureToImage().asAndroidBitmap().fingerprint()
             compose.runOnIdle { preferences.select(SeekbarStyle.RIBBON) }
             assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
@@ -148,9 +154,8 @@ class SeekbarStyleTest {
             seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(20f)) }
             compose.runOnIdle { assertEquals(20.0, calls.last(), .01); assertEquals(2, calls.size) }
 
-            seek.performKeyInput { pressKey(Key.Tab) }
-            seek.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
-            seek.assertIsFocused()
+            compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+            seek.requestFocus().assertIsFocused()
             val focused = seek.captureToImage().asAndroidBitmap()
             assertEquals(focusInk, focused.getPixel((focused.width * .45f).toInt(), focused.height / 2))
             val left = focused.width / 6

@@ -92,7 +92,6 @@ internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: F
                                         Size(barWidth, height))
                                 }
                             }
-                            else -> Unit
                         }
                     }
                     clipRect(right = cursor) { drawEnvelope(played) }
