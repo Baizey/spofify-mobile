@@ -97,28 +97,36 @@ for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 run_lyrics_case() {
     local scale=$1 method=$2 prefix=${3%.png} render status=0
     shift 2
-    "$adb" -s "$serial" shell settings put system font_scale "$scale"
+    "$adb" -s "$serial" shell settings put system font_scale "$scale" || return 1
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
-        | tee "$outputs/$prefix-instrumentation.txt" || status=$?
+        | tee "$state/$prefix-instrumentation.txt" || status=$?
     # Keep any frames rendered before a failed assertion; passing cases still require every frame.
     for render in "$@"; do
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render" || return 1
         fi
     done
-    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/$prefix-instrumentation.txt"; then
-        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/$prefix-logcat.txt"
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/$prefix-instrumentation.txt"; then
         return 1
     fi
     for render in "$@"; do
-        test -s "$outputs/$render"
+        test -s "$outputs/$render" || return 1
     done
 }
-run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause lyrics-compact-320dp.png
-run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png
+lyrics_status=0
+run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause \
+    lyrics-compact-320dp.png lyrics-plain-320dp.png lyrics-missing-320dp.png || lyrics_status=1
+run_lyrics_case 1.0 keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlayback \
+    lyrics-compact-320dp-keyboard.png || lyrics_status=1
+run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png || lyrics_status=1
 run_lyrics_case 1.0 integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence \
-    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png
-run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast lyrics-compact-320dp-large.png
+    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png || lyrics_status=1
+run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast \
+    lyrics-compact-320dp-large.png lyrics-compact-320dp-large-first.png lyrics-compact-320dp-large-last.png || lyrics_status=1
+"$adb" -s "$serial" shell wm size 1200x1440
+run_lyrics_case 1.0 wideRailUsesCueCentersAndGuardsDragCommit \
+    lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png lyrics-wide-600dp-drag-preview.png || lyrics_status=1
+if [[ "$lyrics_status" != 0 ]]; then exit "$lyrics_status"; fi
 "$adb" -s "$serial" shell settings put system font_scale 1.0
 "$adb" -s "$serial" shell wm density reset
 "$adb" -s "$serial" shell wm size reset
