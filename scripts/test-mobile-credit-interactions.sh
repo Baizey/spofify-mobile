@@ -163,11 +163,24 @@ case "$expect_early" in
     *) exit 2 ;;
 esac
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e class "$background_test" \
+"$adb" -s "$serial" shell am instrument -w -r -e class "$background_test#serviceProtectsRealBufferingBeforeTheActivityStops" \
     -e expectEarlyMediaForeground "$expect_early" "$runner" \
     | tee "$outputs/background-playback-instrumentation.txt" || status=$?
 if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/background-playback-instrumentation.txt" ||
     ! grep -q "^INSTRUMENTATION_STATUS: background_playback_admission=$marker" "$outputs/background-playback-instrumentation.txt"; then
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/background-playback-logcat.txt"
     exit 1
+fi
+
+if [[ "$expect_early" == true ]]; then
+    "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r \
+        -e class "$background_test#verifiedPlaylistHintStartsRealAudioBeforeQueueAndDoesNotSeekOnCommit" "$runner" \
+        | tee "$outputs/playlist-fast-start-instrumentation.txt" || status=$?
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/playlist-fast-start-instrumentation.txt" ||
+        ! grep -q '^INSTRUMENTATION_STATUS: playlist_fast_start=advanced-before-queue' "$outputs/playlist-fast-start-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/playlist-fast-start-logcat.txt"
+        exit 1
+    fi
 fi

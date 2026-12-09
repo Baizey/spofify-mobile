@@ -24,6 +24,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -114,6 +115,62 @@ class BackgroundPlaybackAdmissionTest {
         }
     }
 
+    @Test fun verifiedPlaylistHintStartsRealAudioBeforeQueueAndDoesNotSeekOnCommit() {
+        assumeTrue(Build.VERSION.SDK_INT >= 35)
+        val origin = Fixture()
+        MockWebServer().use { server ->
+            server.dispatcher = origin
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            var signedIn = false
+            try {
+                await("fresh fixture profile") { app.sessions.state.value is AuthState.SignedOut &&
+                    app.sessions.offlinePolicyLoaded.value && !app.sessions.manualOffline.value }
+                main {
+                    app.sessions.signIn("http://127.0.0.1:${server.port}", "synthetic", "synthetic")
+                    signedIn = true
+                }
+                val diagnostics = { describe(origin) }
+                await("the active Android output", diagnostics) {
+                    val view = app.playback.current?.view
+                    view?.connection == PlaybackConnectionState.READY && view.localOutput
+                }
+                assertTrue("phone opted in on the upgrade", origin.optedIn)
+                origin.releaseAudio.countDown()
+                origin.sendPlaylistStart()
+                await("real provisional Media3 playback with the canonical queue withheld", diagnostics) {
+                    val player = app.playback.current?.audio?.player ?: return@await false
+                    player.isPlaying && player.currentPosition >= 250 && isMediaForeground()
+                }
+                val (source, position) = main {
+                    val player = requireNotNull(app.playback.current?.audio?.player)
+                    requireNotNull(player.currentMediaItem?.localConfiguration?.customCacheKey) to player.currentPosition
+                }
+                assertEquals("unconfirmed PCM is not reported", 0, origin.playingReports.get())
+                origin.commitPlaylist()
+                await("full queue commits and confirms the real visit", diagnostics) {
+                    app.playback.current?.view?.snapshot?.state?.occurrence?.eventId == "test-visit" &&
+                        origin.playingReports.get() > 0
+                }
+                main {
+                    val player = requireNotNull(app.playback.current?.audio?.player)
+                    assertEquals("same Media3 installation", source, player.currentMediaItem?.localConfiguration?.customCacheKey)
+                    assertTrue("no audible restart or seek", player.isPlaying && player.currentPosition >= position)
+                }
+                assertEquals("one media request", 1, origin.audioReads())
+                instrumentation.sendStatus(2, Bundle().apply { putString("playlist_fast_start", "advanced-before-queue") })
+            } finally {
+                origin.releaseAudio.countDown()
+                main {
+                    if (signedIn) app.sessions.signOut()
+                    activity.finish()
+                }
+                if (signedIn) await("fixture account retired") { app.playback.current == null && !isMediaForeground() }
+            }
+        }
+    }
+
     private fun assertHeldSource() = main {
         val player = requireNotNull(app.playback.current?.audio?.player)
         assertEquals(Player.STATE_BUFFERING, player.playbackState)
@@ -160,6 +217,24 @@ class BackgroundPlaybackAdmissionTest {
         private val hello = AtomicInteger()
         private val snapshots = AtomicInteger()
         private val play = AtomicInteger()
+        private val bound = AtomicReference<WebSocket>()
+        val playingReports = AtomicInteger()
+        @Volatile var optedIn = false
+            private set
+
+        fun audioReads() = requests.get(Route.WAV.ordinal)
+
+        fun sendPlaylistStart() {
+            assertTrue(requireNotNull(bound.get()).send("""{"type":"playStart","generation":1,"revision":1,"commandId":"remote:1","trackId":"$TRACK"}"""))
+        }
+
+        fun commitPlaylist() {
+            val command = """{"type":"command","id":"remote:1","issuedAtMs":${System.currentTimeMillis()},
+                "basis":{"sessionId":"room","generation":1,"revision":1},"action":{"type":"play","selection":
+                {"kind":"track","track":{"id":"$TRACK","entryId":"second"},"context":$PLAYLIST_CONTEXT}}}"""
+            assertTrue(requireNotNull(bound.get()).send("""{"type":"state","generation":1,"revision":2,
+                "command":$command,"delta":$PLAYLIST_DELTA}"""))
+        }
 
         fun counts(): String = Route.entries.joinToString(prefix = "requests[", postfix = "]") {
             "${it.name.lowercase()}=${requests.get(it.ordinal)}"
@@ -178,7 +253,10 @@ class BackgroundPlaybackAdmissionTest {
                 Route.SESSION -> json(SESSION)
                 Route.LOGOUT -> MockResponse().setResponseCode(204)
                 Route.CONNECT -> json("""{"ticket":"synthetic"}""")
-                Route.SOCKET -> playbackSocket()
+                Route.SOCKET -> {
+                    optedIn = request.getHeader("Spofify-Playback-Start") == "1"
+                    playbackSocket()
+                }
                 Route.WAV -> {
                     audioRequested.countDown()
                     if (!releaseAudio.await(12, SECONDS)) MockResponse().setResponseCode(503)
@@ -199,7 +277,11 @@ class BackgroundPlaybackAdmissionTest {
                             "owner":{"generation":1,"deviceId":$id},"devices":[{"deviceId":$id,"name":"Phone","canPlay":true}],
                             "player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},
                             "serverTimeMs":${System.currentTimeMillis()}}"""
+                        bound.set(webSocket)
                         if (webSocket.send(snapshot)) snapshots.incrementAndGet()
+                    }
+                    "report" -> if (frame["observation"]?.jsonObject?.get("status")?.jsonPrimitive?.content == "playing") {
+                        playingReports.incrementAndGet()
                     }
                     "command" -> if (frame["action"]?.jsonObject?.get("type")?.jsonPrimitive?.content == "play") {
                         play.incrementAndGet()
@@ -229,6 +311,13 @@ class BackgroundPlaybackAdmissionTest {
         const val COOKIE = "spofify_session=synthetic; Path=/; HttpOnly; Max-Age=3600; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
         const val SESSION = """{"accountId":"background-fixture","username":"synthetic","role":"user","csrfToken":"synthetic"}"""
         const val PLAY_DELTA = """{"queue":{"kind":"replace","rows":[{"id":"background-wave","name":"Synthetic WAV","artists":[],"albumId":"fixture","albumName":"Fixture","duration":20,"key":1,"order":1,"intent":"low"}]},"cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
+        const val PLAYLIST_CONTEXT = """{"kind":"playlist","id":"fixture-playlist","name":"Fixture"}"""
+        val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":2,"rows":[
+            {"id":"$TRACK","name":"Canonical second occurrence","artists":[],"duration":20,"key":1,"order":2,
+            "intent":"low","entryId":"second","playbackContext":$PLAYLIST_CONTEXT},
+            {"id":"$TRACK","name":"Canonical first occurrence","artists":[],"duration":20,"key":2,"order":1,
+            "intent":"low","entryId":"first","playbackContext":$PLAYLIST_CONTEXT}]},
+            "cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
 
         fun syntheticWav(): ByteArray {
             val rate = 16_000
