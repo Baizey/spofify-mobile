@@ -53,20 +53,23 @@ internal class LyricCueScale(lyrics: TrackLyrics, seekBeforeMs: Long) {
 }
 
 @Composable
-internal fun LyricCueRail(list: LazyListState, scale: LyricCueScale, active: Int?, enabled: Boolean,
-    focused: Boolean, modifier: Modifier) {
+internal fun LyricCueRail(list: LazyListState, scale: LyricCueScale, active: Int?, preview: Int?,
+    enabled: Boolean, focused: Boolean, modifier: Modifier) {
     val first = scale.first ?: return
     val last = scale.last ?: return
-    val playedThrough = active?.let(scale::playedThrough)
-    val hasThumb = active != null && active in scale
+    val previewCue = preview?.takeIf { enabled && it in scale }
+    val railCue = previewCue ?: active
+    val playedThrough = railCue?.let(scale::playedThrough)
+    val hasThumb = railCue != null && railCue in scale
     val colors = MaterialTheme.colorScheme
     val rail = colors.onSurfaceVariant.copy(alpha = .44f)
+    val accented = enabled && (focused || previewCue != null)
     val thumb = when {
         !enabled -> colors.onSurfaceVariant
-        focused -> colors.tertiary
+        accented -> colors.tertiary
         else -> colors.primary
     }
-    val fill = thumb.copy(alpha = if (enabled && focused) 1f else .78f)
+    val fill = thumb.copy(alpha = if (accented) 1f else .78f)
     Canvas(modifier.clipToBounds()) {
         val layout = list.layoutInfo
         val rows = layout.visibleItemsInfo
@@ -85,13 +88,16 @@ internal fun LyricCueRail(list: LazyListState, scale: LyricCueScale, active: Int
         segment(rail, start, end)
         if (playedThrough != null) segment(fill, start, position(playedThrough))
         // Never clamp an off-screen playhead to the edge of the viewport.
-        if (hasThumb) rows.firstOrNull { it.index == active }?.let { row ->
+        if (hasThumb) rows.firstOrNull { it.index == railCue }?.let { row ->
             drawCircle(thumb, 5.5.dp.toPx(), Offset(x, row.center(layout)))
         }
     }
 }
 
 private fun LazyListItemInfo.center(layout: LazyListLayoutInfo) = offset - layout.viewportStartOffset + size / 2f
+
+// A captured pointer can leave and return. Keep auto-follow suspended even outside the lane.
+internal data class LyricRailPress(val cue: Int?)
 
 /** The rail owns its drag; the lyric text still scrolls and treats a tap as one exact cue. */
 internal fun Modifier.lyricRailInput(
@@ -101,39 +107,48 @@ internal fun Modifier.lyricRailInput(
     targetAt: (Int) -> LyricSeek?,
     seek: (LyricSeek, Boolean) -> Boolean,
     epoch: () -> Int,
-    preview: (Int?) -> Unit,
+    onPress: (LyricRailPress?) -> Unit,
 ): Modifier = pointerInput(list, rtl) {
     awaitEachGesture {
         val down = awaitFirstDown(pass = PointerEventPass.Initial)
-        val x = if (rtl) size.width - down.position.x else down.position.x
-        val inset = lyricHorizontalInset.roundToPx()
-        if (x < inset || x >= inset + lyricCueLaneWidth.roundToPx() || list.isScrollInProgress) return@awaitEachGesture
+        val startSize = size
+        val laneStart = lyricHorizontalInset.roundToPx()
+        val laneEnd = laneStart + lyricCueLaneWidth.roundToPx()
+        fun inRailViewport(point: Offset): Boolean {
+            val x = if (rtl) startSize.width - point.x else point.x
+            return point.x >= 0f && point.x < startSize.width && point.y >= 0f && point.y < startSize.height &&
+                x >= laneStart && x < laneEnd
+        }
+        if (!inRailViewport(down.position) || list.isScrollInProgress) return@awaitEachGesture
         val boundScale = scale() ?: return@awaitEachGesture
         val startIndex = boundScale.nearestVisible(list.layoutInfo, down.position.y, starting = true) ?: return@awaitEachGesture
         val basis = targetAt(startIndex)?.takeIf { seek(it, false) } ?: return@awaitEachGesture
         val startEpoch = epoch()
-        val startSize = size
         down.consume()
-        preview(startIndex)
+        onPress(LyricRailPress(startIndex))
         try {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val change = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
                 if (change.isConsumed || event.type == PointerEventType.Scroll || epoch() != startEpoch ||
                     list.isScrollInProgress || size != startSize || scale() !== boundScale) break
-                val index = boundScale.nearestVisible(list.layoutInfo, change.position.y, starting = false) ?: break
-                val candidate = basis.copy(index = index)
+                // Keep capture across moves, but never snap or commit an escaped release.
+                val index = if (inRailViewport(change.position))
+                    boundScale.nearestVisible(list.layoutInfo, change.position.y, starting = false) else null
                 change.consume()
                 if (!change.pressed) {
-                    // A drag may change the cue but can never rebind to another read or playback visit.
-                    val live = targetAt(index)
-                    if (live != null && live == candidate && live.lyrics === basis.lyrics) seek(candidate, true)
+                    if (index != null) {
+                        // A drag may change the cue but can never rebind to another read or playback visit.
+                        val candidate = basis.copy(index = index)
+                        val live = targetAt(index)
+                        if (live != null && live == candidate && live.lyrics === basis.lyrics) seek(candidate, true)
+                    }
                     break
                 }
-                preview(index)
+                onPress(LyricRailPress(index))
             }
         } finally {
-            preview(null)
+            onPress(null)
         }
     }
 }

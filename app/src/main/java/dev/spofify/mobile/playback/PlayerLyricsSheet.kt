@@ -143,7 +143,8 @@ private fun LyricsViewport(
 ) {
     val list = rememberLazyListState()
     val scale = remember(lyrics, extent) { extent?.let { LyricCueScale(lyrics, it.seekBeforeMs) } }
-    var railPreview by remember { mutableStateOf<Int?>(null) }
+    var railPress by remember { mutableStateOf<LyricRailPress?>(null) }
+    val railPreview = railPress?.cue?.takeIf { seekEnabled }
     var focusedCue by remember { mutableStateOf<LyricSeek?>(null) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var following by remember { mutableStateOf(true) }
@@ -164,14 +165,14 @@ private fun LyricsViewport(
     val density = LocalDensity.current
     Column(modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val railPressed = railPreview != null
+            val railPressed = railPress != null
             LaunchedEffect(active, following, extent, constraints, density, railPressed) {
                 if (extent != null && following && active != null && !railPressed) list.centerLyric(active)
             }
             LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(scroll)
                 .lyricRailInput(list, rtl, { currentScale }, { currentTarget(it) }, { target, activate ->
                     action(target, activate)
-                }, { browseEpoch }, { railPreview = it })
+                }, { browseEpoch }, { railPress = it })
                 .onPreviewKeyEvent {
                     if (it.type == KeyEventType.KeyDown && it.key in listOf(Key.DirectionDown, Key.DirectionUp,
                             Key.PageDown, Key.PageUp, Key.MoveHome, Key.MoveEnd)) manual()
@@ -206,8 +207,8 @@ private fun LyricsViewport(
                 }
             }
             if (scale != null) Box(Modifier.matchParentSize().padding(horizontal = lyricHorizontalInset)) {
-                LyricCueRail(list, scale, active, seekEnabled, focused = focusedCue != null,
-                    Modifier.align(Alignment.TopStart).width(lyricCueLaneWidth).fillMaxHeight())
+                LyricCueRail(list, scale, active, railPreview, seekEnabled, focused = focusedCue != null,
+                    modifier = Modifier.align(Alignment.TopStart).width(lyricCueLaneWidth).fillMaxHeight())
             }
         }
         if (extent != null) LyricsFollowRail(following) { following = true }

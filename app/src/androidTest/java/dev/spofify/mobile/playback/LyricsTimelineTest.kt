@@ -245,11 +245,37 @@ class LyricsTimelineTest {
         assertNoCommands()
         changeContent(gapped)
         val from = railPoint(lines[5].text)
-        // Release inside the blank row, on the next cue's side of the midpoint.
+        // Preview inside the blank row, on the next cue's side of the midpoint.
         val to = (from + railPoint(lines[7].text)) / 2f + Offset(0f, 5f)
         viewport.performTouchInput { down(from); moveTo(to, delayMillis = 200) }
         assertNoCommands()
-        assertThumb(lines[5].text, primary) // A drag previews the target, not a speculative playhead.
+        active.assert(hasText(lines[5].text))
+        assertThumb(lines[7].text, tertiary)
+        assertNoThumb(lines[5].text)
+        assertEquals("Preview fill extends beyond the verified playback cue", tertiary,
+            viewport.captureToImage().asAndroidBitmap().getPixel(to.x.roundToInt(), to.y.roundToInt()))
+        save("lyrics-wide-600dp-drag-preview.png")
+        viewport.performTouchInput { cancel() } // Android ACTION_CANCEL must never submit a seek.
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+
+        viewport.performTouchInput {
+            down(from); moveTo(to); moveTo(to.copy(x = width + 4f)); up()
+        }
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+        viewport.performTouchInput {
+            down(from); moveTo(to); moveTo(to.copy(y = height + 12f)); up()
+        }
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+        status.assertIsDisplayed()
+
+        viewport.performTouchInput { down(from); moveTo(to.copy(y = -4f)) }
+        assertThumb(lines[5].text, primary) // Leaving temporarily restores the playback thumb.
+        viewport.performTouchInput { moveTo(to, delayMillis = 200) }
+        assertThumb(lines[7].text, tertiary) // Returning to the viewport can resume this drag.
+        assertNoCommands()
         viewport.performTouchInput { up() }
         assertSeek(lines[7].startMs)
     }

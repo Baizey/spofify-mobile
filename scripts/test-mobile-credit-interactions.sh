@@ -125,7 +125,7 @@ run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstA
     lyrics-compact-320dp-large.png lyrics-compact-320dp-large-first.png lyrics-compact-320dp-large-last.png || lyrics_status=1
 "$adb" -s "$serial" shell wm size 1200x1440
 run_lyrics_case 1.0 wideRailUsesCueCentersAndGuardsDragCommit \
-    lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png || lyrics_status=1
+    lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png lyrics-wide-600dp-drag-preview.png || lyrics_status=1
 if [[ "$lyrics_status" != 0 ]]; then exit "$lyrics_status"; fi
 "$adb" -s "$serial" shell settings put system font_scale 1.0
 "$adb" -s "$serial" shell wm density reset

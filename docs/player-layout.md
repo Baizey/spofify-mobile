@@ -68,10 +68,13 @@ automatic polling or acquisition.
 The full sheet uses JetBrains Mono and reserves one fixed start-side lane for
 its timed seek rail. The rail runs between the first and last eligible cue
 centers, using the measured lyric rows, not a time-linear physical scale. Its
-thumb follows the verified playback cue, not browsing or drag preview. Gaps
-retain the fill through the last played eligible cue without a thumb. Plain and
+thumb follows the verified playback cue while browsing. A rail drag previews a
+cue on the thumb and fill without changing the current lyric highlight; leaving
+the rail or cancelling restores the playback position. Gaps retain the fill
+through the last played eligible cue without a thumb. Plain and
 missing lyrics have no rail; verified timed lyrics can show read-only progress.
 Cue times are available to screen readers without printing them beside the text.
 Tap a lyric or use its keyboard action to seek to it. Tap or drag the rail to
-seek to the nearest visible eligible cue on release. Dragging the lyrics still
+seek to the nearest visible eligible cue on release inside the rail viewport.
+Dragging the lyrics still
 browses; the current-line control resumes following.
