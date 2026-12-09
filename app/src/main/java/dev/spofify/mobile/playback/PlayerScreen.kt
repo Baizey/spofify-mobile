@@ -91,6 +91,7 @@ internal fun FullPlayer(
     creditReturn: PlayerCreditReturn?,
     onCreditReturnUsed: () -> Unit,
     onNavigate: (MusicDestination, PlayerCreditReturn?) -> Unit,
+    seekbarStyle: SeekbarStyle = SeekbarStyle.default,
     onDismiss: () -> Unit,
 ) {
     val playback = controller.observeState()
@@ -163,7 +164,7 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        PlaybackSeek(playback, seekContext, currentContent) { controller.seek(seekContext, it) }
+                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { controller.seek(seekContext, it) }
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
