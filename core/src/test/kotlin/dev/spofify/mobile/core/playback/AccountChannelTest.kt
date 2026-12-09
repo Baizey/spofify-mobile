@@ -916,6 +916,35 @@ class AccountChannelTest {
         assertTrue(f.socket.commands().isEmpty())
     }
 
+    @Test fun rememberedTraversalSkipsCachedProjectionAndKeepsExactOccurrences() = runTest {
+        val playlist = PlaybackContext("playlist", "remembered", "Playlist", revision = 1)
+        val other = PlaybackContext("playlist", "other", "Other")
+        val a = rows[0].copy(entryId = "a", playbackContext = playlist, intent = "high")
+        val b = rows[1].copy(entryId = "b", playbackContext = playlist, intent = "next")
+        val c = a.copy(id = "third", entryId = "c", key = 3, order = 3)
+        val cacheReads = mutableListOf<String?>()
+        val f = Fixture(this, localRows = { _, ctx ->
+            cacheReads += ctx?.id
+            LocalPlaybackRows(listOf(a.copy(id = "cached", entryId = "cached", playbackContext = ctx)))
+        })
+        f.connect()
+        f.snapshot(AccountState(listOf(a, c, b), first, "off", true, collectionFirst = b.key), owner = "other")
+        assertEquals(listOf(c.key, b.key), f.view.snapshot?.state?.highKeys)
+
+        val latestPlaylist = playlist.copy(revision = 2)
+        assertTrue(f.channel.playCollection(latestPlaylist))
+        assertEquals(listOf("b", "c", "a"), f.view.queue.map { it.entryId })
+        f.result(f.socket.commands().last(), "unavailable", 1)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference(a.id, entryId = a.entryId), latestPlaylist))
+        assertEquals(listOf("a", "b", "c"), f.view.queue.map { it.entryId })
+        assertEquals(emptyList<String?>(), cacheReads)
+
+        assertTrue(f.channel.playCollection(other))
+        assertEquals(listOf("cached"), f.view.queue.map { it.entryId })
+        assertEquals(listOf(other.id), cacheReads)
+        assertTrue(f.audio.starts.isEmpty())
+    }
+
     @Test fun onlinePlaylistSelectionRequiresCurrentMembershipButLocalSelectionDoesNot() = runTest {
         var confirmed = false
         val f = Fixture(this, confirmedPlaylist = { it == "p" && confirmed })
@@ -1002,6 +1031,19 @@ class AccountChannelTest {
         assertEquals(0L, f.view.established)
         assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
         assertTrue(f.audio.starts.isEmpty())
+    }
+
+    @Test fun snapshotWithInvalidQueueKeysCannotEstablishPlaybackBinding() = runTest {
+        val current = rows.first()
+        for (invalid in listOf(listOf(current, rows.last().copy(key = current.key)),
+            listOf(current, rows.last().copy(key = FIRST_PREVIEW_KEY)), listOf(rows.last()))) {
+            val f = Fixture(this)
+            f.connect()
+            f.snapshot(AccountState(invalid, first, "off", false))
+            assertFalse(f.socket.isOpen)
+            assertEquals(0L, f.view.established)
+            assertTrue(f.audio.starts.isEmpty())
+        }
     }
 
     @Test fun snapshotWithLegacyCursorCannotEstablishPlaybackBinding() = runTest {

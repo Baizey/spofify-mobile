@@ -145,7 +145,6 @@ class AccountChannel(
 
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
-    private fun projected() = projection.project(confirmed, pending.values)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
         confirmed.copy(cursor = nativeCursor) else confirmed
 
@@ -790,12 +789,14 @@ class AccountChannel(
         }
         if (desynced || pending.size >= MAX_PENDING) return false
         val c = (nativeCursor.takeIf { isOwner() && nativeAhead() } ?: confirmed.cursor)
-        val display = projection.project(displayBasis(), pending.values)
-        // The displayed speculative visit has no shared occurrence ID. Never seek or navigate
-        // the outgoing visit on its behalf, even if the preceding choice eventually fails.
-        if (action.kind in OCCURRENCE_ACTIONS && !display.cursor.sameVisit(c)) return false
-        val basisState = display.takeIf { it.cursor.sameVisit(c) } ?: confirmed.copy(cursor = c)
-        val successor = if (action.kind == "next") LocalPlaybackQueue.successor(basisState.presentation(), false)?.let { basisState.queue[it].key } ?: 0L else null
+        val successor = if (action.kind in OCCURRENCE_ACTIONS) {
+            val display = projection.project(displayBasis(), pending.values)
+            // The displayed speculative visit has no shared occurrence ID. Never seek or navigate
+            // the outgoing visit on its behalf, even if the preceding choice eventually fails.
+            if (!display.cursor.sameVisit(c)) return false
+            if (action.kind == "next") LocalPlaybackQueue.successor(display.presentation(), false)
+                ?.let { display.queue[it].key } ?: 0L else null
+        } else null
         val id = newCommandId() ?: return false
         val cmd = AccountCommand(id, clock.wallTimeMs().coerceAtLeast(0),
             AccountBasis(sessionId, owner.generation, revision, c.occurrence, c.key.takeIf { it != 0L }, successor), action)
@@ -808,7 +809,7 @@ class AccountChannel(
             nativeCursor = confirmed.cursor
             nativeRevision = revision
         }
-        pending[cmd.id] = projection.prepare(cmd, projected())
+        pending[cmd.id] = projection.prepare(cmd) { projection.project(confirmed, pending.values).queue }
         timeouts[cmd.id] = clock.monotonicMs() + SETTLEMENT_MS
         error = null
         publish()
