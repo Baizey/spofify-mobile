@@ -46,8 +46,9 @@ runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
 picker_test=dev.spofify.mobile.playback.DevicePickerTest
+seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -90,6 +91,28 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/device-picker-i
     exit 1
 fi
 for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
+
+# Render the real horizontal seek control and appearance picker at two Android screen widths.
+"$adb" -s "$serial" shell wm density 320
+for width in 320 600; do
+    "$adb" -s "$serial" shell wm size "$((width * 2))x1440"
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r -e seekbarWidth "$width" -e class "$seekbar_test" "$runner" \
+        > "$state/seekbar-${width}dp.txt" || status=$?
+    renders=()
+    for key in picker 0 1 2 3 4 5 focus; do
+        name="seekbar-$key-${width}dp.png"
+        renders+=("$name")
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+        fi
+    done
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/seekbar-${width}dp.txt"; then
+        tail -80 "$state/seekbar-${width}dp.txt" >&2
+        exit 1
+    fi
+    for name in "${renders[@]}"; do test -s "$outputs/$name"; done
+done
 
 # Use the actual Android configuration on this disposable emulator, not a local-density override.
 "$adb" -s "$serial" shell wm size 640x1140

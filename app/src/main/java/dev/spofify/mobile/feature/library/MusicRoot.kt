@@ -40,6 +40,7 @@ import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
+import dev.spofify.mobile.storage.SeekbarPreferences
 
 private const val PlayerCreditReturnKey = "playerCreditReturn"
 
@@ -63,6 +64,7 @@ internal fun MusicRoot(
     val keyboard = LocalSoftwareKeyboardController.current
     val native by playbackOwner.state.collectAsStateWithLifecycle()
     val player = native?.takeIf { it.identity == identity } ?: return
+    val seekbarPreferences = remember(context.applicationContext) { SeekbarPreferences(context.applicationContext) }
     val source by player.music.sources.collectAsStateWithLifecycle()
     val loader = remember(source) { artworkLoader(context.applicationContext, source.library, source.local) }
     val stores = remember(source) { SourceModels() }
@@ -140,7 +142,7 @@ internal fun MusicRoot(
     val currentOpen by rememberUpdatedState(open)
     val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
     val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
-    val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic) {
+    val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic, seekbarPreferences) {
         {
             composable("history") {
                 HistoryScreen(currentPlayer.value.music, currentLoader, currentController.value, workOffline, historyVisible, navigate)
@@ -180,6 +182,7 @@ internal fun MusicRoot(
                     onCache = { navigation.navigate("music-cache") }, onAccount = { navigation.navigate("account") },
                     onCredits = { navigation.navigate("credits") },
                     playbackSetting = { CrossfadeSetting(currentPlayer.value) },
+                    appearanceSetting = { SeekbarStyleSetting(seekbarPreferences) },
                     updates = { currentUpdates.value() })
             }
             composable("music-cache") { dev.spofify.mobile.feature.settings.MusicCacheScreen(currentPlayer.value.cache) }
@@ -240,6 +243,7 @@ internal fun MusicRoot(
       target?.let { active ->
         if (expanded) FullPlayer(active, loader, source.content, source.local,
             creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null },
+            seekbarStyle = seekbarPreferences.style.collectAsStateWithLifecycle().value,
             onNavigate = { destination, returnTo ->
                 val before = navigation.currentBackStackEntry
                 pendingPlayerReturn = null
