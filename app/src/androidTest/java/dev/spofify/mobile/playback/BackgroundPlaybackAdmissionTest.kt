@@ -15,6 +15,8 @@ import dev.spofify.mobile.MainActivity
 import dev.spofify.mobile.SpofifyApplication
 import dev.spofify.mobile.core.auth.AuthState
 import dev.spofify.mobile.core.playback.PlaybackConnectionState
+import dev.spofify.mobile.core.playback.PlaybackContext
+import dev.spofify.mobile.core.playback.PlaybackTrack
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import java.net.InetAddress
 import java.nio.ByteBuffer
@@ -311,12 +313,13 @@ class BackgroundPlaybackAdmissionTest {
         const val COOKIE = "spofify_session=synthetic; Path=/; HttpOnly; Max-Age=3600; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
         const val SESSION = """{"accountId":"background-fixture","username":"synthetic","role":"user","csrfToken":"synthetic"}"""
         const val PLAY_DELTA = """{"queue":{"kind":"replace","rows":[{"id":"background-wave","name":"Synthetic WAV","artists":[],"albumId":"fixture","albumName":"Fixture","duration":20,"key":1,"order":1,"intent":"low"}]},"cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
-        const val PLAYLIST_CONTEXT = """{"kind":"playlist","id":"fixture-playlist","name":"Fixture"}"""
-        val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":2,"rows":[
-            {"id":"$TRACK","name":"Canonical second occurrence","artists":[],"duration":20,"key":1,"order":2,
-            "intent":"low","entryId":"second","playbackContext":$PLAYLIST_CONTEXT},
-            {"id":"$TRACK","name":"Canonical first occurrence","artists":[],"duration":20,"key":2,"order":1,
-            "intent":"low","entryId":"first","playbackContext":$PLAYLIST_CONTEXT}]},
+        private val playlist = PlaybackContext("playlist", "fixture-playlist", "Fixture")
+        val PLAYLIST_CONTEXT = Json.encodeToString(PlaybackContext.serializer(), playlist)
+        private val selected = PlaybackTrack(TRACK, "Canonical second occurrence", emptyList(), "Fixture", "fixture",
+            20.0, 1, 2, "low", entryId = "second", playbackContext = playlist)
+        private val playlistRows = listOf(selected, selected.copy(name = "Canonical first occurrence", key = 2, order = 1,
+            entryId = "first")).joinToString(",") { Json.encodeToString(PlaybackTrack.serializer(), it) }
+        val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":2,"rows":[$playlistRows]},
             "cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
 
         fun syntheticWav(): ByteArray {
