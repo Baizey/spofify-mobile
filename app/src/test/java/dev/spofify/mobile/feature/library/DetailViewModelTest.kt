@@ -445,21 +445,21 @@ class DetailViewModelTest {
         val model = model(api, MusicKind.ARTIST)
         advanceUntilIdle()
         val rows = model.state.value.rows
-        assertEquals("Catalogue", model.state.value.rankMode.label)
-        model.toggleRankMode()
         assertEquals("Your plays", model.state.value.rankMode.label)
+        model.toggleRankMode()
+        assertEquals("Catalogue", model.state.value.rankMode.label)
         assertSame(rows, model.state.value.rows)
         assertEquals(listOf(0), api.offsets)
         assertEquals(1, api.detailReads)
         assertEquals("Rankings unavailable", DETAIL_RANKINGS_UNAVAILABLE)
         model.more()
         advanceUntilIdle()
-        assertEquals(DetailRankMode.PERSONAL, model.state.value.rankMode)
+        assertEquals(DetailRankMode.CATALOGUE, model.state.value.rankMode)
         model.refresh()
         advanceUntilIdle()
-        assertEquals(DetailRankMode.PERSONAL, model.state.value.rankMode)
-        model.toggleRankMode()
         assertEquals(DetailRankMode.CATALOGUE, model.state.value.rankMode)
+        model.toggleRankMode()
+        assertEquals(DetailRankMode.PERSONAL, model.state.value.rankMode)
     }
 
     @Test fun genreMetadataIsOptionalAndNeverDerivedFromUnrelatedRows() {

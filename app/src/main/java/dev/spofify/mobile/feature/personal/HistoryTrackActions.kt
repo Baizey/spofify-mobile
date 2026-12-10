@@ -24,7 +24,8 @@ internal fun playHistoryTrack(
     openDetails: (() -> Unit)?,
     notice: (String?) -> Unit,
     access: HistoryTrackAccess = HistoryTrackAccess(),
-) = playHistoryTrack(track.id, track.hasAudio, orderedTrackIds, playback, openDetails, notice, access)
+    shownPlayer: PlayerPresentation? = playback?.presentation,
+) = playHistoryTrack(track.id, track.hasAudio, orderedTrackIds, playback, openDetails, notice, access, shownPlayer)
 
 internal fun playHistoryTrack(
     id: String,
@@ -34,7 +35,9 @@ internal fun playHistoryTrack(
     openDetails: (() -> Unit)?,
     notice: (String?) -> Unit,
     access: HistoryTrackAccess,
+    shownPlayer: PlayerPresentation? = playback?.presentation,
 ) {
-    activateTrackRow(id, access.canPlay(id, hasAudio, playback?.presentation),
-        play = { playback?.playOrderedTrack(it.id, orderedTrackIds) }, openDetails = openDetails, notice = notice)
+    activateTrackRow(id, access.canPlay(id, hasAudio, shownPlayer),
+        play = { playback?.playOrderedTrack(it.id, orderedTrackIds) }, openDetails = openDetails, notice = notice,
+        connectionLost = { playback?.lostConnectionSince(shownPlayer?.onlineReady == true) == true })
 }

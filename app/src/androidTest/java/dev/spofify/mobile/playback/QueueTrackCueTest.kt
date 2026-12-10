@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import coil3.ImageLoader
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
 import org.junit.Assert.*
 import org.junit.Rule
@@ -22,7 +23,10 @@ class QueueTrackCueTest {
         val order = listOf("Repeated song", "Repeated song", "Other song", "Repeated song")
         val loader = ImageLoader.Builder(compose.activity).build()
         try {
-            compose.runOnIdle { assertTrue(controller.playOrderedTrack(order.first(), order)) }
+            compose.runOnIdle {
+                assertTrue(controller.playTrack(PlaybackTrackReference(order.first())))
+                order.drop(1).forEach { assertTrue(controller.queueTrack(PlaybackTrackReference(it))) }
+            }
             compose.setContent {
                 SpofifyTheme {
                     val current = controller.observeState().project { it.currentTrackCue }.value

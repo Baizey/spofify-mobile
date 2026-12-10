@@ -158,10 +158,11 @@ internal fun MusicRow(
     availabilityNote: String? = null,
     stackAvailability: Boolean = false,
     cover: TrackCoverPreference? = null,
+    gutter: Int = MusicRowGeometry.EDGE_GUTTER,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
-    val geometry = MusicRowGeometry(numbered = trackNumber != null)
+    val geometry = MusicRowGeometry(numbered = trackNumber != null, gutter = gutter)
     val credits = item.artistCredits()
     val artistActions = if (onMore == null) {
         credits.filter { it.destination != null }

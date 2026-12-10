@@ -24,6 +24,15 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import dev.spofify.mobile.feature.personal.HistoryTrackAccess
+import dev.spofify.mobile.feature.personal.RankedMusicRow
+import dev.spofify.mobile.playback.AccountMusic
+import dev.spofify.mobile.playback.TopSelection
+import dev.spofify.mobile.playback.TopStatus
+import kotlinx.coroutines.flow.MutableStateFlow
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
@@ -47,6 +56,8 @@ internal fun DetailScreen(
     playback: AppPlayback? = null,
     onNavigate: NavigateMusic,
     onMore: ((MusicItem, PlaybackContext?) -> Unit)? = null,
+    music: AccountMusic? = null,
+    workOffline: Boolean = false,
 ) {
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
     val player = playback?.observe()
@@ -64,7 +75,9 @@ internal fun DetailScreen(
             !row.hasAudio -> actionError = "Audio unavailable for this song."
             !ready -> onOpen(row)
             // The server selects/rotates the complete album, not a local page or subset.
-            else -> send { playback.playTrack(PlaybackTrackReference(row.id), context) }
+            else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context) },
+                openDetails = null, notice = { actionError = it },
+                connectionLost = { playback.lostConnectionSince(player?.onlineReady == true) })
         }
     }
     val playCollection = {
@@ -87,6 +100,9 @@ internal fun DetailScreen(
                     DetailControls(item, ready && item.canPlay(), playCollection, { menuItem = item })
                     DetailActionError(actionError)
                     DetailTopTracks(state.rankMode, model::toggleRankMode)
+                    if (state.rankMode == DetailRankMode.PERSONAL && music != null) {
+                        ArtistPlays(item.id, music, workOffline, loader, onNavigate, playback)
+                    } else RankStatus(DETAIL_RANKINGS_UNAVAILABLE)
                 }
             },
             loadState = { DetailLoadState(state, model) },
@@ -248,7 +264,47 @@ private fun DetailTopTracks(mode: DetailRankMode, onToggle: () -> Unit) {
                 textAlign = TextAlign.End, color = MaterialTheme.colorScheme.primary, maxLines = 1)
         }
     }
-    Text(DETAIL_RANKINGS_UNAVAILABLE, Modifier.padding(vertical = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+}
+
+@Composable
+private fun ArtistPlays(
+    artistId: String, music: AccountMusic, workOffline: Boolean, loader: ImageLoader,
+    onNavigate: NavigateMusic, playback: AppPlayback?,
+) = key(music, artistId) {
+    val history = music.personal.calendarHistory
+    val selection = remember { MutableStateFlow(TopSelection(artistId = artistId)) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view by remember { history.view(selection) }.collectAsStateWithLifecycle(history.snapshot(selection.value))
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { history.watch(selection) }
+    }
+    when (view.status) {
+        TopStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        TopStatus.UNAVAILABLE -> RankStatus(DETAIL_RANKINGS_UNAVAILABLE)
+        TopStatus.OFFLINE -> if (view.result == null) RankStatus("Rankings unavailable offline")
+        TopStatus.READY -> if (view.result?.items?.isEmpty() == true) RankStatus("No plays yet")
+    }
+    val result = view.result
+    if (result != null) {
+        val verified by music.historyDownloads.collectAsStateWithLifecycle(initialValue = null)
+        val access = HistoryTrackAccess(workOffline, verified)
+        val player = playback?.observe()
+        val ids = remember(result) { result.items.map { it.id } }
+        var notice by remember(playback, result, access) { mutableStateOf<String?>(null) }
+        DetailActionError(notice)
+        val largeText = LocalDensity.current.fontScale > 1.3f
+        result.items.forEach { row ->
+            key(row.id) {
+                RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player,
+                    largeText, rowGutter = 0, notice = { notice = it })
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankStatus(message: String) {
+    Text(message, Modifier.padding(vertical = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.25.sp))
 }
 

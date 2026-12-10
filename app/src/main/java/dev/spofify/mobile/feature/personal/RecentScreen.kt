@@ -45,7 +45,7 @@ internal fun RecentScreen(
     val play: (PersonalHistoryEntry) -> Unit = { entry ->
         playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
-            notice = { actionError = it }, access = access)
+            notice = { actionError = it }, access = access, shownPlayer = player)
     }
     fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
         if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation)) {

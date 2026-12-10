@@ -21,6 +21,7 @@ internal data class TopSelection(
     val unit: HistoryUnit = HistoryUnit.MONTH,
     val fixedPeriod: HistoryPeriod? = null,
     val kind: HistoryTopKind = HistoryTopKind.TRACKS,
+    val artistId: String? = null,
 ) {
     init {
         require(tab.calendarUnit == null || tab.calendarUnit == unit)
@@ -169,7 +170,7 @@ internal class CalendarHistorySource(
         val zone = reading.wireZone ?: return null
         return when (selection.tab) {
             HistoryTab.RECENT -> null
-            HistoryTab.TOP -> HistoryTopKey(null, selection.kind, zone)
+            HistoryTab.TOP -> HistoryTopKey(null, selection.kind, zone, selection.artistId)
             HistoryTab.MONTH, HistoryTab.YEAR -> reading.currentMonth?.let { HistoryTopKey(selection.period(it), selection.kind, zone) }
         }
     }
