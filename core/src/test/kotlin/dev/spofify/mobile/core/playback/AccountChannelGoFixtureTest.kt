@@ -9,9 +9,7 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -162,6 +160,84 @@ class AccountChannelGoFixtureTest {
         }
     }
 
+    @Test fun activeAndroidStartsVerifiedManualTrackBeforeGoHydratesTheQueue() = runBlocking {
+        val descriptor = System.getenv("SPOFIFY_FAST_START_FIXTURE")
+        assumeTrue("Requires a private Go --fast-play-start fixture descriptor", !descriptor.isNullOrBlank())
+        val path = Path.of(requireNotNull(descriptor))
+        require(path.isAbsolute)
+        val ready = playbackJson.parseToJsonElement(Files.readString(path)).jsonObject
+        require(ready.string("event") == "ready")
+        val origin = ready.string("origin")
+        val url = URI(origin)
+        require(url.scheme == "http" && url.host in setOf("127.0.0.1", "[::1]") && url.port > 0 &&
+            url.userInfo == null && url.query == null && url.fragment == null && url.path in setOf("", "/"))
+        val fixture = ready.getValue("fastPlayStart").jsonObject
+        val release = Path.of(fixture.string("releaseFile"))
+        val root = Path.of(ready.string("stateRoot")).toRealPath()
+        require(release.isAbsolute && release.parent.toRealPath().startsWith(root) && !Files.exists(release))
+        val playlistId = fixture.string("playlistId")
+        val entryId = fixture.string("entryId")
+        val trackId = fixture.string("trackId")
+        val total = ready.getValue("targets").jsonArray.map { it.jsonObject }.single { it.string("id") == playlistId }
+            .getValue("total").jsonPrimitive.int
+        require(total > 3 && trackId == ready.string("duplicateTrackId"))
+        val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
+        val http = OkHttpAuthApi.defaultClient()
+        val sessions = SessionRepository(object : SessionStore {
+            override fun read(): StoredSession? = null
+            override fun write(value: StoredSession?) = Unit
+        }, object : LoginStore {
+            override fun read(): RememberedLogin? = null
+            override fun write(value: RememberedLogin) = Unit
+        }, AuthApiFactory { OkHttpAuthApi(it, http) }, scope)
+        val channels = ArrayList<AccountChannel>()
+        try {
+            sessions.start()
+            withTimeout(10_000) { sessions.state.first { it is AuthState.SignedOut } }
+            sessions.signIn(origin, ready.string("username"), ready.string("password"))
+            val identity = withTimeout(10_000) { sessions.onlineGrant.first { it != null } }!!.identity
+            fun phone(id: String): Pair<AccountChannel, FixtureAudio> {
+                val audio = FixtureAudio()
+                return AccountChannel(sessions.playbackTransport(identity), audio, scope).also {
+                    channels += it
+                    it.connect(id, id)
+                } to audio
+            }
+            val (owner, ownerAudio) = phone("fast-android-active-${UUID.randomUUID()}")
+            val initial = owner.await { it.localOutput && it.connection == PlaybackConnectionState.READY }
+            assertTrue(initial.queue.isEmpty())
+            val (follower, followerAudio) = phone("fast-android-follower-${UUID.randomUUID()}")
+            follower.await { !it.localOutput && it.snapshot?.selectedDeviceId == initial.deviceId }
+
+            assertTrue(follower.playTrack(PlaybackTrackReference(trackId, entryId), PlaybackContext("playlist", playlistId, "Fixture playlist")))
+            val early = withTimeout(5_000) { ownerAudio.firstStart.await() }
+            assertEquals(trackId, early.trackId)
+            assertTrue(ownerAudio.facts().isPlaying)
+            assertFalse(Files.exists(release))
+            assertEquals(initial.snapshot?.stateVersion, owner.state.value.snapshot?.stateVersion)
+            assertTrue(owner.state.value.queue.isEmpty())
+            assertFalse(owner.state.value.isPlaying)
+            assertEquals(0, followerAudio.starts)
+
+            Files.createFile(release)
+            val playing = owner.await { it.isPlaying && it.current?.entryId == entryId && it.queue.size == total }
+            val followed = follower.await { it.isPlaying && it.snapshot?.state?.occurrence == playing.snapshot?.state?.occurrence }
+            assertEquals(trackId, playing.current?.id)
+            assertEquals(entryId, playing.queue.first().entryId)
+            assertEquals(3, playing.queue.count { it.id == trackId })
+            assertTrue(playing.queue.all { isPublishedQueueKey(it.key) })
+            assertEquals(playing.queue, followed.queue)
+            assertEquals(1, ownerAudio.starts)
+            assertEquals(early, ownerAudio.facts().binding)
+            assertEquals(0, followerAudio.starts)
+        } finally {
+            channels.asReversed().forEach(AccountChannel::close)
+            scope.coroutineContext.job.cancelAndJoin()
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdownNow()
+        }
+    }
+
     private suspend fun AccountChannel.await(label: String = "expected playback state", predicate: (PlaybackView) -> Boolean): PlaybackView =
         withTimeoutOrNull(10_000) { state.first(predicate) } ?: error("Timed out: $label (${state.value.connection})")
 
@@ -170,6 +246,7 @@ class AccountChannelGoFixtureTest {
         private var latest = AudioFacts()
         var starts = 0
             private set
+        val firstStart = CompletableDeferred<AudioBinding>()
         override fun facts() = latest
         override fun pause() { latest = latest.copy(isPlaying = false) }
         override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("Use fenced execution")
@@ -178,6 +255,7 @@ class AccountChannelGoFixtureTest {
             if (!isAuthorized()) return AudioResult.REJECTED
             if (desiredPlaying) starts++
             latest = AudioFacts(binding, elapsed, duration = track?.duration ?: 0.0, isPlaying = desiredPlaying)
+            if (desiredPlaying) firstStart.complete(binding)
             return AudioResult.OK
         }
         fun lateEof(binding: AudioBinding) {

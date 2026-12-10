@@ -28,8 +28,15 @@ interface LocalPlaybackLibrary {
     /** Display hints for a server command, never local playback authority. */
     fun resolveForProjection(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? = resolve(track, context)
 
+    /** Ready local index for an exact, otherwise-eligible online start; no IO or traversal work. */
+    fun resolveStart(track: PlaybackTrackReference, context: PlaybackContext?): PlaybackTrack? =
+        resolve(track, context)?.let { it.tracks.getOrNull(it.selectedIndex) }
+
     /** Recheck local availability at time of use, without any network fallback. Honor authorization at each wait. */
     suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean
+
+    /** The online owner may also pin locally cached audio that isn't an explicit download. */
+    suspend fun hasStartAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean = hasAudio(track, isAuthorized)
 }
 
 /**
@@ -60,7 +67,7 @@ class LocalPlaybackController(
     @Volatile private var promotingFrom: Operation? = null
     private var orderedAdmission: Job? = null
 
-    private class Operation(val binding: AudioBinding, val queueKey: Long) {
+    private class Operation(val binding: AudioBinding, var queueKey: Long, var eventId: String, @Volatile var trial: Boolean) {
         var job: Job? = null
         var ready = false
         var earlyEnd: AudioFacts? = null
@@ -311,8 +318,33 @@ class LocalPlaybackController(
         invalidate()
         mutableState.value = PlaybackQueueState()
     }
-    internal fun operationBinding(): AudioBinding? = active?.binding
-    internal fun operationIsCurrent(binding: AudioBinding) = operationBinding() == binding
+    internal fun confirmedEvent(binding: AudioBinding) = active?.takeIf {
+        !it.trial && it.binding == binding && authorized(it)
+    }?.eventId
+
+    internal fun startTrial(row: PlaybackTrack, localOnly: Boolean, isCurrent: () -> Boolean) {
+        val q = PlaybackQueueState(queue = listOf(row.copy(key = 1)), position = 0)
+        start(newVisit(q, 0), audioChecked = true, trial = true, localOnly = localOnly, trialCurrent = isCurrent)
+    }
+
+    /** Re-key the same native operation, including one still loading. Its callbacks keep their native token. */
+    internal fun adoptTrial(next: PlaybackQueueState): Boolean {
+        val op = active?.takeIf { it.trial && authorized(it) } ?: return false
+        val visit = requireNotNull(next.occurrence)
+        op.trial = false
+        op.queueKey = visit.key
+        op.eventId = visit.eventId
+        val measured = state.value
+        mutableState.value = next.copy(elapsed = measured.elapsed, isPlaying = measured.isPlaying,
+            duration = measured.duration.takeIf { it > 0 } ?: next.duration)
+        if (op.ready) arm(op)
+        return true
+    }
+
+    internal fun publishAdoptedMetadata() {
+        val op = active?.takeIf { !it.trial && authorized(it) } ?: return
+        state.value.current?.let { audio.updateMetadata(op.binding, it) }
+    }
 
     internal fun sampleCurrent(): AudioFacts? = active?.let { op ->
         audio.facts().takeIf { op.ready && authorized(op) && it.binding == op.binding }
@@ -320,19 +352,19 @@ class LocalPlaybackController(
 
     // A settled transport pause revokes operational authority but can leave the very same
     // prepared media in the decoder. This binding is for read-only facts, never callbacks/start.
-    private data class PausedMedia(val binding: AudioBinding, val queueKey: Long)
+    private data class PausedMedia(val binding: AudioBinding, val queueKey: Long, val eventId: String)
     private var pausedMedia: PausedMedia? = null
 
-    internal fun samplePrepared(queueKey: Long): AudioFacts? {
-        if (active?.queueKey == queueKey) return sampleCurrent()
-        val paused = pausedMedia?.takeIf { it.queueKey == queueKey && allowed() } ?: return null
+    internal fun samplePrepared(queueKey: Long, eventId: String): AudioFacts? {
+        if (active?.let { !it.trial && it.queueKey == queueKey && it.eventId == eventId } == true) return sampleCurrent()
+        val paused = pausedMedia?.takeIf { it.queueKey == queueKey && it.eventId == eventId && allowed() } ?: return null
         return audio.facts().takeIf { it.binding == paused.binding && !it.isPlaying }
     }
 
     /** Read the native EOF latch before another action invalidates its binding.
      * AudioFacts.ended comes from an actual callback, never an elapsed-time comparison. */
-    internal fun consumeNativeEnd() {
-        val op = active?.takeIf(::authorized) ?: return
+    internal fun consumeNativeEnd(readyOnly: Boolean = false) {
+        val op = active?.takeIf { authorized(it) && (!readyOnly || it.ready) } ?: return
         val facts = op.earlyEnd ?: audio.facts()
         if (facts.ended) ended(op, facts)
     }
@@ -340,9 +372,9 @@ class LocalPlaybackController(
     internal fun pauseAt(next: PlaybackQueueState) {
         val visit = next.occurrence
         val prepared = visit?.let {
-            samplePrepared(it.key)?.takeUnless { facts -> facts.ended || facts.error.isNotEmpty() }?.binding
-                ?.takeIf { binding -> binding.eventId == it.eventId && binding.trackId == it.trackId }
-                ?.let { binding -> PausedMedia(binding, it.key) }
+            samplePrepared(it.key, it.eventId)?.takeUnless { facts -> facts.ended || facts.error.isNotEmpty() }?.binding
+                ?.takeIf { binding -> binding.trackId == it.trackId }
+                ?.let { binding -> PausedMedia(binding, it.key, it.eventId) }
         }
         invalidate()
         pausedMedia = prepared
@@ -418,14 +450,16 @@ class LocalPlaybackController(
     }
 
     private fun start(next: PlaybackQueueState, natural: Boolean = false, audioChecked: Boolean = false,
-        onUnavailable: (() -> Unit)? = null) {
+        onUnavailable: (() -> Unit)? = null, trial: Boolean = false, localOnly: Boolean = false,
+        trialCurrent: () -> Boolean = { true }) {
         val track = next.current ?: return
         if (!allowed()) return
         val outgoing = active.takeIf { natural }
         if (outgoing == null) invalidate()
         val serial = ++generation
         val id = "local-$owner-$serial"
-        val op = Operation(AudioBinding(id, outputVersion?.invoke() ?: serial, next.occurrence?.eventId ?: id, track.id), track.key)
+        val event = next.occurrence?.eventId ?: id
+        val op = Operation(AudioBinding(id, outputVersion?.invoke() ?: serial, event, track.id), track.key, event, trial)
         promotingFrom = outgoing
         active = op
         if (outgoing != null) {
@@ -450,7 +484,7 @@ class LocalPlaybackController(
             audio.pause()
         }
         op.job = scope.launch(start = CoroutineStart.LAZY) {
-            val permitted = { loaderAuthorized(op) }
+            val permitted = { loaderAuthorized(op) && (!op.trial || trialCurrent()) }
             try {
                 if (!keep(op)) return@launch
                 // Ordered Play already admitted its selected file before replacing the queue.
@@ -462,12 +496,21 @@ class LocalPlaybackController(
                     return@launch
                 }
                 // execute also handles a paused seek; prepare() lacks a per-step authorization callback.
-                val result = audio.execute(op.binding, track, next.elapsed, next.desiredPlaying, permitted)
+                // A zero-latency echo can adopt the operation before its coroutine gets to run.
+                val selected = if (trial && !op.trial) state.value.current ?: track else track
+                val result = if (localOnly) audio.executeLocal(op.binding, selected, permitted, trialCurrent)
+                    else audio.execute(op.binding, selected, next.elapsed, next.desiredPlaying, permitted)
                 if (!keep(op)) return@launch
+                if (localOnly && !op.trial && (result == AudioResult.REJECTED || result == AudioResult.MEDIA)) {
+                    // The pin can vanish after adoption while the first prepare is still pending.
+                    // Execute the now-authoritative Play once using the regular source policy.
+                    start(state.value.copy(elapsed = next.elapsed))
+                    return@launch
+                }
                 when (result) {
                     AudioResult.OK -> {
                         op.ready = true
-                        if (next.desiredPlaying) arm(op)
+                        if (next.desiredPlaying && !op.trial) arm(op)
                         sampleReady(op, audio.facts())
                     }
                     AudioResult.BLOCKED -> fail(op, "blocked")
@@ -521,11 +564,12 @@ class LocalPlaybackController(
         }
         // Local IO may have native buffering but we do not publish request/spinner state.
         mutableState.value = previous.copy(elapsed = boundedElapsed(elapsed, duration), duration = duration, isPlaying = facts.isPlaying)
-        if (!facts.ended) onObserved?.invoke(facts)
+        if (!facts.ended && !op.trial) onObserved?.invoke(facts)
     }
 
     private fun ended(op: Operation, facts: AudioFacts) {
         if (op.endConsumed || facts.binding != op.binding || !keep(op)) return
+        if (op.trial) { op.earlyEnd = facts; return }
         op.endConsumed = true
         op.earlyEnd = null
         sample(op, facts)
@@ -549,7 +593,7 @@ class LocalPlaybackController(
         val elapsed = observed?.elapsed?.takeIf(::safeSeconds) ?: previous.elapsed
         mutableState.value = previous.copy(desiredPlaying = false, isPlaying = false, error = failure,
             elapsed = boundedElapsed(elapsed, duration), duration = duration)
-        onFailure?.invoke(failure, observed)
+        if (!op.trial) onFailure?.invoke(failure, observed)
     }
 
     private fun duration(facts: AudioFacts, previous: PlaybackQueueState): Double =

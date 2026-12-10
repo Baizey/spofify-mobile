@@ -38,6 +38,7 @@ internal class Media3AudioExecutor(
         @Volatile var source: AudioSourceOwner? = null
         var sourceGrant: OnlineGrant? = null
         var localSource = false
+        var onlineCacheAllowed: (() -> Boolean)? = null
         var track: PlaybackTrack? = null
         val player = ExoPlayer.Builder(context)
             .setMediaSourceFactory(SessionMusicSourceFactory(sessions, identity, cache) { source }
@@ -101,7 +102,7 @@ internal class Media3AudioExecutor(
         binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
         desiredPlaying: Boolean, isAuthorized: () -> Boolean,
     ): AudioResult {
-        return executeOn(binding, track, elapsed, desiredPlaying, false, isAuthorized)
+        return executeOn(binding, track, elapsed, desiredPlaying, false, isAuthorized = isAuthorized)
     }
 
     /** Choose the source for new work, without invalidating the currently prepared media. */
@@ -113,6 +114,20 @@ internal class Media3AudioExecutor(
         override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
             desiredPlaying: Boolean, isAuthorized: () -> Boolean) =
             executeOn(binding, track, elapsed, desiredPlaying, localOnly()) { current() && isAuthorized() }
+        override val supportsLocalStart = true
+        override suspend fun executeLocal(binding: AudioBinding, track: PlaybackTrack, isAuthorized: () -> Boolean,
+            onlineCacheAllowed: () -> Boolean) = executeOn(binding, track, 0.0, true, localOnly = true,
+                onlineCacheAllowed = onlineCacheAllowed) { current() && isAuthorized() }
+        override fun updateMetadata(binding: AudioBinding, track: PlaybackTrack) {
+            if (!current() || this@Media3AudioExecutor.binding != binding) return
+            val item = player.currentMediaItem?.takeIf { it.mediaId == track.id } ?: return
+            val metadata = mediaMetadata(track)
+            primary.track = track
+            // ProgressiveMediaSource updates a metadata-only item in place (same URI/configuration).
+            if (item.mediaMetadata != metadata) {
+                player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
+            }
+        }
         override fun pause() { if (current()) this@Media3AudioExecutor.pause() }
         override fun armCrossfade(binding: AudioBinding, successor: () -> PlaybackTrack?) {
             if (current() && this@Media3AudioExecutor.binding == binding) arm(localOnly, successor)
@@ -125,10 +140,12 @@ internal class Media3AudioExecutor(
     }
 
     private suspend fun executeOn(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-        desiredPlaying: Boolean, localOnly: Boolean, isAuthorized: () -> Boolean): AudioResult {
+        desiredPlaying: Boolean, localOnly: Boolean, onlineCacheAllowed: (() -> Boolean)? = null,
+        isAuthorized: () -> Boolean): AudioResult {
         checkThread()
         if (!isAuthorized()) return AudioResult.REJECTED
-        val result = load(binding, track, elapsed, playRequested = desiredPlaying, localOnly = localOnly, isAuthorized = isAuthorized)
+        val result = load(binding, track, elapsed, playRequested = desiredPlaying, localOnly = localOnly,
+            onlineCacheAllowed = onlineCacheAllowed, isAuthorized = isAuthorized)
         if (result != AudioResult.OK) return result
         if (this.binding != binding) return AudioResult.REJECTED
         if (!isAuthorized()) { pause(retireMedia = true); return AudioResult.REJECTED }
@@ -194,7 +211,8 @@ internal class Media3AudioExecutor(
 
     private suspend fun load(
         next: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-        playRequested: Boolean = false, localOnly: Boolean = false, isAuthorized: () -> Boolean = { true },
+        playRequested: Boolean = false, localOnly: Boolean = false, onlineCacheAllowed: (() -> Boolean)? = null,
+        isAuthorized: () -> Boolean = { true },
     ): AudioResult {
         checkThread()
         pause()
@@ -226,7 +244,7 @@ internal class Media3AudioExecutor(
                 val installed = AudioSourceOwner(token.toString(), track.id)
                 check(installed.bind(owner))
                 source = installed
-                install(primary, track, installed, owner, localOnly, position)
+                install(primary, track, installed, owner, localOnly, position, onlineCacheAllowed)
             } else if (playRequested || elapsed != player.currentPosition / 1000.0) {
                 // In-place stop: don't round-trip an already exact native millisecond through a seek.
                 player.seekTo(position)
@@ -257,18 +275,22 @@ internal class Media3AudioExecutor(
         }
     }
 
+    private fun mediaMetadata(track: PlaybackTrack) = MediaMetadata.Builder().setTitle(track.name)
+        .setArtist(track.artists.joinToString(", ") { it.name }).setAlbumTitle(track.albumName).build()
+
     private fun install(deck: Deck, track: PlaybackTrack, installed: AudioSourceOwner, owner: AudioLoadScope,
-        localOnly: Boolean, position: Long) {
-        val metadata = MediaMetadata.Builder().setTitle(track.name)
-            .setArtist(track.artists.joinToString(", ") { it.name }).setAlbumTitle(track.albumName).build()
+        localOnly: Boolean, position: Long, onlineCacheAllowed: (() -> Boolean)? = null) {
         val uri = Uri.Builder().scheme("spofify").authority("audio").appendPath(track.id).build()
         val item = MediaItem.Builder().setMediaId(track.id).setUri(uri).setCustomCacheKey(installed.key)
-            .setMimeType("application/octet-stream").setMediaMetadata(metadata).build()
+            .setMimeType("application/octet-stream").setMediaMetadata(mediaMetadata(track)).build()
         deck.track = track
         deck.sourceGrant = if (localOnly) null else sessions.onlineGrant.value
         deck.localSource = localOnly
+        deck.onlineCacheAllowed = onlineCacheAllowed
         if (localOnly) deck.player.setMediaSource(localMusicSource(item,
-            LocalMusicRanges(installed, owner::isCurrent) { current -> cache.sourceChoice(current, downloadOnly = true) }), position)
+            LocalMusicRanges(installed, owner::isCurrent, onlineCacheAllowed ?: { false }) { current ->
+                cache.sourceChoice(current, downloadOnly = onlineCacheAllowed == null)
+            }), position)
         else deck.player.setMediaItem(item, position)
         deck.player.prepare()
     }
@@ -324,6 +346,15 @@ internal class Media3AudioExecutor(
         }
         val installed = source ?: return
         if (installed.networkStopped || installed.verifiedDownload) return
+        primary.onlineCacheAllowed?.let { permitsCache ->
+            if (!isolated && permitsCache()) return
+            // AUTO-only bytes have no isolated authority. Discard buffered bytes as well as future ranges.
+            val lost = binding ?: return
+            pause(retireMedia = true)
+            terminalError = "connection"
+            mutableObservations.tryEmit(AudioObservation(lost, facts()))
+            return
+        }
         if (primary.localSource) {
             if (installed.downloadRetention == null) return // Initial local preparation has not selected a pin.
         } else if (!isolated) return
