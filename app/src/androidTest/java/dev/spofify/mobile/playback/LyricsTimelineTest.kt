@@ -1,7 +1,6 @@
 package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
-import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -360,12 +359,10 @@ class LyricsTimelineTest {
         assertNoCommands()
     }
 
-    @Test fun integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence() {
+    @Test fun measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout() {
         startPlayback(expectedScale = 1f)
         val loader = ImageLoader.Builder(compose.activity).build()
-        val lateStarted = CompletableDeferred<Unit>()
-        val lateReply = CompletableDeferred<Unit>()
-        val lateFinished = CompletableDeferred<Unit>()
+        val releaseMeasured = CompletableDeferred<Unit>()
         val api = object : TrackContentApi {
             override val active = MutableStateFlow(true)
             override val isCurrent get() = active.value
@@ -373,23 +370,11 @@ class LyricsTimelineTest {
 
             override suspend fun waveform(trackId: String): TrackWaveform {
                 val read = ++reads
-                val level = when (read) {
-                    1, 4 -> null // A ready waveform from an older server or unmeasured recording.
-                    2 -> -21.1
-                    3 -> try {
-                        withContext(NonCancellable) {
-                            lateStarted.complete(Unit)
-                            lateReply.await()
-                            -31.4
-                        }
-                    } finally { lateFinished.complete(Unit) }
-                    5 -> -15.0
-                    else -> error("Unexpected waveform read $read")
-                }
+                if (read == 2) releaseMeasured.await()
                 return TrackWaveform(trackId, WaveformState.READY, "wave-$read", "synthetic-product",
                     "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000,
                     channels = 1, durationSeconds = 250.0, bins = List(2048) { 16 + it % 48 },
-                    integratedLoudnessLufs = level)
+                    integratedLoudnessLufs = if (read == 2) -21.1 else null)
             }
 
             override suspend fun lyrics(trackId: String) = timedLyrics
@@ -402,14 +387,6 @@ class LyricsTimelineTest {
             }
         }
 
-        fun visit(revision: Long) {
-            val id = "visit-$revision"
-            compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision, id) }
-            compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == id }
-        }
-        fun label(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
-        fun assertNoLevel() = compose.onNode(hasText("LUFS", substring = true), useUnmergedTree = true)
-            .assertDoesNotExist()
         val waveform = hasContentDescription("Waveform seek")
         val seek = compose.onNode(waveform)
         val play = compose.onNodeWithContentDescription("Play")
@@ -417,87 +394,32 @@ class LyricsTimelineTest {
         val queue = compose.onNodeWithContentDescription("See queue")
         fun controlBounds() = listOf(seek, play, output, queue).map { it.getUnclippedBoundsInRoot() }
 
-        try {
-            compose.waitUntilExactlyOneExists(waveform, 5_000)
-            assertNoLevel()
-            val unmeasuredOpening = controlBounds()
-            visit(2)
-            val first = "−21.1 LUFS"
-            compose.waitUntilExactlyOneExists(hasText(first), 5_000)
-            val measuredOpening = controlBounds()
-            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-                putString("loudness_opening_controls_dp",
-                    "seek, Play, output, queue: unmeasured=$unmeasuredOpening; measured=$measuredOpening")
-            })
-            assertEquals("LUFS changed the initial seek, Play, output, or queue bounds",
-                unmeasuredOpening, measuredOpening)
+        compose.waitUntilExactlyOneExists(waveform, 5_000)
+        val unmeasured = controlBounds()
+        compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
+        // Observe fallback before releasing the measured reply, so the first waveform cannot satisfy the wait.
+        compose.waitUntilExactlyOneExists(hasContentDescription("Playback position"), 5_000)
+        releaseMeasured.complete(Unit)
+        compose.waitUntilExactlyOneExists(waveform, 5_000)
+        compose.onNode(hasText("LUFS", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("Measured metadata moved seek, Play, output, or queue", unmeasured, controlBounds())
 
-            // Ancillary metadata may be below the fold. Reveal the entire existing button row.
-            queue.performScrollTo().assertIsDisplayed()
-            save("loudness-compact-320dp-measured.png")
-            val level = label(first).assertIsDisplayed().assert(hasClickAction().not())
-            assertEquals("Play must be fully visible with the revealed control row",
-                play.getUnclippedBoundsInRoot(), play.getBoundsInRoot())
-            val outputBounds = output.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
-            val queueBounds = queue.fetchSemanticsNode().boundsInWindow
-            val levelBounds = level.fetchSemanticsNode().boundsInWindow
-            assertTrue(outputBounds.right <= levelBounds.left && levelBounds.right <= queueBounds.left)
-            assertEquals((outputBounds.center.x + queueBounds.center.x) / 2f, levelBounds.center.x, 1f)
-            assertEquals(outputBounds.center.y, levelBounds.center.y, 1f)
-            assertEquals(queueBounds.center.y, levelBounds.center.y, 1f)
-            assertLoudnessFits(level, first)
+        queue.performScrollTo().assertIsDisplayed()
+        save("full-player-measured-waveform-320dp.png")
+        assertEquals("Play must be fully visible with the revealed control row",
+            play.getUnclippedBoundsInRoot(), play.getBoundsInRoot())
+        fun center(node: SemanticsNodeInteraction) = node.assertIsDisplayed().fetchSemanticsNode().boundsInWindow.center
+        val outputCenter = center(output)
+        val queueCenter = center(queue)
+        val playCenter = center(play)
+        assertEquals(outputCenter.y, queueCenter.y, 1f)
+        assertEquals((outputCenter.x + queueCenter.x) / 2f, playCenter.x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Shuffle")).x, outputCenter.x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Repeat off")).x, queueCenter.x, 1f)
 
-            visit(3)
-            compose.waitUntil(5_000) { lateStarted.isCompleted }
-            assertNoLevel() // The previous occurrence's value must not stick while this one loads.
-            visit(4)
-            compose.waitUntilExactlyOneExists(waveform, 5_000)
-            assertNoLevel() // Missing loudness doesn't discard the ready waveform.
-            lateReply.complete(Unit)
-            compose.waitUntil(5_000) { lateFinished.isCompleted }
-            assertNoLevel() // The late measurement belongs to the previous occurrence.
-            save("loudness-compact-320dp-unmeasured.png")
-
-            visit(5)
-            compose.waitUntilExactlyOneExists(hasText("−15.0 LUFS"), 5_000)
-            assertLoudnessFits(label("−15.0 LUFS").assertIsDisplayed(), "−15.0 LUFS")
-            label(first).assertDoesNotExist()
-            label("−31.4 LUFS").assertDoesNotExist()
-            assertNoCommands()
-        } finally {
-            lateReply.complete(Unit)
-        }
-    }
-
-    private fun assertLoudnessFits(label: SemanticsNodeInteraction, text: String) {
-        val layouts = mutableListOf<TextLayoutResult>()
-        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
-        val glyphs = text.indices.map(layout::getBoundingBox)
-        val lineLeft = layout.getLineLeft(0)
-        val lineRight = layout.getLineRight(0)
-        val clipped = label.getBoundsInRoot()
-        val full = label.getUnclippedBoundsInRoot()
-        val diagnostics = "text=$text, didOverflowWidth=${layout.didOverflowWidth}, " +
-            "didOverflowHeight=${layout.didOverflowHeight}, size=${layout.size}px, constraints=${layout.layoutInput.constraints}, " +
-            "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}px, " +
-            "lineX=[$lineLeft,$lineRight]px, firstGlyph=${glyphs.first()}, lastGlyph=${glyphs.last()}, " +
-            "viewportDp=$clipped, fullNodeDp=$full"
-        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-            putString("loudness_layout", diagnostics)
-        })
-        assertEquals(diagnostics, 1, layout.lineCount)
-        assertEquals(diagnostics, text.length, layout.getLineEnd(0, visibleEnd = true))
-        assertFalse(diagnostics, layout.didOverflowHeight)
-        // Plain Text semantics rebuild a MultiParagraph at the parent's max width
-        // but retain the actual shrink-wrapped size. Compare laid-out text, not that width.
-        val tolerance = 0.5f // Pixel rounding only.
-        assertTrue(diagnostics, lineLeft >= -tolerance && lineRight <= layout.size.width + tolerance)
-        assertTrue(diagnostics, glyphs.all {
-            it.left >= -tolerance && it.top >= -tolerance &&
-                it.right <= layout.size.width + tolerance && it.bottom <= layout.size.height + tolerance
-        })
-        assertEquals(diagnostics, full, clipped)
+        assertNoCommands()
+        seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(20f)) }
+        assertSeek(20_000)
     }
 
     private fun startPlayback(expectedScale: Float, expectedWidth: Int = 320) {

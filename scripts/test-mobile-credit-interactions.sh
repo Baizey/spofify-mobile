@@ -145,8 +145,8 @@ run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause \
 run_lyrics_case 1.0 keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlayback \
     lyrics-compact-320dp-keyboard.png || lyrics_status=1
 run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png || lyrics_status=1
-run_lyrics_case 1.0 integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence \
-    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png || lyrics_status=1
+run_lyrics_case 1.0 measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout \
+    full-player-measured-waveform-320dp.png || lyrics_status=1
 run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast \
     lyrics-compact-320dp-large.png lyrics-compact-320dp-large-first.png lyrics-compact-320dp-large-last.png || lyrics_status=1
 "$adb" -s "$serial" shell wm size 1200x1440
