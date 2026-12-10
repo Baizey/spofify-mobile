@@ -39,6 +39,8 @@ fi
 
 outputs="$RUNNER_TEMP/mobile-credit-render"
 mkdir -p "$outputs"
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk \
+    | grep '^package:' > "$outputs/settings-version-debug-apk.txt"
 "$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
 "$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
@@ -54,6 +56,7 @@ renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png
+    settings-version-normal.png settings-version-large-text.png
     recent-short.png recent-100-top.png recent-100-bottom.png
     history-top-full.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
     history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png
@@ -142,8 +145,8 @@ run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause \
 run_lyrics_case 1.0 keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlayback \
     lyrics-compact-320dp-keyboard.png || lyrics_status=1
 run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png || lyrics_status=1
-run_lyrics_case 1.0 integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence \
-    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png || lyrics_status=1
+run_lyrics_case 1.0 measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout \
+    full-player-measured-waveform-320dp.png || lyrics_status=1
 run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast \
     lyrics-compact-320dp-large.png lyrics-compact-320dp-large-first.png lyrics-compact-320dp-large-last.png || lyrics_status=1
 "$adb" -s "$serial" shell wm size 1200x1440

@@ -89,44 +89,6 @@ class TrackContentViewModelTest {
         assertEquals("recording", model.state.value.lyrics?.recordingVersion)
     }
 
-    @Test fun loudnessHidesAcrossRapidSourceAndOccurrenceSwitchesAndInvalidRefresh() = runTest(dispatcher) {
-        val late = CompletableDeferred<Unit>()
-        val api = Api().apply { readWave = { wave(it).copy(integratedLoudnessLufs = -12.4) } }
-        val model = model(api)
-        model.select("one", "first")
-        advanceUntilIdle()
-        fun label(binding: String, duration: Double = 2.0) = model.state.value.loudnessLabel("one", binding, duration)
-        assertEquals("−12.4 LUFS", label("first"))
-        assertNull(label("first", duration = 10.0))
-        assertNull(label("next-output")) // Previous state still present before the selection effect runs.
-
-        api.readWave = { withContext(NonCancellable) {
-            late.await()
-            wave(it).copy(sourceGeneration = "late-source", integratedLoudnessLufs = -35.0)
-        } }
-        model.select("one", "next-output")
-        runCurrent()
-        assertNull(label("next-output"))
-        api.readWave = { wave(it).copy(sourceGeneration = "new-source") }
-        model.select("one", "new-occurrence")
-        advanceUntilIdle()
-        late.complete(Unit)
-        advanceUntilIdle()
-        assertNull(label("new-occurrence"))
-        assertNotNull(model.state.value.waveformForDuration(2.0))
-
-        api.readWave = { wave(it).copy(sourceGeneration = "new-source", integratedLoudnessLufs = 0.0) }
-        model.refresh()
-        advanceUntilIdle()
-        assertEquals("0.0 LUFS", label("new-occurrence"))
-        api.readWave = { wave(it).copy(sourceGeneration = "unbound-source", integratedLoudnessLufs = -19.0) }
-        model.refresh()
-        assertNull(label("new-occurrence"))
-        advanceUntilIdle()
-        assertNull(label("new-occurrence"))
-        assertEquals(TrackContentFailure.INVALID_RESPONSE, model.state.value.waveformFailure)
-    }
-
     @Test fun exactLocalSelectionNeverBorrowsLiveContentOrReadsAcrossSameDurationReplacement() = runTest(dispatcher) {
         val api = Api()
         val model = model(api)

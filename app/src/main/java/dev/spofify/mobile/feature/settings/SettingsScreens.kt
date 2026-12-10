@@ -32,6 +32,12 @@ internal fun SettingsScreen(
     updates: @Composable () -> Unit = {},
 ) {
     val storageStatus by musicStorage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        // Read the packaged version, including any release output override from Gradle.
+        @Suppress("DEPRECATION") // The flags overload also supports API levels below 33.
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    }
     SettingsPage("Settings") {
         SettingsGroup("Account")
         SettingsLink("Account and server", identity.username, onAccount)
@@ -45,6 +51,7 @@ internal fun SettingsScreen(
         modeSetting()
         SettingsLink("Music storage", musicStorageSummary(storageStatus), onCache)
         SettingsGroup("About")
+        SettingsRow("Version", versionName)
         updates()
         SettingsLink("Credits", null, onCredits)
     }
@@ -81,8 +88,14 @@ internal fun SettingsGroup(label: String) {
 
 @Composable
 internal fun SettingsLink(label: String, value: String?, onClick: () -> Unit) {
+    SettingsRow(label, value, onClick)
+}
+
+@Composable
+private fun SettingsRow(label: String, value: String?, onClick: (() -> Unit)? = null) {
+    val action = if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)
     Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).clickable(role = Role.Button, onClick = onClick)
+        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).then(action)
             .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -90,7 +103,7 @@ internal fun SettingsLink(label: String, value: String?, onClick: () -> Unit) {
                 if (!value.isNullOrBlank()) Text(value, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onClick != null) Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
