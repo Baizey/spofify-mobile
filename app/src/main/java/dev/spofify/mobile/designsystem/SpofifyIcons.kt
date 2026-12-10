@@ -35,6 +35,7 @@ enum class SpofifyGlyph(
     Pause("M8 5v14m8-14v14", strokeWidth = 4f),
     DesktopOutput("M4 4h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 16v4m-5 0h10"),
     MobileOutput("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"),
+    NeutralOutput("M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 8h.01M15 14a3 3 0 1 1-6 0a3 3 0 1 1 6 0z"),
     More(
         "M2 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +
             "M10 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +

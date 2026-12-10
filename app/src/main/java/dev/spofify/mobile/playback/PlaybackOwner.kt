@@ -337,7 +337,8 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private fun reconcileServiceFor(p: NativePlayer) {
         val view = p.view ?: return
         val facts = p.audio.facts()
-        p.cache.observe(view, facts, p.ownsNativeAudio(facts))
+        val confirmed = p.confirmedNativeFacts(facts)
+        p.cache.observe(view, confirmed ?: facts, confirmed != null)
         if (shouldStopPlaybackService(view, facts, p.audio.player.playWhenReady)) stopServiceFor(p)
         attachment?.takeIf { it.session === p.mediaSession }?.let { it.service?.reconcileBoundPlayer(it.session) }
     }

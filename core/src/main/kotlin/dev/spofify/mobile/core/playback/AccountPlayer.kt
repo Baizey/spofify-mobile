@@ -51,7 +51,9 @@ internal fun Long.seconds() = this / 1_000.0
             desiredPlaying = cursor.desiredPlaying, isPlaying = fact?.status == "playing",
             isBuffering = fact?.status == "buffering", isLoading = fact?.status == "loading", duration = duration,
             error = if (fact?.status == "failed") "media" else "",
-            highKeys = queue.drop(pos + 1).filter { it.intent != "low" }.map { it.key },
+            highKeys = buildList {
+                for (upcoming in queue.listIterator(pos + 1)) if (upcoming.intent != "low") add(upcoming.key)
+            },
             occurrence = row?.let { PlaybackOccurrence(it.key, it.id, requireNotNull(cursor.occurrence), 0.0, fact != null) })
     }
 
@@ -61,9 +63,10 @@ internal fun Long.seconds() = this / 1_000.0
 
     fun valid(): AccountState {
         require(cursor.positionMs in 0..MAX_SAFE_INTEGER && repeat in setOf("off", "one", "all"))
-        require(queue.all { isPublishedQueueKey(it.key) } && queue.map { it.key }.toHashSet().size == queue.size)
+        val keys = HashSet<Long>()
+        require(queue.all { isPublishedQueueKey(it.key) && keys.add(it.key) })
         require(if (queue.isEmpty()) cursor.key == 0L && cursor.occurrence == null
-            else !cursor.occurrence.isNullOrEmpty() && queue.any { it.key == cursor.key })
+            else !cursor.occurrence.isNullOrEmpty() && cursor.key in keys)
         return this
     }
 
@@ -121,10 +124,10 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         if (first == 0L) return
         val ordered = rows.sortedBy { it.order }
         val i = ordered.indexOfFirst { it.key == first }
-        if (i >= 0) complete = ordered.drop(i) + ordered.take(i)
+        if (i >= 0) complete = if (i == 0) ordered else ordered.subList(i, ordered.size) + ordered.subList(0, i)
     }
 
-    fun prepare(command: AccountCommand, projected: AccountState): Pending {
+    fun prepare(command: AccountCommand, projectedQueue: () -> List<PlaybackTrack>): Pending {
         val a = command.action
         if (a.kind != "play" && a.kind != "add") return Pending(command, null)
         val selection = a.getValue("selection").jsonObject
@@ -132,14 +135,14 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         val ctx = selection["context"]?.let { playbackJson.decodeFromJsonElement<PlaybackContext>(it) }
         fun sameContext(a: PlaybackContext?, b: PlaybackContext?) = a?.kind == b?.kind && a?.id == b?.id
         val full = complete.takeIf { ctx != null && it.isNotEmpty() && sameContext(it.first().playbackContext, ctx) }
-        val resolved = library.resolveForProjection(ref, ctx)
-        val candidates = full ?: resolved?.tracks ?: projected.queue
+        val resolved = if (full == null) library.resolveForProjection(ref, ctx) else null
+        if (ref == null && full == null && resolved == null) return Pending(command, null)
+        val candidates = full ?: resolved?.tracks ?: projectedQueue()
         val index = if (ref == null) 0 else candidates.indexOfFirst {
             it.id == ref.id && (ctx == null || sameContext(it.playbackContext, ctx)) &&
                 (ref.entryId == null || ref.entryId == it.entryId) && (ref.targetId == null || ref.targetId == it.targetId) &&
                 (ref.occurrenceId == null || ref.occurrenceId == it.occurrenceId)
         }
-        if (ref == null && full == null && resolved == null) return Pending(command, null)
         val selected = when {
             index < 0 && ref != null -> listOf(PlaybackTrack(ref.id, ref.id, emptyList(), "", "", 0.0, 0, 0, "low",
                 ref.entryId, ref.targetId, ref.occurrenceId, ctx))

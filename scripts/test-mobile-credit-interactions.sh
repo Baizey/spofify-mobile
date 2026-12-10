@@ -46,8 +46,9 @@ runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
 picker_test=dev.spofify.mobile.playback.DevicePickerTest
+seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -91,34 +92,64 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/device-picker-i
 fi
 for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 
+# Render the real horizontal seek control and appearance picker at two Android screen widths.
+"$adb" -s "$serial" shell wm density 320
+for width in 320 600; do
+    "$adb" -s "$serial" shell wm size "$((width * 2))x1440"
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r -e seekbarWidth "$width" -e class "$seekbar_test" "$runner" \
+        > "$state/seekbar-${width}dp.txt" || status=$?
+    renders=()
+    for key in picker 0 1 2 3 4 5 focus; do
+        name="seekbar-$key-${width}dp.png"
+        renders+=("$name")
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+        fi
+    done
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/seekbar-${width}dp.txt"; then
+        tail -80 "$state/seekbar-${width}dp.txt" >&2
+        exit 1
+    fi
+    for name in "${renders[@]}"; do test -s "$outputs/$name"; done
+done
+
 # Use the actual Android configuration on this disposable emulator, not a local-density override.
 "$adb" -s "$serial" shell wm size 640x1140
 "$adb" -s "$serial" shell wm density 320
 run_lyrics_case() {
     local scale=$1 method=$2 prefix=${3%.png} render status=0
     shift 2
-    "$adb" -s "$serial" shell settings put system font_scale "$scale"
+    "$adb" -s "$serial" shell settings put system font_scale "$scale" || return 1
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
-        | tee "$outputs/$prefix-instrumentation.txt" || status=$?
+        | tee "$state/$prefix-instrumentation.txt" || status=$?
     # Keep any frames rendered before a failed assertion; passing cases still require every frame.
     for render in "$@"; do
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render"
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render" || return 1
         fi
     done
-    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/$prefix-instrumentation.txt"; then
-        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/$prefix-logcat.txt"
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/$prefix-instrumentation.txt"; then
         return 1
     fi
     for render in "$@"; do
-        test -s "$outputs/$render"
+        test -s "$outputs/$render" || return 1
     done
 }
-run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause lyrics-compact-320dp.png
-run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png
+lyrics_status=0
+run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause \
+    lyrics-compact-320dp.png lyrics-plain-320dp.png lyrics-missing-320dp.png || lyrics_status=1
+run_lyrics_case 1.0 keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlayback \
+    lyrics-compact-320dp-keyboard.png || lyrics_status=1
+run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png || lyrics_status=1
 run_lyrics_case 1.0 integratedLoudnessAt320dpTracksOnlyTheCurrentFullPlayerOccurrence \
-    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png
-run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast lyrics-compact-320dp-large.png
+    loudness-compact-320dp-measured.png loudness-compact-320dp-unmeasured.png || lyrics_status=1
+run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast \
+    lyrics-compact-320dp-large.png lyrics-compact-320dp-large-first.png lyrics-compact-320dp-large-last.png || lyrics_status=1
+"$adb" -s "$serial" shell wm size 1200x1440
+run_lyrics_case 1.0 wideRailUsesCueCentersAndGuardsDragCommit \
+    lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png lyrics-wide-600dp-drag-preview.png || lyrics_status=1
+if [[ "$lyrics_status" != 0 ]]; then exit "$lyrics_status"; fi
 "$adb" -s "$serial" shell settings put system font_scale 1.0
 "$adb" -s "$serial" shell wm density reset
 "$adb" -s "$serial" shell wm size reset
@@ -132,11 +163,24 @@ case "$expect_early" in
     *) exit 2 ;;
 esac
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e class "$background_test" \
+"$adb" -s "$serial" shell am instrument -w -r -e class "$background_test#serviceProtectsRealBufferingBeforeTheActivityStops" \
     -e expectEarlyMediaForeground "$expect_early" "$runner" \
     | tee "$outputs/background-playback-instrumentation.txt" || status=$?
 if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/background-playback-instrumentation.txt" ||
     ! grep -q "^INSTRUMENTATION_STATUS: background_playback_admission=$marker" "$outputs/background-playback-instrumentation.txt"; then
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/background-playback-logcat.txt"
     exit 1
+fi
+
+if [[ "$expect_early" == true ]]; then
+    "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r \
+        -e class "$background_test#verifiedPlaylistHintStartsRealAudioBeforeQueueAndDoesNotSeekOnCommit" "$runner" \
+        | tee "$outputs/playlist-fast-start-instrumentation.txt" || status=$?
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/playlist-fast-start-instrumentation.txt" ||
+        ! grep -q '^INSTRUMENTATION_STATUS: playlist_fast_start=advanced-before-queue' "$outputs/playlist-fast-start-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/playlist-fast-start-logcat.txt"
+        exit 1
+    fi
 fi

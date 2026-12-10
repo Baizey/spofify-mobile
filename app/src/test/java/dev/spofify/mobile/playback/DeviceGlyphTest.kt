@@ -11,7 +11,7 @@ class DeviceGlyphTest {
         val expected = mapOf(
             PlaybackDeviceKind.DESKTOP to SpofifyGlyph.DesktopOutput,
             PlaybackDeviceKind.MOBILE to SpofifyGlyph.MobileOutput,
-            PlaybackDeviceKind.NEUTRAL to SpofifyGlyph.MobileOutput,
+            PlaybackDeviceKind.NEUTRAL to SpofifyGlyph.NeutralOutput,
         )
         expected.forEach { (kind, glyph) ->
             assertEquals(glyph, outputGlyph(kind))
@@ -34,11 +34,11 @@ class DeviceGlyphTest {
         assertEquals(SpofifyGlyph.DesktopOutput, glyph(ready))
         assertEquals(output(ready), output(ready.copy(playback = status.copy(elapsed = 9.0))))
         assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "phone"))))
-        assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "unknown"))))
-        assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "detached"))))
+        assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "unknown"))))
+        assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "detached"))))
         for (ineligible in listOf(pc.copy(available = false), pc.copy(canPlay = false))) {
-            assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(snapshot = snapshot.copy(devices = listOf(ineligible, phone)))))
+            assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(devices = listOf(ineligible, phone)))))
         }
-        assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(offline = true)))
+        assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(offline = true)))
     }
 }

@@ -65,7 +65,13 @@ class ManualOfflineBoundaryTest {
                         }
                     }))
                     val socket = repo.playbackTransport(id).connect("phone", "device")
-                    assertEquals("/api/me/player/connect", path()); assertEquals("/api/me/player/socket", path())
+                    val admission = server.takeRequest(2, TimeUnit.SECONDS)!!
+                    assertEquals("/api/me/player/connect", admission.path)
+                    assertNull(admission.getHeader("Spofify-Playback-Start"))
+                    val upgrade = server.takeRequest(2, TimeUnit.SECONDS)!!
+                    assertEquals("/api/me/player/socket", upgrade.path)
+                    assertEquals("1", upgrade.getHeader("Spofify-Playback-Start"))
+                    assertNotNull(upgrade.getHeader("Cookie"))
                     assertNotNull(frames.poll(2, TimeUnit.SECONDS)) // Initial hello only.
                     server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 2-4/6").setBody("234"))
                     repo.audio(id, "track", 2, 3).use { stream ->

@@ -163,6 +163,20 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     val library = object : LocalPlaybackLibrary {
         override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = resolve(track, context, false)
         override fun resolveForProjection(track: PlaybackTrackReference?, context: PlaybackContext?) = resolve(track, context, true)
+        override fun resolveStart(track: PlaybackTrackReference, context: PlaybackContext?): PlaybackTrack? {
+            if (!sessions.isCurrent(identity)) return null
+            val stored = cache.storedAudio(track.id) ?: return null
+            if (context == null) return deviceIndex?.resolveStart(track, null)
+                ?: PlaybackTrack(track.id, stored.title, emptyList(), "", "", 0.0, 0, 0, "")
+            if (context.kind != "playlist" || track.entryId == null || !personal.replica.canPlaySharedPlaylist(context.id)) return null
+            val snapshot = personal.replica.snapshots.value
+            val summary = snapshot.playlists.firstOrNull { it.id == context.id } ?: return null
+            val detail = snapshot.details[context.id]?.takeIf { it.hasContinuity && it.revision == summary.revision } ?: return null
+            if (context.revision?.let { it != detail.revision } == true) return null
+            val entry = detail.rows.firstOrNull { it.id == track.entryId && it.track.id == track.id } ?: return null
+            return cachedPlaylistRows(listOf(entry), context, track, setOf(track.id))?.tracks?.singleOrNull()
+                ?.copy(playbackContext = context.copy(revision = detail.revision))
+        }
         private fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?, forProjection: Boolean): LocalPlaybackRows? {
             if (!sessions.isCurrent(identity)) return null
             if (context == null || context.kind !in setOf("playlist", "derived")) return deviceIndex?.resolve(track, context)
@@ -172,6 +186,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
             if (track.id !in ids.value || !isAuthorized()) return false
             return withContext(Dispatchers.IO) { cache.hasPlayableDownload(track.id, isAuthorized) }
         }
+        override suspend fun hasStartAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean =
+            withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, downloadOnly = false, allowed = isAuthorized) }
     }
 
     private val queue = MutableStateFlow<Pair<OnlineGrant?, List<PlaybackTrack>>>(null to emptyList())

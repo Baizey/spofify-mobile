@@ -5,14 +5,22 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import dev.spofify.mobile.core.content.*
@@ -22,6 +30,7 @@ import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.feature.personal.captureSettledWindow
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,9 +50,15 @@ class LyricsTimelineTest {
     private val fixture = Fixture()
     private val visible = mutableStateOf(true)
     private val content = mutableStateOf(TrackContentState())
+    private lateinit var expectedLyricFont: FontFamily
+    private var primary = 0
+    private var tertiary = 0
+    private var muted = 0
     private val viewport get() = compose.onNode(hasScrollToIndexAction())
     private val heading get() = compose.onNodeWithText("Night Drive")
-    private val active get() = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current lyric"))
+    private val active get() = compose.onNode(SemanticsMatcher("Current lyric with time") {
+        it.config.getOrNull(SemanticsProperties.StateDescription)?.startsWith("Current lyric, ") == true
+    })
     private val status get() = compose.onNodeWithText("Following")
     private val recenter get() = compose.onNodeWithText("Current line")
 
@@ -55,6 +70,12 @@ class LyricsTimelineTest {
         show(expectedScale = 1f)
         status.assertIsDisplayed().assert(hasClickAction().not())
         active.assert(hasText(lines[5].text)).assertIsDisplayed()
+        active.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current lyric, 0:59"))
+        assertEquals("Seek to 0:59", active.fetchSemanticsNode().config[SemanticsActions.OnClick].label)
+        compose.onNodeWithText("0:59", useUnmergedTree = true).assertDoesNotExist()
+        listOf("Night Drive", "Halcyon Avenue", lines[5].text, "Following").forEach(::assertLyricFont)
+        assertThumb(lines[5].text, primary)
+        assertContinuousTrack(lines[4].text, lines[6].text)
         save("lyrics-compact-320dp.png")
         val headerBounds = heading.fetchSemanticsNode().boundsInWindow
         val viewportBounds = viewport.fetchSemanticsNode().boundsInWindow
@@ -65,6 +86,7 @@ class LyricsTimelineTest {
             up()
         }
         recenter.assertIsDisplayed().assertHasClickAction()
+        assertThumb(lines[5].text, primary) // Browsing moves the cue on screen, not the playback position.
         assertEquals(viewportBounds, viewport.fetchSemanticsNode().boundsInWindow)
         assertEquals(headerBounds, heading.fetchSemanticsNode().boundsInWindow)
         assertTrue(recenter.fetchSemanticsNode().boundsInRoot.height >=
@@ -92,9 +114,15 @@ class LyricsTimelineTest {
 
         val plain = timedLyrics.copy(state = LyricsState.PLAIN, lines = emptyList(), plainText = "Read-only lyrics")
         changeContent(plain)
+        assertLyricFont("Read-only lyrics")
         compose.onNodeWithText("Read-only lyrics").assert(hasClickAction().not()).performTouchInput { click() }
         status.assertDoesNotExist()
         recenter.assertDoesNotExist()
+        save("lyrics-plain-320dp.png")
+        changeContent(timedLyrics.copy(state = LyricsState.NOT_FOUND, lines = emptyList()))
+        compose.onNodeWithText("Lyrics unavailable").assertIsDisplayed().assert(hasClickAction().not())
+        viewport.assertDoesNotExist()
+        save("lyrics-missing-320dp.png")
         val invalid = timedLyrics.copy(lines = listOf(LyricLine(600_000, "Unusable timing")))
         changeContent(invalid)
         compose.onNodeWithText("Unusable timing").assert(hasClickAction().not()).performTouchInput { click() }
@@ -103,8 +131,8 @@ class LyricsTimelineTest {
         assertNoCommands()
 
         changeContent(timedLyrics)
-        // Tap the timestamp gutter, not the text; the whole row must be the one target.
-        row.performTouchInput { click(Offset(width * .03f, center.y)) }
+        // Tap off the ink, outside the rail lane, to seek to this exact row.
+        row.performTouchInput { click(Offset(width - 2f, center.y)) }
         compose.runOnIdle {
             val command = fixture.socket.commands.single()
             val action = command.getJSONObject("action")
@@ -143,6 +171,8 @@ class LyricsTimelineTest {
         active.assert(hasText(lines.first().text))
         assertFullyInViewport(lines.first().text)
         assertWrapped(lines.first().text)
+        assertThumb(lines.first().text, primary, railStartsHere = true)
+        save("lyrics-compact-320dp-large-first.png")
         updatePosition(lines[6].startMs, revision = 3)
         active.assert(hasText(lines[6].text))
         assertFullyInViewport(lines[6].text)
@@ -150,12 +180,122 @@ class LyricsTimelineTest {
         updatePosition(lines.last().startMs, revision = 4)
         active.assert(hasText(lines.last().text))
         assertFullyInViewport(lines.last().text)
+        assertWrapped(lines.last().text)
+        assertThumb(lines.last().text, primary, railEndsHere = true)
+        save("lyrics-compact-320dp-large-last.png")
         status.assertIsDisplayed()
         assertEquals(headerBounds, heading.fetchSemanticsNode().boundsInWindow)
         assertEquals(viewportBounds, viewport.fetchSemanticsNode().boundsInWindow)
         assertNoCommands()
         compose.onNodeWithContentDescription("Close lyrics").performClick()
         heading.assertDoesNotExist()
+    }
+
+    @Test fun wideRailUsesCueCentersAndGuardsDragCommit() {
+        show(expectedScale = 1f, expectedWidth = 600)
+        assertThumb(lines[5].text, primary)
+        save("lyrics-wide-600dp.png")
+        val gapped = timedLyrics.copy(lines = lines.mapIndexed { i, line ->
+            if (i == 6) line.copy(text = "") else line
+        } + LyricLine(250_000, "At the exact end") + LyricLine(251_000, "Past the end"))
+        changeContent(gapped)
+        updatePosition(gapped.lines[6].startMs, revision = 2)
+        active.assertDoesNotExist()
+        assertNoThumb(lines[5].text)
+        val start = railPoint(lines[5].text)
+        val end = railPoint(lines[7].text) - Offset(0f, 4f) // Within the nearest cue's center interval.
+        viewport.performTouchInput { down(start); moveTo(end, delayMillis = 200) }
+        assertNoCommands()
+        compose.runOnIdle { fixture.contentGranted = false }
+        viewport.performTouchInput { up() }
+        assertNoCommands()
+        status.assertIsDisplayed() // The lane drag is not a browse gesture.
+        compose.runOnIdle { fixture.contentGranted = true }
+        viewport.performTouchInput { down(start); moveTo(end, delayMillis = 200) }
+        compose.runOnIdle { fixture.live = content.value.copy(lyricsRead = content.value.lyricsRead + 1) }
+        viewport.performTouchInput { up() }
+        assertNoCommands()
+        compose.runOnIdle { fixture.live = content.value }
+
+        updatePosition(250_000, revision = 3)
+        val eof = compose.onNodeWithText("At the exact end")
+        eof.assertIsDisplayed().assert(hasClickAction().not())
+        compose.onNodeWithText("Past the end").assertIsDisplayed().assert(hasClickAction().not())
+        assertNoThumb("At the exact end")
+        assertNoThumb(lines.last().text)
+        val eofPoint = railPoint("At the exact end")
+        viewport.performTouchInput { click(eofPoint) }
+        assertNoCommands()
+
+        updatePosition(lines[5].startMs, revision = 4)
+        changeContent(gapped.copy(sourceGeneration = ""))
+        active.assert(hasClickAction().not())
+        assertThumb(lines[5].text, muted)
+        save("lyrics-wide-600dp-read-only.png")
+        val readOnly = railPoint(lines[5].text)
+        viewport.performTouchInput { click(readOnly) }
+        assertNoCommands()
+
+        changeContent(gapped)
+        val stale = railPoint(lines[5].text)
+        viewport.performTouchInput { down(stale) }
+        compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 5, occurrence = "visit-2") }
+        compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == "visit-2" }
+        viewport.performTouchInput { up() }
+        assertNoCommands()
+        changeContent(gapped)
+        val from = railPoint(lines[5].text)
+        // Preview inside the blank row, on the next cue's side of the midpoint.
+        val to = (from + railPoint(lines[7].text)) / 2f + Offset(0f, 5f)
+        viewport.performTouchInput { down(from); moveTo(to, delayMillis = 200) }
+        assertNoCommands()
+        active.assert(hasText(lines[5].text))
+        assertThumb(lines[7].text, tertiary)
+        assertNoThumb(lines[5].text)
+        assertEquals("Preview fill extends beyond the verified playback cue", tertiary,
+            viewport.captureToImage().asAndroidBitmap().getPixel(to.x.roundToInt(), to.y.roundToInt()))
+        save("lyrics-wide-600dp-drag-preview.png")
+        viewport.performTouchInput { cancel() } // Android ACTION_CANCEL must never submit a seek.
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+
+        viewport.performTouchInput {
+            down(from); moveTo(to); moveTo(to.copy(x = width + 4f)); up()
+        }
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+        viewport.performTouchInput {
+            down(from); moveTo(to); moveTo(to.copy(y = height + 12f)); up()
+        }
+        assertNoCommands()
+        assertThumb(lines[5].text, primary)
+        status.assertIsDisplayed()
+
+        viewport.performTouchInput { down(from); moveTo(to.copy(y = -4f)) }
+        assertThumb(lines[5].text, primary) // Leaving temporarily restores the playback thumb.
+        viewport.performTouchInput { moveTo(to, delayMillis = 200) }
+        assertThumb(lines[7].text, tertiary) // Returning to the viewport can resume this drag.
+        assertNoCommands()
+        viewport.performTouchInput { up() }
+        assertSeek(lines[7].startMs)
+    }
+
+    @Test fun keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlayback() {
+        show(expectedScale = 1f, keyboard = true)
+        val next = compose.onNode(hasText(lines[6].text) and hasClickAction())
+        val before = railPixels(lines[5].text).first
+        val played = railPoint(lines[4].text)
+        next.requestFocus().assertIsFocused().assertIsDisplayed()
+        assertThumb(lines[5].text, tertiary)
+        assertNoThumb(lines[6].text)
+        val focused = railPixels(lines[5].text).first
+        assertNotEquals(before.getPixel(played.x.roundToInt(), played.y.roundToInt()),
+            focused.getPixel(played.x.roundToInt(), played.y.roundToInt()))
+        save("lyrics-compact-320dp-keyboard.png")
+        next.performKeyInput { keyDown(Key.Enter) }
+        assertNoCommands()
+        next.performKeyInput { keyUp(Key.Enter) }
+        assertSeek(lines[6].startMs)
     }
 
     @Test fun artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence() {
@@ -360,10 +500,10 @@ class LyricsTimelineTest {
         assertEquals(diagnostics, full, clipped)
     }
 
-    private fun startPlayback(expectedScale: Float) {
+    private fun startPlayback(expectedScale: Float, expectedWidth: Int = 320) {
         assumeTrue("Hosted lyrics fixture must run at its explicit display configuration",
             InstrumentationRegistry.getArguments().getString("lyricsHosted") == "true")
-        assertEquals(320, compose.activity.resources.configuration.screenWidthDp)
+        assertEquals(expectedWidth, compose.activity.resources.configuration.screenWidthDp)
         assertEquals(expectedScale, compose.activity.resources.configuration.fontScale, .02f)
         compose.runOnUiThread {
             fixture.channel.connect("Phone", "phone")
@@ -372,11 +512,21 @@ class LyricsTimelineTest {
         compose.waitUntil(5_000) { fixture.playback.presentation.lyricClock()?.elapsedMs == lines[5].startMs }
     }
 
-    private fun show(expectedScale: Float) {
-        startPlayback(expectedScale)
+    private fun show(expectedScale: Float, expectedWidth: Int = 320, keyboard: Boolean = false) {
+        startPlayback(expectedScale, expectedWidth)
         changeContent(timedLyrics)
         compose.setContent {
             SpofifyTheme {
+                val themeFont = requireNotNull(MaterialTheme.typography.bodyLarge.fontFamily)
+                val colors = MaterialTheme.colorScheme
+                val input = LocalInputModeManager.current
+                SideEffect {
+                    expectedLyricFont = themeFont
+                    primary = colors.primary.toArgb()
+                    tertiary = colors.tertiary.toArgb()
+                    muted = colors.onSurfaceVariant.toArgb()
+                    if (keyboard) input.requestInputMode(InputMode.Keyboard)
+                }
                 val playback = fixture.playback.observeState()
                 if (visible.value) PlayerLyricsSheet(fixture.track, content, playback, fixture.playback,
                     { fixture.live.takeIf { fixture.contentGranted } }, { error("No music destination needed for this fixture") }) {
@@ -395,11 +545,19 @@ class LyricsTimelineTest {
         compose.waitForIdle()
     }
 
-    private fun assertWrapped(text: String) {
+    private fun textLayout(text: String): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val layout = layouts.single()
+        return layouts.single()
+    }
+
+    private fun assertLyricFont(text: String) {
+        assertEquals("Lyric sheet font for $text", expectedLyricFont, textLayout(text).layoutInput.style.fontFamily)
+    }
+
+    private fun assertWrapped(text: String) {
+        val layout = textLayout(text)
         assertTrue("Expected wrapping: $text", layout.lineCount > 1)
         assertFalse("Lyric must not be clipped: $text", layout.hasVisualOverflow)
     }
@@ -418,6 +576,55 @@ class LyricsTimelineTest {
     }
 
     private fun assertNoCommands() = compose.runOnIdle { assertTrue(fixture.socket.commands.toString(), fixture.socket.commands.isEmpty()) }
+
+    private val density get() = compose.activity.resources.displayMetrics.density
+
+    private fun railPoint(text: String): Offset {
+        val top = viewport.fetchSemanticsNode().boundsInRoot.top
+        val center = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center.y
+        // The text is centered in its row, and the 48dp hit lane starts after the 4dp content inset.
+        return Offset(28 * density, center - top)
+    }
+
+    private fun railPixels(text: String): Pair<Bitmap, Offset> = viewport.captureToImage().asAndroidBitmap() to railPoint(text)
+
+    private fun assertThumb(text: String, color: Int, railStartsHere: Boolean = false, railEndsHere: Boolean = false) {
+        val (image, point) = railPixels(text)
+        val x = point.x.roundToInt()
+        val y = point.y.roundToInt()
+        val wing = (4 * density).roundToInt()
+        assertEquals("Thumb isn't centered on '$text'", color, image.getPixel(x, y))
+        assertEquals("Center was only a narrow track at '$text'", color, image.getPixel(x + wing, y))
+        val beyondThumb = (9 * density).roundToInt()
+        if (railStartsHere) assertEquals(image.getPixel(x + wing, y - beyondThumb), image.getPixel(x, y - beyondThumb))
+        if (railEndsHere) assertEquals(image.getPixel(x + wing, y + beyondThumb), image.getPixel(x, y + beyondThumb))
+    }
+
+    private fun assertContinuousTrack(from: String, to: String) {
+        val (image, first) = railPixels(from)
+        val last = railPoint(to)
+        val x = first.x.roundToInt()
+        val outside = (7 * density).roundToInt()
+        assertNotEquals(image.getPixel(x, first.y.roundToInt()), image.getPixel(x, last.y.roundToInt()))
+        for (y in first.y.roundToInt()..last.y.roundToInt()) {
+            assertNotEquals("Gap in rail at y=$y", image.getPixel(x + outside, y), image.getPixel(x, y))
+        }
+        assertNoThumb(from)
+        assertNoThumb(to)
+    }
+
+    private fun assertNoThumb(text: String) {
+        val (image, point) = railPixels(text)
+        val pixel = image.getPixel((point.x + 4 * density).roundToInt(), point.y.roundToInt())
+        assertFalse("Unexpected thumb on '$text'", pixel in listOf(primary, tertiary, muted))
+    }
+
+    private fun assertSeek(ms: Long) = compose.runOnIdle {
+        val action = fixture.socket.commands.single().getJSONObject("action")
+        assertEquals("seek", action.getString("type"))
+        assertEquals(ms, action.getLong("positionMs"))
+        assertFalse(fixture.playback.presentation.queue!!.desiredPlaying)
+    }
 
     private fun save(name: String) {
         compose.waitForIdle()

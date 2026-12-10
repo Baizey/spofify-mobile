@@ -17,10 +17,11 @@ private object EmptyPlaybackLibrary : LocalPlaybackLibrary {
 class AccountChannel(
     private val transport: PlaybackTransport, audio: AudioExecutor, private val scope: CoroutineScope,
     private val clock: PlaybackClock = SystemPlaybackClock, private val current: () -> Boolean = { true },
-    library: LocalPlaybackLibrary = EmptyPlaybackLibrary,
+    private val library: LocalPlaybackLibrary = EmptyPlaybackLibrary,
     recordPlay: (dev.spofify.mobile.core.personal.PersonalHistoryEntry) -> Unit = {},
     private val canPlaySharedPlaylist: (String) -> Boolean = { true },
     private val canRevalidateManualOccurrence: (String, String?, String) -> Boolean = { _, _, _ -> false },
+    private val isStartGrantCurrent: (OnlineGrant?) -> Boolean = { true },
 ) : AutoCloseable {
     private val view = MutableStateFlow(PlaybackView(localOutput = true, offline = true))
     val state = view.asStateFlow()
@@ -70,6 +71,17 @@ class AccountChannel(
     private val pending = linkedMapOf<String, AccountProjection.Pending>()
     private val timeouts = mutableMapOf<String, Long>()
     private var executing: String? = null
+    private class PlayStart(val id: String, val trackId: String, val selection: PlayStartSelection?,
+        val generation: Long, val revision: Long, val deadline: Long, val grant: OnlineGrant?, val localOnly: Boolean,
+        val playlistRevision: Long?) {
+        var verification: Job? = null
+        var fallback: PlaybackQueueState? = null
+    }
+    private var playStart: PlayStart? = null
+    private data class PauseOnEcho(val id: String, val generation: Long, val deadline: Long)
+    private var pauseOnEcho: PauseOnEcho? = null
+    private val retiredStarts = linkedSetOf<String>()
+    private var startInterruptedOutput = false
     private val settlements = ArrayList<AccountSettlement>()
     private var error: String? = null
     private val listeners = mutableSetOf<(JsonObject?, OnlineGrant?) -> Unit>()
@@ -78,6 +90,7 @@ class AccountChannel(
         val q = engine.state.value
         history.sample(q.current, q.occurrence?.eventId, sessionId.takeIf { isOwner() }, facts, !online || retainedLocal)
     }
+    private val supportsLocalStart = audio.supportsLocalStart
     private val engine = LocalPlaybackController(audio, object : LocalPlaybackLibrary by library {
         override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) =
             if (online && !retainedLocal) isAuthorized() else library.hasAudio(track, isAuthorized)
@@ -89,6 +102,8 @@ class AccountChannel(
             delay(250)
             if (online) {
                 val now = clock.monotonicMs()
+                playStart?.let { if (!validStart(it)) discardPlayStart(restore = startOwner()) }
+                if (pauseOnEcho?.let { now >= it.deadline } == true) pauseOnEcho = null
                 val repair = syncRepair
                 if (repair != null && repair.life == life && repair.socket === socket && now >= repair.deadline) {
                     // READY alone cannot wake reconnect. Retire only the binding which failed
@@ -105,7 +120,8 @@ class AccountChannel(
                         requestSync(minRevision = bound)
                         break
                     }
-                    pending.remove(id); timeouts.remove(id)
+                    if (pending.remove(id)?.command?.action?.kind == "play") retireStart(id)
+                    timeouts.remove(id)
                     error = "unavailable"
                 }
                 if (advances.firstOrNull()?.sentAt?.let { now - it >= ADVANCE_CONFIRM_MS } == true) socket?.close()
@@ -125,7 +141,9 @@ class AccountChannel(
         personalSync = send(fields("type" to "sync"))
         return personalSync
     }
-    fun matchesLocalAudio(binding: AudioBinding): Boolean = localAuthority && engine.operationIsCurrent(binding)
+    /** Map the unchanged native token to its published occurrence, never to a speculative one. */
+    fun confirmedAudioEvent(binding: AudioBinding): String? =
+        if (localAuthority) engine.confirmedEvent(binding) else null
 
     /** Player-looper checks for actions; a published fact may outlive native media by a frame. */
     fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::displayAudio)?.decodedDuration()
@@ -142,9 +160,11 @@ class AccountChannel(
         val visit = q.occurrence ?: return null
         if (visit.key != row.key || visit.trackId != row.id ||
             !privateOutput && (row.key != nativeCursor.key || visit.eventId != nativeCursor.occurrence)) return null
-        val facts = engine.samplePrepared(row.key)?.takeUnless { it.ended || it.error.isNotEmpty() } ?: return null
+        // The adopted trial still has its original native token; sample by the published visit.
+        val facts = engine.samplePrepared(row.key, visit.eventId)
+            ?.takeUnless { it.ended || it.error.isNotEmpty() } ?: return null
         val binding = facts.binding ?: return null
-        if ((!privateOutput && binding.outputVersion != owner.generation) || binding.eventId != visit.eventId || binding.trackId != row.id) return null
+        if ((!privateOutput && binding.outputVersion != owner.generation) || binding.trackId != row.id) return null
         // A private output may be draining unversioned HTTP samples after loss. Do not bind extras to it.
         return facts.takeUnless { privateOutput && it.localRecording == null }
     }
@@ -154,7 +174,6 @@ class AccountChannel(
 
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
-    private fun projected() = projection.project(confirmed, pending.values)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
         confirmed.copy(cursor = nativeCursor) else confirmed
 
@@ -267,6 +286,8 @@ class AccountChannel(
                         "ownership" -> ownership(frame)
                         "state" -> stateUpdate(frame)
                         "execute" -> conditionalTransport(frame)
+                        "playStart" -> playStartHint(frame)
+                        "playStartCancel" -> cancelPlayStartHint(frame)
                         "observation" -> observation(frame)
                         "result" -> result(frame)
                         "offer" -> if (frame.long("generation") == owner.generation && online && !desynced)
@@ -295,6 +316,10 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
+        discardPlayStart(restore = false)
+        pauseOnEcho = null
+        retiredStarts.clear()
+        startInterruptedOutput = false
         orderedTrackPlay = false
         socketGrant = null
         personalSync = false
@@ -370,6 +395,9 @@ class AccountChannel(
             publish()
             return
         }
+        discardPlayStart(restore = false)
+        val interruptedByStart = startInterruptedOutput
+        startInterruptedOutput = false
         val local = localQueue()
         if (!previouslyOnline && localAuthority &&
             (local.cursor.desiredPlaying || engine.state.value.error == "connection")) retainedLocal = true
@@ -377,6 +405,7 @@ class AccountChannel(
         val pausedAfterLoss = !previouslyOnline && nextOwner.deviceId == deviceId &&
             local.cursor.occurrence != null && local.cursor.occurrence == next.cursor.occurrence && !local.cursor.desiredPlaying
         if (generationChanged) {
+            pauseOnEcho = null
             if (!previouslyOnline || nextSession != sessionId) clearPending()
             else {
                 // An accepted catalog choice stays live through handoff. Keep its projection,
@@ -424,7 +453,7 @@ class AccountChannel(
             nativeCursor = AccountCursor.Empty
         } else {
             localAuthority = true
-            val keep = previouslyOwner && !generationChanged &&
+            val keep = !interruptedByStart && previouslyOwner && !generationChanged &&
                 (if (awaitingTransport != null) committedTransport else old.cursor == next.cursor) &&
                 existingVisit.sameVisit(next.cursor) && existingVisit.desiredPlaying == next.cursor.desiredPlaying
             if (!keep) { nativeFact = null; clearExecution() }
@@ -474,14 +503,165 @@ class AccountChannel(
         val delta = m.decode<AccountDelta>("delta")
         val routed = m.optional<AccountCommand>("command")
         val old = confirmed
-        confirmed = confirmed.changed(delta).valid()
+        val next = confirmed.changed(delta).valid()
+        val start = playStart
+        val pauseBeforePlay = isOwner() && pauseOnEcho?.let { pause ->
+            pause.generation == g && routed?.id == pause.id && routed.action.kind == "play" &&
+                delta.queue?.kind == "replace" && delta.cursor?.desiredPlaying == true && clock.monotonicMs() < pause.deadline
+        } == true
+        val adoptStart = !pauseBeforePlay && start != null && validStart(start) && start.fallback != null && routed?.id == start.id &&
+            delta.queue?.kind == "replace" && delta.cursor != null && next.cursor.desiredPlaying && next.cursor.positionMs == 0L &&
+            !next.shuffle && routed.playStartSelection()?.let { selection ->
+                selection.track.id == start.trackId && start.selection?.sameSelection(selection) != false &&
+                    next.queue.firstOrNull { it.key == next.cursor.key }?.let(selection::matches) == true
+            } == true
+        if (!adoptStart) discardPlayStart(restore = delta.cursor == null)
+        confirmed = next
         revision = r
         delta.queue?.let { projection.rememberCollection(it.rows, it.collectionFirst) }
         if (delta.cursor != null) actual = null
         routed?.let { pending[it.id]?.reflected = true }
         retireSettled()
-        if (isOwner()) execute(old.cursor, delta, routed)
+        if (isOwner()) {
+            if (pauseBeforePlay) pauseCommittedPlay(requireNotNull(routed))
+            else if (!adoptStart || !commitPlayStart(requireNotNull(start), requireNotNull(routed))) execute(old.cursor, delta, routed)
+        }
         publish()
+    }
+
+    private fun startOwner() = current() && isOwner() && localAuthority && !desynced && !manual && !superseded &&
+        connection == PlaybackConnectionState.READY && socket?.let { it.isOpen && !it.superseded } == true &&
+        isStartGrantCurrent(socketGrant)
+
+    private fun conflictingStart(id: String) = nativeAhead() || executing != null || pending.values.any {
+        !it.reflected && it.command.id != id && it.command.action.kind in START_CONFLICTS
+    }
+
+    private fun validStart(start: PlayStart) = playStart === start && startOwner() && !conflictingStart(start.id) &&
+        owner.generation == start.generation && revision == start.revision && socketGrant === start.grant &&
+        clock.monotonicMs() < start.deadline && (!start.localOnly || start.selection?.context == null ||
+            canPlaySharedPlaylist(start.selection.context.id) &&
+            library.resolveStart(start.selection.track, start.selection.context)?.let {
+                start.selection.matches(it) && it.playbackContext?.revision == start.playlistRevision
+            } == true)
+
+    private fun beginStart(id: String, trackId: String, selection: PlayStartSelection?, localOnly: Boolean,
+        playlistRevision: Long? = null) = PlayStart(id, trackId, selection, owner.generation, revision,
+        clock.monotonicMs() + PLAY_START_MS, socketGrant, localOnly, playlistRevision).also { playStart = it }
+
+    private fun localPlayStart(id: String, selected: PlayStartSelection) {
+        if (!startOwner() || selected.context?.let { !canPlaySharedPlaylist(it.id) } == true) return
+        val row = library.resolveStart(selected.track, selected.context)?.takeIf(selected::matches) ?: return
+        val start = beginStart(id, row.id, selected, localOnly = true, playlistRevision = row.playbackContext?.revision)
+        val verify = scope.launch(start = CoroutineStart.LAZY) {
+            val authorized = { current() && isStartGrantCurrent(start.grant) }
+            val available = try {
+                library.hasStartAudio(row, authorized)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (playStart !== start) return@launch
+            start.verification = null
+            if (available && validStart(start)) {
+                executePlayStart(start, row)
+            } else playStart = null // A subsequent server-verified hint can still start it normally.
+        }
+        start.verification = verify
+        verify.start()
+    }
+
+    private fun playStartHint(frame: JsonObject) {
+        if (!startOwner() || frame.long("generation") != owner.generation) return
+        if (frame.long("revision") != revision) return
+        val id = frame.string("commandId")
+        val trackId = frame.string("trackId")
+        if (id.isEmpty() || trackId.isEmpty() || id in retiredStarts || conflictingStart(id)) return
+        val known = pending[id]
+        if (known?.let { it.reflected || it.terminalAt != null } == true) return
+        val selected = known?.command?.playStartSelection()
+        if (known != null && selected?.track?.id != trackId) return
+        val existing = playStart
+        if (existing?.id == id) {
+            if (existing.trackId != trackId || !validStart(existing)) { discardPlayStart(); return }
+            if (existing.fallback != null) return // Neither a duplicate hint nor the local/hint race restarts audio.
+            existing.verification?.cancel() // Go already verified selection, no need to wait for the local probe.
+        } else discardPlayStart()
+        if (engine.hasPendingStart) return
+        val start = beginStart(id, trackId, selected, localOnly = false)
+        // Metadata is optional for opening the verified selected audio. No provisional queue is published.
+        val row = selected?.let { library.resolveStart(it.track, it.context)?.takeIf(it::matches) }
+            ?: library.resolveStart(PlaybackTrackReference(trackId), null)?.takeIf { it.id == trackId }
+            ?: PlaybackTrack(trackId, "", emptyList(), "", "", 0.0, 0, 0, "")
+        executePlayStart(start, row)
+    }
+
+    private fun executePlayStart(start: PlayStart, row: PlaybackTrack) {
+        // The native EOF latch can precede its observation. Never erase an outgoing visit's advance.
+        engine.consumeNativeEnd(readyOnly = true)
+        if (!validStart(start)) { if (playStart === start) discardPlayStart(); return }
+        val live = socket ?: return
+        val previous = engine.state.value
+        start.fallback = previous.copy(elapsed = engine.sampleCurrent()?.elapsed ?: previous.elapsed)
+        nativeFact = null
+        history.discontinuity()
+        engine.startTrial(row, start.localOnly) { live.isOpen && isStartGrantCurrent(start.grant) }
+        publish()
+    }
+
+    private fun cancelPlayStartHint(frame: JsonObject) {
+        if (!startOwner() || frame.long("generation") != owner.generation) return
+        val id = frame.string("commandId")
+        // Ordinary withdrawal preserves the confirmed visit. A handoff is
+        // published as a new-generation snapshot, never this frame.
+        if (playStart?.id == id) discardPlayStart() else retireStart(id)
+    }
+
+    private fun retireStart(id: String) {
+        retiredStarts += id
+        if (retiredStarts.size > MAX_PENDING) retiredStarts.remove(retiredStarts.first())
+    }
+
+    private fun discardPlayStart(restore: Boolean = true) {
+        val start = playStart ?: return
+        playStart = null
+        retireStart(start.id)
+        start.verification?.cancel()
+        val fallback = start.fallback ?: return
+        val resume = restore && startOwner()
+        startInterruptedOutput = !resume
+        engine.resetOutput()
+        engine.adopt(if (resume) fallback else fallback.copy(desiredPlaying = false, isPlaying = false), execute = resume)
+    }
+
+    private fun commitPlayStart(start: PlayStart, command: AccountCommand): Boolean {
+        playStart = null
+        retireStart(start.id)
+        if (!engine.adoptTrial(confirmed.presentation())) return false
+        nativeRevision = revision
+        nativeCursor = confirmed.cursor
+        executing = command.id
+        startInterruptedOutput = false
+        publish()
+        engine.publishAdoptedMetadata()
+        syncLocalMeasurements()
+        engine.consumeNativeEnd(readyOnly = true)
+        return true
+    }
+
+    private fun pauseCommittedPlay(command: AccountCommand) {
+        pauseOnEcho = null
+        advances.clear()
+        transportCommit = null
+        nativeCursor = confirmed.cursor
+        nativeRevision = revision
+        startInterruptedOutput = false
+        executing = command.id
+        engine.adopt(confirmed.presentation().copy(desiredPlaying = false), execute = false)
+        observed(AudioFacts(elapsed = nativeCursor.positionMs.seconds()))
+        // This is now an addressable occurrence. Never start the just-committed decoder before its Pause.
+        issue(fields("type" to "pause"))
     }
 
     private fun conditionalTransport(m: JsonObject) {
@@ -493,6 +673,7 @@ class AccountChannel(
         if (action !in CONDITIONAL_ACTIONS || c.id in handledExecutions) return
         handledExecutions += c.id
         if (handledExecutions.size > MAX_PENDING) handledExecutions.remove(handledExecutions.first())
+        discardPlayStart()
         // Native facts can indicate EOF before the observation collector has resumed.
         engine.consumeNativeEnd()
         if (!isOwner() || desynced) return
@@ -597,6 +778,7 @@ class AccountChannel(
         nativeFact = null
         nativeRevision = revision
         nativeCursor = next
+        startInterruptedOutput = false
         val operation = ++execution
         publish()
         if (operation != execution || !isOwner()) return
@@ -624,9 +806,13 @@ class AccountChannel(
     private fun result(m: JsonObject) {
         val id = m.string("id")
         val status = m.string("status")
+        if (status in setOf("applied", "satisfied", "stale", "failed", "unavailable")) {
+            if (pauseOnEcho?.id == id) pauseOnEcho = null
+            if (playStart?.id == id) discardPlayStart()
+            else if (pending[id]?.command?.action?.kind == "play") retireStart(id)
+        } else if (status != "accepted") return
         val p = pending[id] ?: return
         if (status == "accepted") { p.accepted = true; return }
-        if (status !in setOf("applied", "satisfied", "stale", "failed", "unavailable")) return
         p.terminalAt = m.long("revision")
         if (status == "unavailable" || status == "failed") error = status
         retireSettled()
@@ -652,6 +838,8 @@ class AccountChannel(
         // A newer generation revokes our old shared run, not an already-private visit.
         // Keep the confirmed basis until a usable snapshot, but do not retain this audio on loss.
         localAuthority = false
+        discardPlayStart(restore = false)
+        pauseOnEcho = null
         advances.clear()
         clearExecution()
         nativeCursor = AccountCursor.Empty
@@ -670,6 +858,7 @@ class AccountChannel(
             actual = null
         }
         witnessGeneration(minGeneration)
+        discardPlayStart(restore = false)
         if (repair == null && live === socket) send(fields("type" to "sync"))
         publish()
     }
@@ -792,7 +981,7 @@ class AccountChannel(
     private fun newCommandId(): String? = if (commandCounter < MAX_SAFE_INTEGER) "$connectionId:${++commandCounter}" else null
 
     private fun issue(action: JsonObject, context: PlaybackContext? = null, track: PlaybackTrackReference? = null,
-        offline: () -> Boolean = { false }): Boolean {
+        localStart: Boolean = false, offline: () -> Boolean = { false }): Boolean {
         if (!current() || superseded || connection == PlaybackConnectionState.CLOSED || !addressableAccountChoice(action)) return false
         if (!online || retainedLocal && action.kind !in setOf("play", "select")) {
             return offline()
@@ -802,17 +991,25 @@ class AccountChannel(
         }
         if (desynced || pending.size >= MAX_PENDING) return false
         val c = (nativeCursor.takeIf { isOwner() && nativeAhead() } ?: confirmed.cursor)
-        val display = projection.project(displayBasis(), pending.values)
-        // The displayed speculative visit has no shared occurrence ID. Never seek or navigate
-        // the outgoing visit on its behalf, even if the preceding choice eventually fails.
-        if (action.kind in OCCURRENCE_ACTIONS && !display.cursor.sameVisit(c)) return false
-        val basisState = display.takeIf { it.cursor.sameVisit(c) } ?: confirmed.copy(cursor = c)
-        val successor = if (action.kind == "next") LocalPlaybackQueue.successor(basisState.presentation(), false)?.let { basisState.queue[it].key } ?: 0L else null
+        val successor = if (action.kind in OCCURRENCE_ACTIONS) {
+            val display = projection.project(displayBasis(), pending.values)
+            // The displayed speculative visit has no shared occurrence ID. Never seek or navigate
+            // the outgoing visit on its behalf, even if the preceding choice eventually fails.
+            if (!display.cursor.sameVisit(c)) return false
+            if (action.kind == "next") LocalPlaybackQueue.successor(display.presentation(), false)
+                ?.let { display.queue[it].key } ?: 0L else null
+        } else null
         val id = newCommandId() ?: return false
         val cmd = AccountCommand(id, clock.wallTimeMs().coerceAtLeast(0),
             AccountBasis(sessionId, owner.generation, revision, c.occurrence, c.key.takeIf { it != 0L }, successor), action)
         val frame = JsonObject(playbackJson.encodeToJsonElement(cmd).jsonObject + fields("type" to "command"))
+        val allowStart = localStart && supportsLocalStart && startOwner() && playStart == null && !conflictingStart(id) && !engine.hasPendingStart
         if (!send(frame)) return false
+        if (action.kind in START_CONFLICTS) {
+            pauseOnEcho = null
+            pending.values.filter { !it.reflected && it.command.action.kind == "play" }.forEach { retireStart(it.command.id) }
+            discardPlayStart(restore = action.kind !in setOf("pause", "close", "select"))
+        }
         if (retainedLocal) {
             retainedLocal = false
             engine.resetOutput()
@@ -820,15 +1017,27 @@ class AccountChannel(
             nativeCursor = confirmed.cursor
             nativeRevision = revision
         }
-        pending[cmd.id] = projection.prepare(cmd, projected())
+        pending[cmd.id] = projection.prepare(cmd) { projection.project(confirmed, pending.values).queue }
         timeouts[cmd.id] = clock.monotonicMs() + SETTLEMENT_MS
         error = null
         publish()
+        if (allowStart) cmd.playStartSelection()?.takeIf { it.localEligible }?.let { localPlayStart(cmd.id, it) }
         return true
     }
 
     private fun action(type: String, local: () -> Unit) = issue(fields("type" to type)) { local(); true }
-    fun pause() = action("pause", engine::pause)
+    fun pause(): Boolean {
+        // A pending Play cannot be addressed by the outgoing occurrence. Keep Pause bound
+        // to that command until its exact echo supplies a published occurrence and queue key.
+        if (current()) playStart?.let { start ->
+            pauseOnEcho = PauseOnEcho(start.id, start.generation, clock.monotonicMs() + SETTLEMENT_MS)
+            discardPlayStart(restore = false)
+            publish()
+            return true
+        }
+        if (pauseOnEcho != null && current()) return true
+        return action("pause", engine::pause)
+    }
     fun resume() = action("resume", engine::resume)
     fun toggle() = if (state.value.wantsPause) pause() else resume()
     fun next() = action("next", engine::next)
@@ -854,7 +1063,9 @@ class AccountChannel(
         ctx?.let { put("context", playbackJson.encodeToJsonElement(it.copy(revision = null))) }
     }
     fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null) =
-        issue(fields("type" to "play", "selection" to selection(track, context)), context, track) { engine.playTrack(track, context) }
+        issue(fields("type" to "play", "selection" to selection(track, context)), context, track, localStart = true) {
+            engine.playTrack(track, context)
+        }
     /** Play an exact catalog row from an ordered list, with no collection identity. */
     fun playOrderedTrack(trackId: String, orderedTrackIds: List<String>): Boolean {
         val ids = orderedTrackIds.toList()
@@ -887,6 +1098,10 @@ class AccountChannel(
         socket?.close()
         socket = null
         orderedTrackPlay = false
+        playStart?.verification?.cancel()
+        playStart = null
+        pauseOnEcho = null
+        retiredStarts.clear()
         engine.retire()
         nativeView.cancel()
         ticker.cancel()
@@ -905,9 +1120,11 @@ class AccountChannel(
         const val ADVANCE_CONFIRM_MS = 5_000L
         const val SYNC_REPAIR_MS = 5_000L
         const val SETTLEMENT_MS = 15_000L
+        const val PLAY_START_MS = 3_000L
         val CONDITIONAL_ACTIONS = setOf("next", "seek")
         val OCCURRENCE_ACTIONS = setOf("pause", "resume", "seek", "next", "previous")
         val TRANSPORT_ACTIONS = OCCURRENCE_ACTIONS + setOf("play", "jump", "close")
+        val START_CONFLICTS = TRANSPORT_ACTIONS + setOf("select", "shuffle")
     }
 }
 

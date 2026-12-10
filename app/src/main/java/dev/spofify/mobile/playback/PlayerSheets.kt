@@ -43,7 +43,8 @@ private data class DevicesView(
 
 internal fun outputGlyph(kind: PlaybackDeviceKind): SpofifyGlyph = when (kind) {
     PlaybackDeviceKind.DESKTOP -> SpofifyGlyph.DesktopOutput
-    PlaybackDeviceKind.MOBILE, PlaybackDeviceKind.NEUTRAL -> SpofifyGlyph.MobileOutput
+    PlaybackDeviceKind.MOBILE -> SpofifyGlyph.MobileOutput
+    PlaybackDeviceKind.NEUTRAL -> SpofifyGlyph.NeutralOutput
 }
 
 @Composable
