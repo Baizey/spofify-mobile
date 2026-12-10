@@ -210,10 +210,10 @@ internal fun CalendarTopContent(
                             cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
                             onQueue = if (playable) ({ queue(false) }) else null,
                             onPlayNext = if (playable) ({ queue(true) }) else null,
-                            onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,
+                            onMenuPlay = open.takeIf { playable },
                             menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
                             onOpen = open)
-                    } else HistoryFact(row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
+                    } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
                         playCount(row.plays), selected.kind.musicKind, stackAvailability = largeText)
                 }
             }
@@ -347,8 +347,9 @@ private fun HistoryStatus(text: String) {
 }
 
 @Composable
-private fun HistoryFact(name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean) {
-    Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
+private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean) {
+    val cue = currentTrackCue(kind, id)
+    Row(Modifier.fillMaxWidth().trackRowCue(cue).heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
         .padding(horizontal = gutter, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
         if (kind != null) {
             val glyph = when (kind) {
@@ -360,11 +361,12 @@ private fun HistoryFact(name: String, plays: String, kind: MusicKind?, stackAvai
                 .clip(if (kind == MusicKind.ARTIST) CircleShape else SpofifySurfaces.artwork)
                 .background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 SpofifyIcon(glyph, null, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))
             }
             Spacer(Modifier.width(MusicRowGeometry().identityGap.dp))
         }
         val title: @Composable (Modifier) -> Unit = {
-            Text(name, it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            Text(name, it, color = cue.titleColor(), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
         }
         val count: @Composable (Modifier) -> Unit = {
             Text(plays, it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

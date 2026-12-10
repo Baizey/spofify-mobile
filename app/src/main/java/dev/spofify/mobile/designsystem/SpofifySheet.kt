@@ -51,9 +51,9 @@ fun SpofifySheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> U
 }
 
 @Composable
-fun SheetHeading(title: String) {
-    Text(title, Modifier.padding(bottom = 16.dp).semantics { heading() },
-        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.5.sp, lineHeight = 26.sp))
+fun SheetHeading(title: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    Text(title, modifier.padding(bottom = 16.dp).semantics { heading() },
+        color = color, style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.5.sp, lineHeight = 26.sp))
 }
 
 @Composable

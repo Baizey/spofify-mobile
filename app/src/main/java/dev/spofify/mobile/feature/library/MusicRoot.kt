@@ -196,10 +196,12 @@ internal fun MusicRoot(
             composable("account") { currentAccount.value() }
         }
     }
-    val hasTrack = target?.observeState()?.project { it.queue?.current != null }?.value == true
+    val playbackState = target?.observeState()
+    val currentTrack = playbackState?.project { it.currentTrackCue }?.value
+    val hasTrack = playbackState?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
-    CompositionLocalProvider(LocalRetainedTrackCovers provides retained) {
+    CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)

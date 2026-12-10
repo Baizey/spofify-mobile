@@ -161,7 +161,7 @@ internal fun FullPlayer(
                         // Keep the swipe region's original corners; MusicArtwork paints the shared tile.
                         MusicArtwork(MusicKind.TRACK, track.id, loader,
                             Modifier.size(size).clip(RoundedCornerShape(7.dp)).then(dismissGesture),
-                            cover = playback.project { it.playingCover }.value)
+                            cue = TrackRowCue.NONE, cover = playback.project { it.playingCover }.value)
                     },
                     gap = { height ->
                         FullPlayerLyricEntry(playback, currentContent, height, dismissGesture) {
@@ -169,7 +169,7 @@ internal fun FullPlayer(
                         }
                     },
                     controls = { Column(Modifier.fillMaxWidth()) {
-                        val credits = remember(track.artists) { track.artistCredits() }
+                        val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
                         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(track.name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp,
                                 lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))

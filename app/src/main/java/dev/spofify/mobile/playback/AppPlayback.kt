@@ -2,6 +2,7 @@ package dev.spofify.mobile.playback
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -9,6 +10,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.core.cache.MusicRecording
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.designsystem.TrackRowCue
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,11 +109,16 @@ internal data class PlaybackGestureContext(
     val localOutput: Boolean, val occurrence: String?, val key: Long?,
 )
 
-/** Catalog rows identify recordings; queue rows identify individual entries, even for the same recording. */
-internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val cue: TrackRowCue) {
-    fun catalogRow(id: String): TrackRowCue = if (id == trackId) cue else TrackRowCue.NONE
-    fun queueRow(key: Long): TrackRowCue = if (key == queueKey) cue else TrackRowCue.NONE
+/** Every appearance of a recording shares its cue. Queue actions still address individual entry keys. */
+internal data class CurrentTrackCue(val trackId: String, val cue: TrackRowCue) {
+    fun forTrack(id: String): TrackRowCue = if (id == trackId) cue else TrackRowCue.NONE
 }
+
+internal val LocalCurrentTrackCue = compositionLocalOf<CurrentTrackCue?> { null }
+
+@Composable
+internal fun currentTrackCue(kind: MusicKind?, id: String): TrackRowCue =
+    if (kind == MusicKind.TRACK) LocalCurrentTrackCue.current?.forTrack(id) ?: TrackRowCue.NONE else TrackRowCue.NONE
 
 internal data class SavedPlaybackClock(val elapsed: Double, val duration: Double)
 
@@ -125,7 +132,7 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     val elapsed get() = (actual?.elapsed ?: queue?.elapsed ?: 0.0).coerceIn(0.0, duration)
     val isPlaying get() = actual?.isPlaying == true
     val currentTrackCue get() = queue?.current?.takeIf { ready && it.id.isNotBlank() }?.let {
-        CurrentTrackCue(it.id, it.key, if (isPlaying) TrackRowCue.PLAYING else TrackRowCue.CURRENT)
+        CurrentTrackCue(it.id, if (isPlaying) TrackRowCue.PLAYING else TrackRowCue.CURRENT)
     }
     val wantsPause get() = ready && view.wantsPause
     val onlineReady get() = !view.offline && !view.superseded && view.connection == PlaybackConnectionState.READY

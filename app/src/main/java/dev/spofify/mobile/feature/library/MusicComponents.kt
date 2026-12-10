@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,7 +43,7 @@ import dev.spofify.mobile.R
 import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.cache.StoredSong
-import dev.spofify.mobile.playback.CurrentTrackCue
+import dev.spofify.mobile.playback.currentTrackCue
 import java.io.IOException
 import okio.Buffer
 
@@ -99,7 +100,8 @@ internal fun MusicArtwork(item: MusicItem, loader: ImageLoader, modifier: Modifi
 
 @Composable
 internal fun MusicArtwork(
-    kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier, cue: TrackRowCue = TrackRowCue.NONE,
+    kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier,
+    cue: TrackRowCue = currentTrackCue(kind, id),
     cover: TrackCoverPreference? = null,
 ) {
     val context = LocalContext.current
@@ -133,6 +135,12 @@ internal fun MusicArtwork(
 }
 
 @Composable
+internal fun MusicItemHeading(kind: MusicKind, id: String, title: String, style: TextStyle) {
+    val cue = currentTrackCue(kind, id)
+    Text(title, Modifier.trackRowCue(cue).semantics { heading() }, color = cue.titleColor(), style = style)
+}
+
+@Composable
 internal fun MusicRow(
     item: MusicItem,
     loader: ImageLoader,
@@ -144,7 +152,6 @@ internal fun MusicRow(
     gestureBinding: Any = item.key,
     containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
     availability: String? = null,
-    currentTrack: CurrentTrackCue? = null,
     onNavigate: NavigateMusic,
     onMenuPlay: (() -> Unit)? = null,
     menuBinding: Any? = null,
@@ -155,12 +162,12 @@ internal fun MusicRow(
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
     val geometry = MusicRowGeometry(numbered = trackNumber != null)
-    val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
+    val credits = item.artistCredits()
     val artistActions = if (onMore == null) {
-        credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
+        credits.filter { it.destination != null }
     } else emptyList()
     val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null || artistActions.isNotEmpty()
-    val cue = if (item.kind == MusicKind.TRACK) currentTrack?.catalogRow(item.id) ?: TrackRowCue.NONE else TrackRowCue.NONE
+    val cue = currentTrackCue(item.kind, item.id)
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
         excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
         Surface(color = containerColor) {

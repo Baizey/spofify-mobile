@@ -39,7 +39,6 @@ internal fun RecentScreen(
         factory = viewModelFactory { initializer { RecentViewModel(api) } })
     val state by model.state.collectAsStateWithLifecycle()
     val player = playback?.observe()
-    val currentTrack = player?.currentTrackCue
     var menu by remember(model, state.items) { mutableStateOf<PersonalHistoryEntry?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
     val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
@@ -72,7 +71,7 @@ internal fun RecentScreen(
                 items(state.items.orEmpty(), key = { it.track.id }) { entry ->
                     PersonalSongRow(entry.track, loader, onNavigate = onNavigate, onPlay = { play(entry) }, onMore = { menu = entry },
                         onQueue = if (access.canPlay(entry.track.id, entry.track.hasAudio, player)) ({ queue(entry) }) else null,
-                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view), currentTrack = currentTrack,
+                        gestureBinding = playback to personalGestureBinding(entry, null, player?.view),
                         availability = access.badge(entry.track.id, metadataKnown = !entry.metadataMissing))
                 }
             }

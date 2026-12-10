@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -64,8 +66,10 @@ class PlaylistStorageRenderingTest {
             compose.setContent {
                 SpofifyTheme {
                     Surface(Modifier.fillMaxSize()) {
-                        PlaylistDetailScreen(source, summary.id, loader, fixture.playback, music = null,
-                            onBack = {}, onNavigate = { destinations += it })
+                        CompositionLocalProvider(LocalCurrentTrackCue provides fixture.playback.observe().currentTrackCue) {
+                            PlaylistDetailScreen(source, summary.id, loader, fixture.playback, music = null,
+                                onBack = {}, onNavigate = { destinations += it })
+                        }
                     }
                 }
             }
@@ -80,12 +84,14 @@ class PlaylistStorageRenderingTest {
                 assertTrue(destinations.isEmpty())
             }
             val more = compose.onAllNodesWithContentDescription("More actions for Repeated song").assertCountEquals(2)
+            val current = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current track")
+            val playing = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Playing")
+            compose.onAllNodes(hasText("Repeated song") and (current or playing)).assertCountEquals(2)
             (0..1).map { more[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }.performTouchInput { click() }
-            val artist = compose.onNode(hasText("Manual artist · Album artist") and hasClickAction()).performScrollTo().assertIsDisplayed()
+            val artist = compose.onNode(hasText("Manual artist") and hasClickAction()).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Go to").assertIsDisplayed()
             // The authored caption is not an inline link in the row or sheet heading.
             compose.onAllNodes(hasText(subtitle) and hasClickAction(), useUnmergedTree = true).assertCountEquals(0)
-            compose.onNode(hasText("Manual artist") and hasClickAction()).assertDoesNotExist()
             compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
             compose.waitForIdle()
             val screen = captureSettledWindow()

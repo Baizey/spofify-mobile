@@ -21,26 +21,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
-import dev.spofify.mobile.core.library.Artist
-import dev.spofify.mobile.playback.CurrentTrackCue
 import dev.spofify.mobile.playback.LivePersonal
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
+import dev.spofify.mobile.feature.library.MusicItemHeading
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.TrackCoverPreference
-import dev.spofify.mobile.feature.library.albumArtistAction
+import dev.spofify.mobile.feature.library.artistCredits
 import dev.spofify.mobile.feature.library.albumCredit
-import dev.spofify.mobile.feature.library.musicCredit
 import dev.spofify.mobile.feature.library.CreditSheetAction
 
 @Composable
@@ -52,11 +50,10 @@ internal fun PersonalSongRow(
     onMore: () -> Unit,
     onQueue: (() -> Unit)? = null,
     gestureBinding: Any = track,
-    currentTrack: CurrentTrackCue? = null,
     availability: String? = "Unavailable".takeUnless { track.hasAudio },
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = availability, currentTrack = currentTrack, cover = TrackCoverPreference.Retained(), onOpen = onPlay)
+        availability = availability, cover = TrackCoverPreference.Retained(), onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */
@@ -170,7 +167,7 @@ internal fun PersonalSongActions(
     var adding by remember(track.id) { mutableStateOf(false) }
     val personal by api.replica.view.collectAsState()
     val connected = personal.connected
-    val credits = track.musicItem().artists.map(Artist::musicCredit)
+    val credits = track.musicItem().artistCredits()
     val album = albumCredit(track.albumName, track.albumId)
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     if (adding) {
@@ -182,8 +179,8 @@ internal fun PersonalSongActions(
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                     MusicArtwork(track.musicItem(), loader, Modifier.size(48.dp), TrackCoverPreference.Retained())
                     Column(Modifier.weight(1f)) {
-                        Text(track.name.ifBlank { "Unavailable track" }, style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp), modifier = Modifier.semantics { heading() })
+                        MusicItemHeading(MusicKind.TRACK, track.id, track.name.ifBlank { "Unavailable track" },
+                            MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp))
                         if (credits.any { it.label.isNotBlank() }) MusicCredits(credits)
                     }
                 }
@@ -211,7 +208,7 @@ internal fun PersonalSongActions(
                 onDismiss()
                 remove()
             } } }
-            val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(track.albumArtist, credits))
+            val artists = credits.filter { it.destination != null }
             if (!metadataMissing && (artists.isNotEmpty() || album?.destination != null)) {
                 item("go-to") { SheetGroup("Go to") }
                 items(artists.size, key = { "artist-$it" }) { index ->

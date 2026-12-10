@@ -58,7 +58,7 @@ renders=(track-credit-rows.png track-credit-rows-large-text.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png
     settings-version-normal.png settings-version-large-text.png
     recent-short.png recent-100-top.png recent-100-bottom.png
-    history-top-full.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
+    history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
     history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png
     history-recent-ordered-play.png history-top-ordered-play.png
     artist-loading-normal-identity.png artist-loading-normal-releases.png

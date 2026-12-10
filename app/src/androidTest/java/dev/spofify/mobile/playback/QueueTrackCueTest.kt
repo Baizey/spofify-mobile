@@ -1,0 +1,48 @@
+package dev.spofify.mobile.playback
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import coil3.ImageLoader
+import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class QueueTrackCueTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun upcomingCopiesShareTheHighlightAndKeepTheirOwnQueueActions() {
+        val playback = compose.runOnIdle { OfflineHistoryPlayback(setOf("Repeated song", "Other song")) }
+        val controller = playback.playback
+        val order = listOf("Repeated song", "Repeated song", "Other song", "Repeated song")
+        val loader = ImageLoader.Builder(compose.activity).build()
+        try {
+            compose.runOnIdle { assertTrue(controller.playOrderedTrack(order.first(), order)) }
+            compose.setContent {
+                SpofifyTheme {
+                    val current = controller.observeState().project { it.currentTrackCue }.value
+                    CompositionLocalProvider(LocalCurrentTrackCue provides current) {
+                        QueueSheet(controller, loader, {}, {})
+                    }
+                }
+            }
+            val duplicate = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Same song as the current track")
+            val copies = hasText("Repeated song") and duplicate
+            compose.onAllNodes(copies).assertCountEquals(2)
+            val secondKey = compose.runOnIdle { controller.presentation.queue!!.queue[1].key }
+            compose.onAllNodes(copies)[0].performClick()
+            compose.onAllNodes(copies).assertCountEquals(1)
+            compose.runOnIdle { assertEquals(secondKey, controller.presentation.queue!!.current!!.key) }
+            compose.onNode(hasText("Other song") and hasClickAction()).performClick()
+            compose.onAllNodes(duplicate).assertCountEquals(0)
+            compose.onNodeWithText("Repeated song").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { playback.close(); loader.shutdown() }
+        }
+    }
+}

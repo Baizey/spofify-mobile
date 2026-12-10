@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
@@ -28,6 +29,7 @@ import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.designsystem.TrackRowCue
 import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.playback.*
 import java.io.File
@@ -140,13 +142,40 @@ class HistoryTopLayoutTest {
         assertEquals("January 1500", HistoryPeriod(1500, 1).label(Locale.US))
     }
 
+    @Test fun allRankPeriodsFollowPlaybackEvenWhenTrackMetadataIsMissing() {
+        val first = MusicItem(MusicKind.TRACK, "space", "I Need My Space", listOf(Artist("tremolo", "Tremolo")),
+            "lulu", "Where Is My Lulu", "", 0, 3, true, 1, 1)
+        val second = first.copy(id = "extinction", name = "Bullish on Extinction", artists = emptyList(),
+            albumId = "astra-blue", albumName = "Astra Blue", trackNumber = 4,
+            albumArtist = AlbumArtist("astra-blue-artist", "Astra Blue"))
+        val rows = listOf(HistoryTopRow(first.id, first.name, 9, first, false),
+            HistoryTopRow(second.id, second.name, 7, second, false),
+            HistoryTopRow("missing", "Unavailable track", 1, null, true))
+        val cue = mutableStateOf<CurrentTrackCue?>(CurrentTrackCue(second.id, TrackRowCue.PLAYING))
+        val playing = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Playing")
+        val paused = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current track")
+        showTop(short = false, cue = cue, rows = rows)
+        for (tab in listOf("Month", "Year", "Top")) {
+            compose.onNodeWithText(tab).performClick()
+            compose.onNode(hasText(second.name) and hasText("Astra Blue") and playing).assertIsDisplayed()
+        }
+        saveScreenshot("history-top-playing.png")
+        compose.runOnIdle { cue.value = CurrentTrackCue("missing", TrackRowCue.CURRENT) }
+        compose.onAllNodes(playing).assertCountEquals(0)
+        compose.onNode(hasText("Unavailable track") and paused).assertIsDisplayed()
+        compose.runOnIdle { cue.value = null }
+        compose.onNodeWithText("Unavailable track").assertIsDisplayed()
+        compose.onAllNodes(paused or playing).assertCountEquals(0)
+    }
+
     @Test fun topTracksMoreOffersExactArtistDestinationsEvenWithoutPlayback() {
         showTop(short = true)
         val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1").assertIsDisplayed()
         more.performTouchInput { click() }
         compose.onNodeWithText("Go to").assertIsDisplayed()
-        val manual = compose.onNode(hasText("Shared artist · Album artist") and hasClickAction()).assertIsDisplayed()
-        val provider = compose.onNode(hasText("Shared artist") and hasClickAction()).assertIsDisplayed()
+        val artists = compose.onAllNodes(hasText("Shared artist") and hasClickAction()).assertCountEquals(2)
+        val manual = artists[0].assertIsDisplayed()
+        val provider = artists[1].assertIsDisplayed()
         compose.onNode(hasText("Unidentified guest") and hasClickAction()).assertDoesNotExist()
         val manualBounds = manual.fetchSemanticsNode().boundsInRoot
         val providerBounds = provider.fetchSemanticsNode().boundsInRoot
@@ -213,13 +242,14 @@ class HistoryTopLayoutTest {
     }
 
     private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
-        refresh: IntState? = null, zone: State<String>? = null) {
+        refresh: IntState? = null, zone: State<String>? = null, cue: State<CurrentTrackCue?>? = null,
+        rows: List<HistoryTopRow>? = null) {
         val loader = ImageLoader.Builder(compose.activity).build()
         compose.setContent {
             SpofifyTheme {
                 val density = LocalDensity.current
                 val configuration = Configuration(LocalConfiguration.current).apply { setLocale(Locale.US) }
-                CompositionLocalProvider(LocalConfiguration provides configuration,
+                CompositionLocalProvider(LocalCurrentTrackCue provides cue?.value, LocalConfiguration provides configuration,
                     LocalDensity provides Density(density.density, if (short) 1.65f else 1f)) {
                     Surface(Modifier.fillMaxSize()) {
                         Box {
@@ -232,7 +262,7 @@ class HistoryTopLayoutTest {
                                         val timeZone = zone?.value ?: "UTC"
                                         val version = refresh?.intValue ?: 0
                                         val result = remember(period, selection.kind, timeZone, version) {
-                                            result(period, selection.kind).let {
+                                            result(period, selection.kind, rows).let {
                                                 it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong()))
                                             }
                                         }
@@ -248,9 +278,9 @@ class HistoryTopLayoutTest {
         }
     }
 
-    private fun result(period: HistoryPeriod?, kind: HistoryTopKind): HistoryTopResult {
+    private fun result(period: HistoryPeriod?, kind: HistoryTopKind, suppliedRows: List<HistoryTopRow>?): HistoryTopResult {
         val instant = Instant.parse("2026-01-19T13:00:00Z")
-        val rows = List(25) { index ->
+        val rows = suppliedRows ?: List(25) { index ->
             val id = "${kind.wire}-${index + 1}"
             val name = "Synthetic ${kind.wire.dropLast(1)} ${index + 1}"
             val item = kind.musicKind?.let {
