@@ -77,6 +77,9 @@ internal class AppPlayback(val controller: AccountChannel,
     fun jump(key: Long) { dispatch { jump(key) } }
     fun remove(key: Long) { dispatch { remove(key) } }
     fun moveUpcoming(key: Long, after: Long?) { dispatch { moveUpcoming(key, after) } }
+    fun lostConnectionSince(onlineWhenShown: Boolean): Boolean =
+        onlineWhenShown && current() && !controller.hasOpenPlaybackConnection
+
     fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null): Boolean =
         presentation.canLoadTrack && dispatch { playTrack(track, context) } == true
     fun playOrderedTrack(trackId: String, orderedTrackIds: List<String>): Boolean =

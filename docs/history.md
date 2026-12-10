@@ -9,6 +9,8 @@ removes that route and `/api/me/history/v1/preferences`, and rejects ranked
 requests without `timeZone`. Android has no fallback. Update the server and
 clients together. History screens and ordered Play are unchanged.
 
+Artist detail requests the same all-time tracks ranking with an exact `artistId`. Your plays displays the five highest-ranked recordings for that artist.
+
 ## Verification
 
 Run the exact authenticated request test:

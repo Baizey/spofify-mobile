@@ -134,6 +134,8 @@ class AccountChannel(
         listeners += fn
         return AutoCloseable { listeners -= fn }
     }
+    val hasOpenPlaybackConnection: Boolean get() = online && socket?.isOpen == true
+
     fun sendPersonal(command: JsonObject) = online && send(fields("type" to "personal", "command" to command))
     fun syncPersonal(): Boolean {
         if (!online) return false

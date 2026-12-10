@@ -35,11 +35,10 @@ internal data class DetailState(
     val nextOffset: Int? = null,
     val revision: Long? = null,
     val loaded: Boolean = false,
-    val rankMode: DetailRankMode = DetailRankMode.CATALOGUE,
+    val rankMode: DetailRankMode = DetailRankMode.PERSONAL,
 )
 
-// There is no catalogue popularity or artist ranking endpoint in the server API.
-// Do not turn album pages or a prefix of personal history into pretend top tracks.
+// Catalogue popularity is independent of the listener’s recorded plays.
 internal const val DETAIL_RANKINGS_UNAVAILABLE = "Rankings unavailable"
 
 internal fun releaseYear(releaseDate: String): String =

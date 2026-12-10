@@ -76,6 +76,12 @@ class CalendarHistoryTest {
         val all = HistoryTopKey(null, HistoryTopKind.TRACKS, "+05:30")
         val body = """{"period":"all","kind":"tracks","timeZone":"+05:30","asOf":"2026-03-20T14:10:42.123Z","totalPlays":0,"items":[]}"""
         val result = decodeHistoryTop(body.toByteArray(), all)
+        val artist = all.copy(artistId = "artist:a & b")
+        assertEquals("artistId" to artist.artistId, artist.query.last())
+        val scoped = body.replaceFirst("{", """{"artistId":"artist:a & b",""").toByteArray()
+        assertTrue(decodeHistoryTop(scoped, artist).items.isEmpty())
+        assertTrue(runCatching { decodeHistoryTop(body.toByteArray(), artist) }.isFailure)
+        assertTrue(runCatching { decodeHistoryTop(scoped, all) }.isFailure)
         assertNull(result.startAt)
         assertNull(result.endAt)
         assertEquals(Instant.parse("2026-03-20T14:10:42.123Z"), result.asOf)

@@ -59,10 +59,16 @@ fun historyPeriod(now: Instant, zone: String, unit: HistoryUnit, offset: Int = 0
     return HistoryPeriod(local.year, local.monthValue.takeIf { unit == HistoryUnit.MONTH }).earlierBy(offset)
 }
 
-data class HistoryTopKey(val period: HistoryPeriod?, val kind: HistoryTopKind, val timeZone: String) {
-    init { require(timeZone in namedZones || fixedOffset.matches(timeZone)) }
+data class HistoryTopKey(val period: HistoryPeriod?, val kind: HistoryTopKind, val timeZone: String, val artistId: String? = null) {
+    init {
+        require(timeZone in namedZones || fixedOffset.matches(timeZone))
+        if (artistId != null) {
+            validMusicEntityId(artistId)
+            require(period == null && kind == HistoryTopKind.TRACKS)
+        }
+    }
     val wirePeriod: String get() = period?.wire ?: "all"
-    internal val query get() = listOf("period" to wirePeriod, "kind" to kind.wire, "timeZone" to timeZone)
+    internal val query get() = listOf("period" to wirePeriod, "kind" to kind.wire, "timeZone" to timeZone) + listOfNotNull(artistId?.let { "artistId" to it })
 }
 
 data class HistoryTopRow(val id: String, val name: String, val plays: Long, val item: MusicItem?, val metadataMissing: Boolean)
@@ -92,6 +98,7 @@ internal fun decodeHistoryTop(bytes: ByteArray, key: HistoryTopKey): HistoryTopR
     val top = StrictJsonObject.parse(bytes, 2 * 1024 * 1024)
     require(top.string("period") == key.wirePeriod && top.string("kind") == key.kind.wire &&
         top.string("timeZone") == key.timeZone)
+    require(if (key.artistId == null) "artistId" !in top else top.string("artistId") == key.artistId)
     val (start, end) = if (key.period == null) {
         require("startAt" !in top && "endAt" !in top)
         null to null
@@ -105,7 +112,7 @@ internal fun decodeHistoryTop(bytes: ByteArray, key: HistoryTopKey): HistoryTopR
     }
     val total = top.number("totalPlays")
     val rows = top.getValue("items") as? JsonArray ?: error("Invalid history rows")
-    require(rows.size <= 100)
+    require(rows.size <= (if (key.artistId == null) 100 else 5))
     val seen = hashSetOf<String>()
     val items = rows.map { element ->
         val row = element as? JsonObject ?: error("Invalid history row")

@@ -130,12 +130,14 @@ internal fun MusicRoot(
             actions = MusicActionSelection(item, collection)
         }
     }
-    val open: (MusicItem) -> Unit = remember(navigate, focus, keyboard, target) {
+    val rowReadiness = target?.observeState()?.project { it.canLoadTrack to it.onlineReady }?.value
+    val open: (MusicItem) -> Unit = remember(navigate, focus, keyboard, target, rowReadiness) {
         { item ->
             focus.clearFocus()
             keyboard?.hide()
-            if (item.kind == MusicKind.TRACK) activateTrackRow(item.id, item.hasAudio && target?.presentation?.canLoadTrack == true,
+            if (item.kind == MusicKind.TRACK) activateTrackRow(item.id, item.hasAudio && rowReadiness?.first == true,
                 play = { target?.playTrack(it) },
+                connectionLost = { target?.lostConnectionSince(rowReadiness?.second == true) == true },
                 openDetails = { navigate(MusicDestination.Detail(item.kind, item.id)) },
                 notice = { text -> rowPlaybackNotice = text?.let { message ->
                     navigation.currentBackStackEntry?.id?.let { it to message }
@@ -178,7 +180,8 @@ internal fun MusicRoot(
                     val model: DetailViewModel = viewModel(models, key = "detail-${kind.name}-$id",
                         factory = viewModelFactory { initializer { DetailViewModel(source.library, kind, id, source.readOwner) } })
                     DetailScreen(model, currentLoader, popMusic, currentOpen,
-                        playback = currentController.value, onNavigate = navigate, onMore = openActions)
+                        playback = currentController.value, onNavigate = navigate, onMore = openActions,
+                        music = currentPlayer.value.music, workOffline = workOffline)
                 }
             }
             composable("settings") {

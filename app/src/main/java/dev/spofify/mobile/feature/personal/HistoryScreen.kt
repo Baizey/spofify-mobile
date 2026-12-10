@@ -167,8 +167,6 @@ internal fun CalendarTopContent(
     var rankSheet by remember(selected.tab) { mutableStateOf(false) }
     var dateSheet by remember(selected.tab) { mutableStateOf(false) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
-    val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
-    val playCount: (Long) -> String = { "${count.format(it)} ${if (it == 1L) "play" else "plays"}" }
     Column(Modifier.fillMaxSize()) {
         TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
             openDate = { dateSheet = true }, openRank = { rankSheet = true })
@@ -191,30 +189,7 @@ internal fun CalendarTopContent(
                     })
                 }
                 items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
-                    val item = row.item
-                    if (item != null && !row.metadataMissing) {
-                        val isTrack = item.kind == MusicKind.TRACK
-                        val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
-                        val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
-                        val open: () -> Unit = if (isTrack) ({
-                            playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, { actionError = it }, access)
-                        }) else details
-                        fun queue(next: Boolean) {
-                            if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
-                                actionError = if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
-                                    else PLAYBACK_ACTION_UNAVAILABLE
-                            }
-                        }
-                        MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
-                            availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
-                            cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
-                            onQueue = if (playable) ({ queue(false) }) else null,
-                            onPlayNext = if (playable) ({ queue(true) }) else null,
-                            onMenuPlay = open.takeIf { playable },
-                            menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
-                            onOpen = open)
-                    } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
-                        playCount(row.plays), selected.kind.musicKind, stackAvailability = largeText)
+                    RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, notice = { actionError = it })
                 }
             }
         }
@@ -344,6 +319,41 @@ private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale
 private fun HistoryStatus(text: String) {
     Text(text, Modifier.padding(horizontal = gutter, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun RankedMusicRow(
+    row: HistoryTopRow, result: HistoryTopResult, trackIds: List<String>, loader: ImageLoader,
+    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: PlayerPresentation?,
+    largeText: Boolean, rowGutter: Int = MusicRowGeometry.EDGE_GUTTER, notice: (String?) -> Unit,
+) {
+    val locale = LocalConfiguration.current.locales[0]
+    val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val plays = "${count.format(row.plays)} ${if (row.plays == 1L) "play" else "plays"}"
+    val item = row.item
+    if (item != null && !row.metadataMissing) {
+        val isTrack = item.kind == MusicKind.TRACK
+        val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
+        val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
+        val open: () -> Unit = if (isTrack) ({
+            playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, notice, access, player)
+        }) else details
+        fun queue(next: Boolean) {
+            if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
+                notice(if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
+                    else PLAYBACK_ACTION_UNAVAILABLE)
+            }
+        }
+        MusicRow(item.copy(name = row.name), loader, gutter = rowGutter, availability = plays, onNavigate = navigate,
+            availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
+            cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
+            onQueue = if (playable) ({ queue(false) }) else null,
+            onPlayNext = if (playable) ({ queue(true) }) else null,
+            onMenuPlay = open.takeIf { playable },
+            menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
+            onOpen = open)
+    } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
+        plays, result.key.kind.musicKind, stackAvailability = largeText)
 }
 
 @Composable
