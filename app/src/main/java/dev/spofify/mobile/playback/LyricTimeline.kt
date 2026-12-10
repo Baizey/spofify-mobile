@@ -1,6 +1,7 @@
 package dev.spofify.mobile.playback
 
 import dev.spofify.mobile.core.content.LyricsState
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.MAX_LYRIC_DURATION_MS
 import dev.spofify.mobile.core.content.TrackLyrics
 import kotlin.math.roundToLong
@@ -13,6 +14,14 @@ internal fun PlayerPresentation.lyricVisit(): LyricVisit? {
 }
 
 internal data class LyricClock(val throughMs: Long, val seekBeforeMs: Long, val elapsedMs: Long?)
+
+/** Cached text may follow an isolated decoder; this clock does not grant transport actions. */
+internal fun PlayerPresentation.savedLyricClock(recording: MusicRecording): LyricClock? {
+    val decoded = savedPlaybackClock(recording) ?: return null
+    val through = (decoded.duration * 1000).toLong().takeIf { it in 1..MAX_LYRIC_DURATION_MS } ?: return null
+    val elapsed = (decoded.elapsed * 1000).roundToLong().coerceAtMost(through)
+    return LyricClock(through, through, elapsed)
+}
 
 // v3 reports elapsed/status, not decoded duration. Remote lyric seeks deliberately use the
 // canonical queue's catalog duration (also the server's ordinary SeekCursor cap). The local
@@ -61,7 +70,7 @@ internal data class LyricSeek(
     fun secondsIfCurrent(playback: PlayerPresentation, content: TrackContentState?): Double? {
         if (playback.lyricVisit() != visit || content == null || content.trackId != trackId ||
             content.binding != visit.binding || content.lyricsRead != read || content.loadingLyrics ||
-            content.lyrics !== lyrics || lyrics.trackId != trackId ||
+            content.lyrics !== lyrics || playback.view.localRecording != content.recording || lyrics.trackId != trackId ||
             lyrics.recordingVersion.isBlank() || lyrics.sourceGeneration.isBlank()) return null
         val clock = playback.lyricClock()?.takeIf { it.elapsedMs != null } ?: return null
         if (!lyrics.hasTimeline(clock.throughMs)) return null

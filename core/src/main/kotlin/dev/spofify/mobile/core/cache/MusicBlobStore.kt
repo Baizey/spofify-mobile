@@ -4,6 +4,11 @@ import dev.spofify.mobile.core.offline.OfflineAttemptTrace
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage.*
 import dev.spofify.mobile.core.offline.OfflineManifest
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.offline.OfflineTrackAdmission
+import dev.spofify.mobile.core.offline.OfflineTrackBundle
+import dev.spofify.mobile.core.offline.OfflineBundleContent
+import dev.spofify.mobile.core.offline.OFFLINE_BUNDLE_BYTES
+import dev.spofify.mobile.core.offline.RetainedTrackContent
 import dev.spofify.mobile.core.offline.PlaylistFiles
 import dev.spofify.mobile.core.offline.trackKeys
 import dev.spofify.mobile.core.offline.syncPlaylistDirectory
@@ -39,9 +44,12 @@ data class MusicOwner(val origin: String, val accountId: String)
 @Serializable
 data class SongKey(val owner: MusicOwner, val id: String)
 
-data class StoredSong(val key: SongKey, val title: String, val bytes: Long, val auto: Boolean, val offline: Boolean, val direct: Boolean = false)
+data class MusicRecording(val sha256: String, val instance: String)
 
-/** Verified audio bytes (not manifests, metadata, or incomplete transfers). Shared blobs belong
+data class StoredSong(val key: SongKey, val title: String, val bytes: Long, val auto: Boolean, val offline: Boolean,
+    val direct: Boolean = false, val contentRecording: MusicRecording? = null)
+
+/** Verified audio and its retained extras (not manifests, metadata, or incomplete transfers). Shared blobs belong
  * to offline storage first; cache bytes also include audio still in use or awaiting a retry to unlink.
  */
 data class MusicStorageUsage(
@@ -68,7 +76,9 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     @Serializable
     private data class Row(val key: SongKey, val title: String, val size: Long, val sha: String,
         val auto: Boolean = true, val refs: Set<String> = emptySet(), val drafts: Set<String> = emptySet())
-    private class Entry(val file: File, var row: Row, var last: Long, var readers: Int = 0) {
+    private class Entry(val file: File, var row: Row, var last: Long, var readers: Int = 0, var contentBytes: Long = 0) {
+        val recording = MusicRecording(row.sha, file.nameWithoutExtension)
+        val hasContent get() = contentBytes > 0
         // Pins preserve bytes, not download authority. Loader threads recheck this on each read.
         @Volatile var downloaded = false
     }
@@ -110,6 +120,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         check(dir.isDirectory || dir.mkdirs())
         val files = dir.listFiles() ?: throw IOException("Music store unavailable")
         playlists.recover(files)
+        val contentFiles = files.filter { it.extension == "extras" }.toSet()
         files.filter { it.extension == "meta" }.forEach { meta ->
             val file = File(dir, meta.nameWithoutExtension + ".blob")
             // An unreadable store is unavailable, not permission to destroy another reference.
@@ -123,7 +134,9 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             val valid = matchesRecordedFile(file, row)
             if (valid && (row.auto || offline(row) || row.drafts.isNotEmpty())) {
                 check(row.key !in entries)
-                entries[row.key] = Entry(file, row, file.lastModified())
+                val extras = contentFile(file)
+                val bytes = if (extras in contentFiles) try { extras.length() } catch (_: SecurityException) { 0L } else 0L
+                entries[row.key] = Entry(file, row, file.lastModified(), contentBytes = bytes)
                 clock = maxOf(clock, file.lastModified())
             } else if (!offline(row)) {
                 playlists.beforeReclaim()
@@ -138,6 +151,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         }
         val live = entries.values.mapTo(hashSetOf()) { it.file }
         files.filter { it.extension == "tmp" || it.extension == "blob" && it !in live }.forEach { Files.deleteIfExists(it.toPath()) }
+        val retainedContent = live.mapTo(hashSetOf(), ::contentFile)
+        (contentFiles - retainedContent).forEach(::deleteContent)
         refresh()
     }
 
@@ -149,8 +164,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         private var cacheBytes = 0L
         private var inUseBytes = 0L
 
-        fun change(row: Row, offline: Boolean, reading: Boolean, direction: Int = 1) {
-            val bytes = row.size * direction
+        fun change(row: Row, contentBytes: Long, offline: Boolean, reading: Boolean, direction: Int = 1) {
+            val bytes = (row.size + contentBytes) * direction
             when {
                 offline -> offlineBytes += bytes
                 row.drafts.isNotEmpty() -> { offlineBytes += bytes; pendingBytes += bytes }
@@ -174,9 +189,10 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             val row = entry.row
             val offline = offline(row)
             val reading = entry.readers > 0
-            usageByOwner.getOrPut(row.key.owner, ::Usage).change(row, offline, reading)
+            usageByOwner.getOrPut(row.key.owner, ::Usage).change(row, entry.contentBytes, offline, reading)
             if (!row.auto && !offline && !reading) null
-            else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs)
+            else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs,
+                entry.recording.takeIf { entry.hasContent && (row.auto || offline) })
         }
         mutableUsage.value = usageByOwner.mapValues { it.value.snapshot() }
         completePlaylists.value = complete
@@ -191,14 +207,56 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         val owner = row.key.owner
         val usage = usageByOwner.getOrPut(owner, ::Usage)
         val reading = entry.readers > 0
-        before?.let { usage.change(it, offline = false, reading = reading, direction = -1) }
-        usage.change(row, offline(row), reading)
+        before?.let { usage.change(it, entry.contentBytes, offline = false, reading = reading, direction = -1) }
+        usage.change(row, entry.contentBytes, offline(row), reading)
         mutableUsage.value = mutableUsage.value + (owner to usage.snapshot())
     }
 
     private fun offline(row: Row) = row.refs.isNotEmpty() || row.key in playlists.required
     fun hasOfflineReference(key: SongKey) = lock.withLock { entries[key]?.row?.let(::offline) == true }
     private fun meta(file: File) = File(dir, file.nameWithoutExtension + ".meta")
+    private fun contentFile(file: File) = File(dir, file.nameWithoutExtension + ".extras")
+    private fun deleteContent(file: File) {
+        try { Files.deleteIfExists(file.toPath()) } catch (_: IOException) { /* Reopen can retry. */ }
+        catch (_: SecurityException) { /* Unsupported optional content. */ }
+    }
+
+    /** Extras have no independent authority. Stage bounded data before publishing its owning row;
+     * a crash before publication leaves only an orphan for normal store recovery. */
+    private fun saveContent(entry: Entry, admission: OfflineTrackBundle, current: () -> Boolean) {
+        val bytes = admission.content.retainedBytes(admission.media, entry.recording.instance) ?: return
+        try {
+            diskWrites.withLock {
+                if (!current() || bytes.size > freeBytes() - RESERVE) return
+                val tmp = File.createTempFile("extras", ".tmp", dir)
+                try {
+                    tmp.outputStream().use { it.write(bytes); it.fd.sync() }
+                    if (!current()) return
+                    Files.move(tmp.toPath(), contentFile(entry.file).toPath(), ATOMIC_MOVE)
+                    entry.contentBytes = bytes.size.toLong()
+                } finally { deleteContent(tmp) }
+            }
+        } catch (_: IOException) { /* Audio publication alone is sufficient. */ }
+        catch (_: SecurityException) { /* An optional write must not reject the audio. */ }
+    }
+
+    /** Call on IO. Read outside the index lock, then ensure the very same retained entry still owns it. */
+    fun retainedContent(key: SongKey, recording: MusicRecording, downloadOnly: Boolean, current: () -> Boolean): RetainedTrackContent? {
+        fun Entry.retains() = current() && hasContent && this.recording == recording && (offline(row) || !downloadOnly && row.auto)
+        val entry = lock.withLock { entries[key]?.takeIf { it.retains() } } ?: return null
+        val result = try {
+            val file = contentFile(entry.file)
+            val length = file.length()
+            if (!file.isFile || length !in 1..OFFLINE_BUNDLE_BYTES.toLong()) return null
+            val bytes = ByteArray(length.toInt())
+            file.inputStream().use {
+                java.io.DataInputStream(it).readFully(bytes)
+                if (it.read() != -1) return null
+            }
+            OfflineBundleContent.read(bytes, key.id, recording.sha256, recording.instance)
+        } catch (_: Exception) { return null }
+        return lock.withLock { result.takeIf { entries[key] === entry && entry.retains() } }
+    }
     private fun save(entry: Entry, row: Row, commit: ((() -> Unit) -> Boolean)? = null,
         syncBeforePublish: Boolean = false, published: () -> Unit = {}): Boolean {
         val tmp = stagedMetadata(row)
@@ -241,6 +299,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         playlists.beforeReclaim()
         unlink(entry.file.toPath())
         entries.remove(entry.row.key, entry)
+        if (entry.hasContent) deleteContent(contentFile(entry.file))
         val path = meta(entry.file).toPath()
         staleMetadata[path] = entry.row.key
         unlinkStaleMetadata(path)
@@ -269,7 +328,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             if (!canOpen(entry)) { invalidate(entry); return null }
             touch(entry)
             entry.readers++
-            return PinnedSong(entry.file, entry.row.size, current, downloadRetained = { entry.downloaded }, downloadOnly = downloadOnly) {
+            return PinnedSong(entry.file, entry.row.size, current, downloadRetained = { entry.downloaded }, downloadOnly = downloadOnly,
+                recording = entry.recording) {
                 lock.withLock {
                     entry.readers--
                     if (!entry.row.auto && !offline(entry.row)) {
@@ -297,6 +357,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private fun invalidate(entry: Entry, publish: Boolean = true) {
         entry.downloaded = false
         entries.remove(entry.row.key, entry)
+        if (entry.hasContent) deleteContent(contentFile(entry.file))
         staleMetadata[meta(entry.file).toPath()] = entry.row.key
         if (publish) refresh()
     }
@@ -487,11 +548,11 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
 
     /** Network and digest never hold the index lock. The ticket also fences clear during descriptor lookup. */
     suspend fun fill(key: SongKey, title: String, cap: Int, priority: List<String>, current: () -> Boolean,
-        prepare: suspend () -> OfflineMediaDescriptor, download: suspend (OfflineMediaDescriptor, (InputStream) -> Unit) -> Unit) =
+        prepare: suspend () -> OfflineTrackAdmission, download: suspend (OfflineMediaDescriptor, (InputStream) -> Unit) -> Unit) =
         fillShared(key, title, cap, priority, null, null, current, prepare, null, download)
 
     suspend fun download(key: SongKey, title: String, cap: Int, current: () -> Boolean,
-        prepare: suspend () -> OfflineMediaDescriptor,
+        prepare: suspend () -> OfflineTrackAdmission,
         commit: (() -> Unit) -> Boolean,
         consume: suspend (OfflineMediaDescriptor, (InputStream) -> Unit) -> Unit) =
         fillShared(key, title, cap, emptyList(), null, commit, current, prepare, null, consume)
@@ -513,12 +574,12 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     }
 
     internal suspend fun stage(playlistId: String, key: SongKey, title: String, cap: Int, current: () -> Boolean,
-        prepare: suspend () -> OfflineMediaDescriptor, trace: OfflineAttemptTrace? = null,
+        prepare: suspend () -> OfflineTrackAdmission, trace: OfflineAttemptTrace? = null,
         download: suspend (OfflineMediaDescriptor, (InputStream) -> Unit) -> Unit) =
         fillShared(key, title, cap, emptyList(), playlistId, null, current, prepare, trace, download)
 
     private suspend fun fillShared(key: SongKey, title: String, cap: Int, priority: List<String>, playlistId: String?, commitDownload: ((() -> Unit) -> Boolean)?,
-        current: () -> Boolean, prepare: suspend () -> OfflineMediaDescriptor, trace: OfflineAttemptTrace?,
+        current: () -> Boolean, prepare: suspend () -> OfflineTrackAdmission, trace: OfflineAttemptTrace?,
         download: suspend (OfflineMediaDescriptor, (InputStream) -> Unit) -> Unit) {
         require(cap in CacheOptions.caps)
         val direct = commitDownload != null
@@ -577,7 +638,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         }
         var stage: File? = null
         try {
-            val media = prepare()
+            val admission = prepare()
+            val media = admission.media
             trace?.step(MEDIA_SETUP)
             require(media.trackId == key.id && media.byteLength in 1..MAX_BLOB && media.byteLength <= freeBytes() - RESERVE)
             if (!live()) return
@@ -625,22 +687,28 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                 val entry = Entry(File(dir, "${UUID.randomUUID()}.blob"), row, 0)
                 Files.move(tmp.toPath(), entry.file.toPath(), ATOMIC_MOVE)
                 try {
+                    if (admission is OfflineTrackBundle) saveContent(entry, admission, ::live)
                     if (commitDownload != null) {
                         if (!canOpen(entry)) throw IOException("Verified audio cannot be opened")
                         if (!save(entry, row, commitDownload, syncBeforePublish = true) {
                                 entries[key] = entry
                                 touch(entry)
                                 refresh()
-                            }) Files.deleteIfExists(entry.file.toPath())
+                            }) {
+                            if (entry.hasContent) deleteContent(contentFile(entry.file))
+                            Files.deleteIfExists(entry.file.toPath())
+                        }
                         return
                     }
                     save(entry, row)
                     if (!auto) playlists.syncDirectory()
                 } catch (e: Exception) {
+                    if (entry.hasContent) deleteContent(contentFile(entry.file))
                     meta(entry.file).delete(); entry.file.delete(); throw e
                 }
                 val opened = canOpen(entry)
                 if (!live() || !opened) {
+                    if (entry.hasContent) deleteContent(contentFile(entry.file))
                     Files.deleteIfExists(meta(entry.file).toPath()); Files.deleteIfExists(entry.file.toPath())
                     if (!opened) throw IOException("Verified audio cannot be opened")
                     return

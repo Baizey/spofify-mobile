@@ -102,19 +102,28 @@ internal fun PlayerLyricsSheet(
                 when {
                     lyricEntry(bound) == LyricEntry.AVAILABLE && lyrics != null -> {
                         val visit by playback.project { it.lyricVisit()?.takeIf { visit -> visit.binding == bound.binding } }
-                        val clock by playback.project { if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null }
+                        val clock by playback.project {
+                            val recording = bound.recording
+                            if (recording != null) it.savedLyricClock(recording)
+                            else if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null
+                        }
+                        val seekClock by playback.project { if (it.lyricVisit() == visit && visit != null) it.lyricClock() else null }
                         val hasReport by playback.project { it.actual != null }
                         // A pending command can hide the report. Keep the known duration for this
                         // visit, but never derive a highlight or an action from speculative elapsed.
-                        var verifiedExtent by remember(visit, lyrics.recordingVersion) { mutableStateOf<LyricExtent?>(null) }
-                        val reportedExtent = clock?.let { LyricExtent(it.throughMs, it.seekBeforeMs) }
+                        var verifiedExtent by remember(visit, bound.binding, bound.recording, lyrics.recordingVersion, lyrics.sourceGeneration) {
+                            mutableStateOf<LyricExtent?>(null)
+                        }
+                        // Follow the saved decoder's timeline, but bound interactive cues by the shared seek clock.
+                        val reportedExtent = clock?.let { LyricExtent(it.throughMs, seekClock?.seekBeforeMs ?: it.seekBeforeMs) }
                         SideEffect { if (reportedExtent != null || hasReport && clock == null) verifiedExtent = reportedExtent }
                         val extent = reportedExtent ?: if (hasReport && clock == null) null else verifiedExtent
                         val timed = remember(lyrics, extent) { extent?.takeIf { lyrics.hasTimeline(it.throughMs) } }
                         val index = if (timed != null) clock?.elapsedMs?.let(lyrics::timelineIndex) else null
-                        val renderedVisit = visit?.takeIf { timed != null && clock?.elapsedMs != null && !bound.loadingLyrics &&
-                            lyrics.trackId == track.id && lyrics.recordingVersion.isNotBlank() && lyrics.sourceGeneration.isNotBlank() }
-                        key(bound.binding, lyrics.recordingVersion, lyrics.sourceGeneration) {
+                        val renderedVisit = visit?.takeIf { timed != null && clock?.elapsedMs != null && seekClock?.elapsedMs != null &&
+                            !bound.loadingLyrics && lyrics.trackId == track.id && lyrics.recordingVersion.isNotBlank() &&
+                            lyrics.sourceGeneration.isNotBlank() }
+                        key(bound.binding, bound.recording, lyrics.recordingVersion, lyrics.sourceGeneration) {
                             LyricsViewport(lyrics, timed, index, seekEnabled = renderedVisit != null, seekTarget = { i ->
                                 renderedVisit?.let { LyricSeek(it, track.id, bound.lyricsRead, lyrics, i) }
                             }, seek = { target, activate ->

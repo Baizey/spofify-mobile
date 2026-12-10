@@ -12,26 +12,58 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.feature.library.duration
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean)
+internal data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean, val waveform: TrackWaveform?,
+    val source: SeekSource, val seekLimit: Double = duration) {
+    private val savedWaveform get() = (source as? SeekSource.Waveform)?.recording != null
+    val axisEnd: Float get() = if (savedWaveform) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
+    fun previewAt(seconds: Float): Float = if (!savedWaveform) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
+
+    /** Keep the originating authority until release, even if a new slider frame renders mid-drag. */
+    fun drag(previous: SeekDrag?, seconds: Float): SeekDrag = if (previous != null && previous.source != source) previous
+        else SeekDrag(previewAt(seconds), source)
+}
+
+internal data class SeekDrag(val seconds: Float, val source: SeekSource)
+
+internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame {
+    val recording = content.recording
+    if (recording != null) {
+        val clock = savedPlaybackClock(recording)
+        val waveform = clock?.let { content.waveformForDuration(it.duration) }
+        if (clock != null && waveform != null)
+            return SeekFrame(clock.elapsed, clock.duration, ready, waveform, SeekSource.Waveform(recording), savedSeekLimit(clock.duration))
+    }
+    val localRecording = view.localRecording
+    val liveWaveform = if (recording == null && localRecording == null) content.waveformForDuration(duration) else null
+    val source = when {
+        liveWaveform != null -> SeekSource.Waveform(null)
+        localRecording != null -> SeekSource.RecordedSlider(localRecording)
+        else -> SeekSource.Ordinary
+    }
+    return SeekFrame(elapsed, duration, ready, liveWaveform, source)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaybackSeek(
     playback: State<PlayerPresentation>, binding: PlaybackGestureContext, content: State<TrackContentState>,
-    preferredStyle: SeekbarStyle, onSeek: (Double) -> Unit,
+    preferredStyle: SeekbarStyle, onSeek: (Double, SeekSource) -> Unit,
 ) {
-    val state by playback.project { SeekFrame(it.elapsed, it.duration, it.ready) }
+    // Capture the rendered frame rather than reading a newer projection in a gesture callback.
+    val state = playback.project { it.seekFrame(content.value) }.value
     val seconds = state.elapsed
     val total = state.duration
-    val waveform = content.project { it.waveform }.value?.waveformForDuration(total)
+    val waveform = state.waveform
     key(binding) {
-        var preview by remember { mutableStateOf<Float?>(null) }
+        var drag by remember { mutableStateOf<SeekDrag?>(null) }
+        val preview = drag?.takeIf { it.source == state.source }?.seconds
         var focused by remember { mutableStateOf(false) }
-        val value = (preview ?: seconds.toFloat()).coerceIn(0f, total.toFloat().coerceAtLeast(1f))
+        val value = (preview ?: seconds.toFloat()).coerceIn(0f, state.axisEnd)
         val enabled = state.ready && total > 0
         val colors = MaterialTheme.colorScheme
         val showFocus = enabled && focused
@@ -43,9 +75,13 @@ internal fun PlaybackSeek(
         }
         val style = if (waveform == null) SeekbarStyle.PLAIN else preferredStyle
         Column(Modifier.fillMaxWidth()) {
-            Slider(value, onValueChange = { preview = it }, enabled = enabled,
-                valueRange = 0f..total.toFloat().coerceAtLeast(1f),
-                onValueChangeFinished = { preview?.let { onSeek(it.toDouble()) }; preview = null },
+            Slider(value, onValueChange = { drag = state.drag(drag, it) }, enabled = enabled,
+                valueRange = 0f..state.axisEnd,
+                onValueChangeFinished = {
+                    val submitted = drag
+                    drag = null
+                    submitted?.let { onSeek(it.seconds.toDouble(), it.source) }
+                },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus }.semantics {
                     stateDescription = "${duration((value * 1000).toLong())} of ${duration((total * 1000).toLong())}"
                     contentDescription = if (style == SeekbarStyle.PLAIN) "Playback position" else "Waveform seek"
@@ -57,7 +93,7 @@ internal fun PlaybackSeek(
                     else Spacer(Modifier.size(0.dp))
                 },
                 track = {
-                    val progress = value / total.toFloat().coerceAtLeast(1f)
+                    val progress = value / state.axisEnd
                     if (waveform == null) Canvas(Modifier.fillMaxWidth().height(48.dp)) {
                         drawPlainSeekRail(size.width * progress, active, inactive.copy(alpha = .5f))
                     } else {

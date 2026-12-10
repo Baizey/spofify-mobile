@@ -91,6 +91,7 @@ internal fun FullPlayer(
     creditReturn: PlayerCreditReturn?,
     onCreditReturnUsed: () -> Unit,
     onNavigate: (MusicDestination, PlayerCreditReturn?) -> Unit,
+    accountMusic: AccountMusic? = null,
     seekbarStyle: SeekbarStyle = SeekbarStyle.default,
     onDismiss: () -> Unit,
 ) {
@@ -101,10 +102,21 @@ internal fun FullPlayer(
     val contentModel: TrackContentViewModel = viewModel(key = "track-content-${System.identityHashCode(contentApi)}",
         factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, local = localContent) } })
     val content = contentModel.state.collectAsStateWithLifecycle()
-    val currentContent = content.project {
-        it.takeIf { it.trackId == track.id && it.binding == binding } ?: TrackContentState()
+    val recording by playback.project { it.view.localRecording }
+    val downloadOnly by playback.project { it.requiresDownloadedRecording }
+    val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
+    val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
+    val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
+    fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording &&
+        (if (recording != null) canReadRetained else allowLive)
+    val currentContent = content.project { it.takeIf { value -> value.matchesCurrent() }
+        ?: TrackContentState(trackId = track.id, binding = binding, recording = recording) }
+    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive) {
+        contentModel.select(track.id, binding, recording, allowLive,
+            if (canReadRetained && accountMusic != null) suspend {
+                accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
+            } else null)
     }
-    LaunchedEffect(contentModel, binding, track.id) { contentModel.select(track.id, binding) }
     DisposableEffect(contentModel) { onDispose { contentModel.select(null, "") } }
 
     var overlay by remember(controller, contentApi) {
@@ -148,7 +160,8 @@ internal fun FullPlayer(
                     artwork = { size ->
                         // Keep the swipe region's original corners; MusicArtwork paints the shared tile.
                         MusicArtwork(MusicKind.TRACK, track.id, loader,
-                            Modifier.size(size).clip(RoundedCornerShape(7.dp)).then(dismissGesture))
+                            Modifier.size(size).clip(RoundedCornerShape(7.dp)).then(dismissGesture),
+                            cover = playback.project { it.playingCover }.value)
                     },
                     gap = { height ->
                         FullPlayerLyricEntry(playback, currentContent, height, dismissGesture) {
@@ -164,7 +177,9 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { controller.seek(seekContext, it) }
+                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { seconds, source ->
+                            controller.seek(seekContext, seconds, source)
+                        }
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -184,7 +199,10 @@ internal fun FullPlayer(
             PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE)) { overlay = null }
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
-                PlayerLyricsSheet(track, currentContent, playback, controller, contentModel::liveLyrics,
+                PlayerLyricsSheet(track, currentContent, playback, controller, {
+                    contentModel.liveLyrics()?.takeIf { it.matchesCurrent() &&
+                        (recording == null || accountMusic?.hasRetainedContent(track.id, requireNotNull(recording), downloadOnly) == true) }
+                },
                     creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
             }
             null -> Unit
@@ -201,7 +219,10 @@ private fun FullPlayerLyricEntry(
     val line by playback.project {
         val current = content.value
         if (lyricEntry(current) == LyricEntry.AVAILABLE) {
-            lyricViewportKey(current, (it.elapsed * 1000).toLong(), (it.duration * 1000).toLong())
+            if (current.recording == null) lyricViewportKey(current, (it.elapsed * 1000).toLong(), (it.duration * 1000).toLong())
+            else it.savedLyricClock(current.recording)?.let { clock ->
+                clock.elapsedMs?.let { elapsed -> lyricViewportKey(current, elapsed, clock.throughMs) }
+            }
         } else null
     }
     val currentLine = line

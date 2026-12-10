@@ -1,5 +1,6 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.auth.OnlineGrant
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -144,22 +145,34 @@ class AccountChannel(
     fun confirmedAudioEvent(binding: AudioBinding): String? =
         if (localAuthority) engine.confirmedEvent(binding) else null
 
-    /** Player-looper check for actions; the published duration may outlive native media by a frame. */
-    fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::decodedDuration)
+    /** Player-looper checks for actions; a published fact may outlive native media by a frame. */
+    fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::displayAudio)?.decodedDuration()
 
-    private fun decodedDuration(q: PlaybackQueueState): Double? {
-        if (!current() || !isOwner() || !localAuthority || superseded || desynced || nativeAhead() ||
-            !nativeCursor.sameVisit(confirmed.cursor)) return null
+    /** Null matches only a prepared unversioned source, not a missing or retired decoder. */
+    private fun liveLocalAudioFor(recording: MusicRecording?): AudioFacts? =
+        view.value.snapshot?.state?.let(::displayAudio)?.takeIf { it.localRecording == recording }
+    fun matchesLiveLocalRecording(recording: MusicRecording?): Boolean = liveLocalAudioFor(recording) != null
+    fun liveLocalDurationFor(recording: MusicRecording?): Double? = liveLocalAudioFor(recording)?.decodedDuration()
+
+    private fun displayAudio(q: PlaybackQueueState): AudioFacts? {
+        if (!current() || !localAuthority || superseded) return null
+        val privateOutput = !online || retainedLocal
+        if (!privateOutput && (!isOwner() || desynced || nativeAhead() || !nativeCursor.sameVisit(confirmed.cursor))) return null
         val row = q.current ?: return null
         val visit = q.occurrence ?: return null
-        if (row.key != nativeCursor.key || visit.key != row.key || visit.eventId != nativeCursor.occurrence ||
-            visit.trackId != row.id) return null
+        if (visit.key != row.key || visit.trackId != row.id ||
+            !privateOutput && (row.key != nativeCursor.key || visit.eventId != nativeCursor.occurrence)) return null
+        // The adopted trial still has its original native token; sample by the published visit.
         val facts = engine.samplePrepared(row.key, visit.eventId)
-            ?.takeUnless { it.ended || it.isBuffering || it.isLoading || it.error.isNotEmpty() } ?: return null
+            ?.takeUnless { it.ended || it.error.isNotEmpty() } ?: return null
         val binding = facts.binding ?: return null
-        if (binding.outputVersion != owner.generation || binding.trackId != row.id) return null
-        return facts.duration.takeIf { it.isFinite() && it > 0 }
+        if ((!privateOutput && binding.outputVersion != owner.generation) || binding.trackId != row.id) return null
+        // A private output may be draining unversioned HTTP samples after loss. Do not bind extras to it.
+        return facts.takeUnless { privateOutput && it.localRecording == null }
     }
+
+    private fun AudioFacts.decodedDuration(): Double? =
+        duration.takeIf { !isBuffering && !isLoading && it.isFinite() && it > 0 }
 
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
@@ -197,10 +210,13 @@ class AccountChannel(
         val snap = PlaybackSnapshot(sessionId, revision, outputVersion, q, p,
             if (online) devices.map(AccountDevice::project) else emptyList(),
             if (online) owner.deviceId.orEmpty() else "", if (isOwner()) connectionId else "", null, 0)
+        val displayAudio = displayAudio(q)
         val next = PlaybackView(connection, sessionId, connectionId, deviceId, snap, p, error,
             localAuthority, !online && !superseded, superseded, established,
             transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal,
-            localDecodedDurationSeconds = decodedDuration(q))
+            localDecodedDurationSeconds = displayAudio?.decodedDuration(),
+            localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
+            localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null)
         if (next != v) view.value = next
     }
 

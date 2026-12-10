@@ -119,7 +119,7 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
                         launch(Dispatchers.IO) {
                             val store = storage.initialized.await() ?: return@launch
                             prefetchMusic(plan, owner, store, { sessions.onlineGrant.value === grant }, SystemClock::elapsedRealtime,
-                                api::prepareMedia) { media -> sessions.versionedAudio(identity, media) }
+                                api::prepareBundle) { media -> sessions.versionedAudio(identity, media) }
                         }
                         network(app).collect { network ->
                             link.value = network?.takeIf { it.hasInternet }?.let { CacheNetwork(it.handle, it.metered) }

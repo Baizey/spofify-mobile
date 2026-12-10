@@ -53,9 +53,8 @@ data class TrackLyrics(
     val storedAt: String? = null,
     val expiresAt: String? = null,
     val nextAttemptAt: String? = null,
+    val offlineTransferAllowed: Boolean = false,
 ) {
-    // This resource never authorizes a durable/offline client copy.
-    val offlineTransferAllowed: Boolean get() = false
 
     /** Actual-duration-gated upper-bound search: last equal timestamp wins, including an empty clearing line. */
     fun currentLine(actualElapsedMs: Long, actualDurationMs: Long): LyricLine? =

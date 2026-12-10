@@ -66,9 +66,36 @@ class OfflineClient(
 
     override suspend fun prepareMedia(trackId: String): OfflineMediaDescriptor = performRead { grant ->
         request(OfflineParser.validSegment(trackId))
-        val response = get(grant, root + listOf("tracks", trackId, "media"))
-        OfflineParser.media(response.bytes, trackId)
+        media(grant, root + listOf("tracks", trackId), trackId)
     }
+
+    /** Called only by the existing new-audio admission paths, never to refresh a retained blob. */
+    suspend fun prepareBundle(trackId: String): OfflineTrackAdmission = performRead { grant ->
+        request(OfflineParser.validSegment(trackId))
+        val track = root + listOf("tracks", trackId)
+        val bundle = retryOfflineBackpressure {
+            sessions.get(identity, track + "bundle", requiredGrant = grant).also { response ->
+                // Old Go returns a non-contract 404 for an unknown route. Never reinterpret a
+                // typed NOT_FOUND, authority failure, or transient response as old-server evidence.
+                if (!bundleUnsupported(response) && response.status != 200) expect(response)
+            }
+        }
+        val parsed = if (bundle.status == 200) try {
+            expect(bundle)
+            OfflineParser.bundle(bundle.bytes, trackId)
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        else null
+        // Unusable successful envelopes cannot supply admission authority. Reprepare only
+        // through /media, and never adopt extras from a rejected envelope or another digest.
+        parsed ?: media(grant, track, trackId)
+    }
+
+    private fun bundleUnsupported(response: FeatureResponse): Boolean = response.status in setOf(404, 405, 501) &&
+        response.mediaType?.substringBefore(';')?.trim()?.equals("application/json", ignoreCase = true) != true &&
+        OfflineParser.errorCode(response.bytes) == null
+
+    private suspend fun media(grant: OnlineGrant, track: List<String>, id: String): OfflineMediaDescriptor =
+        OfflineParser.media(get(grant, track + "media").bytes, id)
 
     private suspend fun get(grant: OnlineGrant, path: List<String>, query: List<Pair<String, String>> = emptyList()) =
         retryOfflineBackpressure {

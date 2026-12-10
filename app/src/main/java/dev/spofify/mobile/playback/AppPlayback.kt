@@ -8,7 +8,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.designsystem.TrackRowCue
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -35,17 +37,38 @@ internal class AppPlayback(val controller: AccountChannel,
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
-    fun seek(expected: PlaybackGestureContext, seconds: Double): Boolean {
+    fun seek(expected: PlaybackGestureContext, seconds: Double, source: SeekSource = SeekSource.Ordinary): Boolean {
         val currentPresentation = presentation
-        return currentPresentation.gestureContext == expected && currentPresentation.ready && dispatch { seek(seconds) } == true
+        if (!current() || currentPresentation.gestureContext != expected || !currentPresentation.ready) return false
+        val local = currentPresentation.view.localOutput
+        val target = when (source) {
+            SeekSource.Ordinary -> seconds
+            is SeekSource.RecordedSlider -> {
+                if (!local || !controller.matchesLiveLocalRecording(source.recording)) return false
+                seconds
+            }
+            is SeekSource.Waveform -> {
+                val recording = source.recording
+                if (recording == null) {
+                    if (local && !controller.matchesLiveLocalRecording(null)) return false
+                    seconds // A remote waveform remains scoped by the shared output/occurrence.
+                } else {
+                    if (!local) return false
+                    val duration = controller.liveLocalDurationFor(recording) ?: return false
+                    seconds.coerceIn(0.0, currentPresentation.savedSeekLimit(duration))
+                }
+            }
+        }
+        return dispatch { seek(target) } == true
     }
 
     fun lyricSeek(target: LyricSeek, content: TrackContentState?, activate: Boolean): Boolean {
         if (!current()) return false
         val present = presentation
-        val live = if (present.view.localOutput) present.copy(view = present.view.copy(
-            localDecodedDurationSeconds = controller.liveLocalDecodedDurationSeconds(),
-        )) else present
+        val live = if (present.view.localOutput) {
+            val duration = controller.liveLocalDurationFor(content?.recording) ?: return false
+            present.copy(view = present.view.copy(localDecodedDurationSeconds = duration, localRecording = content?.recording))
+        } else present
         val seconds = target.secondsIfCurrent(live, content) ?: return false
         return !activate || seek(target.visit.context, seconds)
     }
@@ -73,6 +96,12 @@ internal fun <T, R> State<T>.project(select: (T) -> R): State<R> = remember(this
     derivedStateOf(structuralEqualityPolicy()) { select(value) }
 }
 
+internal sealed interface SeekSource {
+    data object Ordinary : SeekSource
+    data class Waveform(val recording: MusicRecording?) : SeekSource
+    data class RecordedSlider(val recording: MusicRecording) : SeekSource
+}
+
 internal data class PlaybackGestureContext(
     val session: String, val connection: String, val generation: Long?, val offline: Boolean,
     val localOutput: Boolean, val occurrence: String?, val key: Long?,
@@ -83,6 +112,8 @@ internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val
     fun catalogRow(id: String): TrackRowCue = if (id == trackId) cue else TrackRowCue.NONE
     fun queueRow(key: Long): TrackRowCue = if (key == queueKey) cue else TrackRowCue.NONE
 }
+
+internal data class SavedPlaybackClock(val elapsed: Double, val duration: Double)
 
 /** Queue intent and accepted observations are independent; intent never proves sound. */
 internal data class PlayerPresentation(val view: PlaybackView, private val localIndexReady: Boolean = true) {
@@ -109,6 +140,29 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     fun trackContentBinding(trackKey: Long): String =
         "${view.sessionId}:${view.connectionId}:${view.established}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:" +
             "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
+
+    val requiresDownloadedRecording get() = view.offline || view.isolatedOutput
+    val playingCover get() = TrackCoverPreference.Installed(
+        view.localRecording.takeIf { ready && view.localOutput }, requiresDownloadedRecording)
+
+    fun savedPlaybackClock(recording: MusicRecording): SavedPlaybackClock? {
+        if (!view.localOutput || view.localRecording != recording) return null
+        if (actual?.takeUnless { it.isLoading || it.isBuffering || it.error.isNotEmpty() } == null) return null
+        val duration = view.localDecodedDurationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return null
+        // The shared report can be clamped to catalog duration even on this device. It is an
+        // occurrence/authority fence only; take both coordinates from the paired decoder fact.
+        val elapsed = view.localDecodedElapsedSeconds?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        return SavedPlaybackClock(elapsed.coerceAtMost(duration), duration)
+    }
+
+    fun savedSeekLimit(decoded: Double): Double {
+        val sharedCap = queue?.current?.duration?.takeIf { onlineReady && !view.isolatedOutput && it.isFinite() && it > 0 }
+        return if (sharedCap == null) decoded else minOf(decoded, sharedCap)
+    }
+
+    /** Unversioned live content must never annotate verified audio from a different blob. */
+    val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending &&
+        view.localRecording == null && (!view.localOutput || view.localContentReady)
 
     /** Server content tied to a shared visit must not follow a retained private output. */
     fun sharedTrackSelection(): PlayerTrackSelection? {

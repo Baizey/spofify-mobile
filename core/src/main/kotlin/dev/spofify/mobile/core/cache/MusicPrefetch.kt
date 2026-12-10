@@ -3,6 +3,7 @@ package dev.spofify.mobile.core.cache
 import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.offline.OfflineTrackAdmission
 import java.io.InputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +22,7 @@ fun CacheWindow?.plan(options: CacheOptions, network: CacheNetwork?, ready: Bool
  * the StateFlow identity check also fences publication while cancellation is still being delivered.
  */
 suspend fun prefetchMusic(plans: StateFlow<PrefetchPlan>, owner: MusicOwner, store: MusicBlobStore,
-    isCurrent: () -> Boolean, nowMs: () -> Long, prepare: suspend (String) -> OfflineMediaDescriptor,
+    isCurrent: () -> Boolean, nowMs: () -> Long, prepare: suspend (String) -> OfflineTrackAdmission,
     open: suspend (OfflineMediaDescriptor) -> AudioStream) {
     val failed = mutableMapOf<String, Long>()
     plans.collectLatest { work ->

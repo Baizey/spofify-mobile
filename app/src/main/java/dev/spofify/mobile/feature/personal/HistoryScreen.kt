@@ -207,6 +207,7 @@ internal fun CalendarTopContent(
                         }
                         MusicRow(item.copy(name = row.name), loader, availability = playCount(row.plays), onNavigate = navigate,
                             availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
+                            cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
                             onQueue = if (playable) ({ queue(false) }) else null,
                             onPlayNext = if (playable) ({ queue(true) }) else null,
                             onMenuPlay = open.takeIf { playable }, currentTrack = player?.currentTrackCue,

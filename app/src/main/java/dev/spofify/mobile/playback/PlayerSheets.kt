@@ -32,6 +32,7 @@ import dev.spofify.mobile.feature.library.CreditSheetAction
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.artistCredits
 
@@ -134,13 +135,14 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
 private data class QueueView(
     val ready: Boolean, val canLoadTrack: Boolean, val tracks: List<PlaybackTrack>, val position: Int,
     val context: PlaybackGestureContext, val stateVersion: Long?, val currentTrack: CurrentTrackCue?,
+    val currentCover: TrackCoverPreference.Installed,
 )
 
 @Composable
 internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate: NavigateMusic, onDismiss: () -> Unit) {
     val state = controller.observeState().project {
         QueueView(it.ready, it.canLoadTrack, it.queue?.queue.orEmpty(), it.queue?.position ?: -1,
-            it.gestureContext, it.view.snapshot?.stateVersion, it.currentTrackCue)
+            it.gestureContext, it.view.snapshot?.stateVersion, it.currentTrackCue, it.playingCover)
     }.value
     val ready = state.ready
     val upcoming = remember(state.tracks, state.position) { state.tracks.drop((state.position + 1).coerceAtLeast(0)) }
@@ -157,7 +159,8 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             item("heading") { Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading("Queue") } }
             state.tracks.getOrNull(state.position)?.let { current -> item("current") {
                 Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Current song") }
-                QueueTrack(current, loader, onNavigate, cue = state.currentTrack?.queueRow(current.key) ?: TrackRowCue.NONE)
+                QueueTrack(current, loader, onNavigate, cue = state.currentTrack?.queueRow(current.key) ?: TrackRowCue.NONE,
+                    cover = state.currentCover)
             } }
             item("up-next") { Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Up next") } }
             itemsIndexed(upcoming, key = { _, track -> track.key }) { _, track ->
@@ -172,7 +175,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                         slideOutOnLeft = true) {
                         QueueTrack(track, loader, onNavigate, target = target,
                             onMore = if (editable(track.key)) ({ actions = track.key }) else null,
-                            gutter = 0.dp)
+                            gutter = 0.dp, cover = TrackCoverPreference.Retained(state.currentCover.downloadOnly))
                     }
                 }
             }
@@ -218,13 +221,14 @@ private fun QueueTrack(
     onMore: (() -> Unit)? = null,
     gutter: Dp = 20.dp,
     cue: TrackRowCue = TrackRowCue.NONE,
+    cover: TrackCoverPreference? = null,
 ) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 70.dp).then(target)
                 .trackRowCue(cue).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                MusicArtwork(MusicKind.TRACK, track.id, loader, cue = cue)
+                MusicArtwork(MusicKind.TRACK, track.id, loader, cue = cue, cover = cover)
                 Column(Modifier.weight(1f)) {
                     Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                         style = MaterialTheme.typography.bodyLarge.copy(

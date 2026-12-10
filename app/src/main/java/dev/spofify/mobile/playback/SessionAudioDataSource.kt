@@ -41,6 +41,7 @@ internal class OnlineMusicRanges(
         if (retired()) throw InterruptedIOException("Online audio source retired")
         val local = choice.openLocal(source.trackId, position,
             allowTemporary = { !source.networkStopped && networkAllowed() },
+            onRecording = { source.localRecording = it },
             onChoice = { source.downloadRetention = it })
         if (retired()) {
             local?.close()

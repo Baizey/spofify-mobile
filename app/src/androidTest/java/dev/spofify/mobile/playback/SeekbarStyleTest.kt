@@ -84,7 +84,7 @@ class SeekbarStyleTest {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column {
                         Column(Modifier.padding(horizontal = 20.dp)) {
-                            PlaybackSeek(playback, playback.value.gestureContext, content, style, calls::add)
+                            PlaybackSeek(playback, playback.value.gestureContext, content, style) { seconds, _ -> calls.add(seconds) }
                         }
                         SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1),
                             storage, modeSetting = {},

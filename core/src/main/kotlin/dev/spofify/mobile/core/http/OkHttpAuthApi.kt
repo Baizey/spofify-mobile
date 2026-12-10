@@ -113,8 +113,9 @@ internal class OkHttpAuthApi(
         val policy = if (preserveUnavailableBody) UnavailableBodyPolicy.BOUNDED_JSON else UnavailableBodyPolicy.DISCARD
         val request = featureRequest(segments, query, cookie, artwork)
             .tag(UnavailableBodyPolicy::class.java, policy).get().build()
+        val bundle = segments.size == 7 && segments.take(5) == listOf("api", "me", "offline", "v1", "tracks") && segments.last() == "bundle"
         return try {
-            execute(request, readClient) { featureResponse(it, artwork, onHeaders) }
+            execute(request, readClient) { featureResponse(it, artwork, onHeaders, bundle) }
         } catch (status: ReadStatus) {
             onHeaders(status.response.status, null)
             status.response
@@ -152,19 +153,27 @@ internal class OkHttpAuthApi(
     }
 
     private fun featureResponse(
-        response: Response, artwork: Boolean, onHeaders: (Int, String?) -> Unit,
+        response: Response, artwork: Boolean, onHeaders: (Int, String?) -> Unit, bundle: Boolean = false,
     ): FeatureResponse {
         onHeaders(response.code, renewedCookie(response))
         if (response.code == 204) return FeatureResponse(response.code, byteArrayOf(), null)
         val body = response.body
         val mime = body.contentType()
         if (!response.isSuccessful) return featureErrorResponse(response, artwork)
-        require(if (artwork) mime?.type == "image" && mime.subtype in setOf("jpeg", "png")
-            else mime?.type == "application" && mime.subtype == "json")
-        val bound = if (artwork) 8L * 1024 * 1024 else 2L * 1024 * 1024
+        val validType = if (artwork) mime?.type == "image" && mime.subtype in setOf("jpeg", "png")
+            else mime?.type == "application" && mime.subtype == "json"
+        val bound = when {
+            bundle -> dev.spofify.mobile.core.offline.OFFLINE_BUNDLE_BYTES.toLong()
+            artwork -> 8L * 1024 * 1024
+            else -> 2L * 1024 * 1024
+        }
         val source = body.source()
-        source.request(bound + 1)
-        require(source.buffer.size <= bound)
+        // A bad successful bundle is unusable, but it does not invalidate legacy media admission.
+        if (bundle && (!validType || body.contentLength() > bound)) return FeatureResponse(response.code, byteArrayOf(), mime?.toString())
+        require(validType)
+        val oversized = source.request(bound + 1)
+        if (bundle && oversized) return FeatureResponse(response.code, byteArrayOf(), mime?.toString())
+        require(!oversized)
         return FeatureResponse(response.code, source.readByteArray(), mime.toString())
     }
 

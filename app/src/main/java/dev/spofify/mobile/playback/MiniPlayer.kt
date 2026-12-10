@@ -28,6 +28,7 @@ import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
 
 private val PlayerTouchTarget = 48.dp
@@ -90,14 +91,16 @@ internal fun MiniPlayer(
                             val neighbour = if (offset > 0) previous else next
                             if (neighbour != null) Box(Modifier.matchParentSize().graphicsLayer {
                                 translationX = if (offset > 0) -width + offset else width + offset
-                            }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize()) }
+                            }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize(),
+                                cover = TrackCoverPreference.Retained(state.requiresDownloadedRecording)) }
                         }) {
                         MiniIdentity(track, loader, Modifier.fillMaxWidth()
                             .semantics {
                                 contentDescription = "Open player for ${track.name}"
                             }
                             .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
-                            .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate)
+                            .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate,
+                            cover = state.playingCover)
                     }
                 }
                 PlayerOutputButton(playback, onDevices)
@@ -137,14 +140,16 @@ internal fun miniPlayerProgress(elapsed: Double, duration: Double): Float? =
     } else null
 
 @Composable
-private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, onNavigate: NavigateMusic? = null) {
+private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, onNavigate: NavigateMusic? = null,
+    cover: TrackCoverPreference? = null) {
     // The identity stays tappable when large text hides artwork, and can grow with the text.
     Row(
         modifier.heightIn(min = PlayerTouchTarget).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (LocalDensity.current.fontScale < 1.5f) MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.size(40.dp))
+        if (LocalDensity.current.fontScale < 1.5f) MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.size(40.dp),
+            cover = cover)
         Column(Modifier.weight(1f)) {
             Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.9.sp, lineHeight = 16.77.sp, fontWeight = FontWeight.SemiBold))

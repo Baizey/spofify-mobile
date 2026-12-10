@@ -66,7 +66,12 @@ internal fun MusicRoot(
     val player = native?.takeIf { it.identity == identity } ?: return
     val seekbarPreferences = remember(context.applicationContext) { SeekbarPreferences(context.applicationContext) }
     val source by player.music.sources.collectAsStateWithLifecycle()
-    val loader = remember(source) { artworkLoader(context.applicationContext, source.library, source.local) }
+    val retained by player.music.retainedExtras.collectAsStateWithLifecycle()
+    val loader = remember(player, source) {
+        artworkLoader(context.applicationContext, source.library, source.local) { id, recording, downloadOnly ->
+            player.music.readRetainedContent(id, recording, downloadOnly = downloadOnly || source.local) { source.content.isCurrent }?.artwork
+        }
+    }
     val stores = remember(source) { SourceModels() }
     DisposableEffect(loader, stores) { onDispose { stores.retire(); loader.shutdown() } }
     val currentStores by rememberUpdatedState(stores)
@@ -194,6 +199,7 @@ internal fun MusicRoot(
     val hasTrack = target?.observeState()?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
+    CompositionLocalProvider(LocalRetainedTrackCovers provides retained) {
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)
@@ -242,7 +248,7 @@ internal fun MusicRoot(
     stores.Content {
       target?.let { active ->
         if (expanded) FullPlayer(active, loader, source.content, source.local,
-            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null },
+            creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null }, accountMusic = player.music,
             seekbarStyle = seekbarPreferences.style.collectAsStateWithLifecycle().value,
             onNavigate = { destination, returnTo ->
                 val before = navigation.currentBackStackEntry
@@ -257,6 +263,7 @@ internal fun MusicRoot(
       actions?.let { selection ->
           MusicActionsSheet(selection, currentController.value, source.personal, loader, navigate) { actions = null }
       }
+    }
     }
 }
 

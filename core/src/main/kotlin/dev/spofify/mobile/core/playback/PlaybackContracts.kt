@@ -1,5 +1,6 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
 import java.io.Closeable
 import kotlinx.coroutines.flow.Flow
 
@@ -38,6 +39,8 @@ data class AudioFacts(
     val ended: Boolean = false,
     /** The executor has already revoked pending starts and synchronously paused this binding. */
     val stoppedByRefusal: Boolean = false,
+    /** Exact store pin opened by the installed period; never from catalog metadata. */
+    val localRecording: MusicRecording? = null,
 )
 
 /** ended=true is emitted only for an actual native media-ended callback, not a timer. */

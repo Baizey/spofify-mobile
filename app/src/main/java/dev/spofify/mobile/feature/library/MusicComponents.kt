@@ -40,36 +40,77 @@ import coil3.request.ImageRequest
 import coil3.decode.DataSource
 import dev.spofify.mobile.R
 import dev.spofify.mobile.core.library.*
+import dev.spofify.mobile.core.cache.MusicRecording
+import dev.spofify.mobile.core.cache.StoredSong
 import dev.spofify.mobile.playback.CurrentTrackCue
 import java.io.IOException
 import okio.Buffer
 
-private data class Cover(val kind: MusicKind, val id: String)
+internal sealed interface TrackCoverPreference {
+    val downloadOnly: Boolean
+    data class Retained(override val downloadOnly: Boolean = false) : TrackCoverPreference
+    data class Installed(val recording: MusicRecording?, override val downloadOnly: Boolean) : TrackCoverPreference
+}
+
+internal data class CoverRequest(val kind: MusicKind, val id: String, val recording: MusicRecording? = null,
+    val downloadOnly: Boolean = false) {
+    val memoryKey get() = recording?.let { "retained:${it.instance}:$downloadOnly" } ?: "${kind.name}:$id"
+
+    suspend fun bytes(catalogue: suspend (MusicKind, String) -> ByteArray?,
+        retained: suspend (String, MusicRecording, Boolean) -> ByteArray?): ByteArray =
+        (if (recording == null) catalogue(kind, id) else retained(id, recording, downloadOnly))
+            ?: throw IOException("Artwork unavailable")
+}
+
+internal data class CoverPlan(val primary: CoverRequest?, val fallback: CoverRequest? = null)
+internal val LocalRetainedTrackCovers = compositionLocalOf<Map<String, StoredSong>> { emptyMap() }
+
+internal fun coverPlan(kind: MusicKind, id: String, song: StoredSong?, preference: TrackCoverPreference?): CoverPlan {
+    val catalogue = CoverRequest(kind, id)
+    if (kind != MusicKind.TRACK || preference == null) return CoverPlan(catalogue)
+    val retained = song?.contentRecording?.takeIf { !preference.downloadOnly || song.offline }
+    return when (preference) {
+        is TrackCoverPreference.Installed -> when (val recording = preference.recording) {
+            null -> CoverPlan(catalogue) // Remote or unversioned audio keeps its catalogue art.
+            retained -> CoverPlan(CoverRequest(kind, id, recording, preference.downloadOnly))
+            else -> CoverPlan(null) // Never decorate a known recording with another blob's cover.
+        }
+        is TrackCoverPreference.Retained -> if (retained == null) CoverPlan(catalogue)
+            else CoverPlan(CoverRequest(kind, id, retained, preference.downloadOnly), fallback = catalogue)
+    }
+}
 
 /** A loader belongs to one account graph. No cookie headers or disk cache in presentation. */
-internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false): ImageLoader =
+internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false,
+    retained: suspend (String, MusicRecording, Boolean) -> ByteArray? = { _, _, _ -> null }): ImageLoader =
     ImageLoader.Builder(context).diskCache(null).components {
-        add(object : Fetcher.Factory<Cover> {
-            override fun create(data: Cover, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
-                val bytes = api.artwork(data.kind, data.id) ?: throw IOException("Artwork unavailable")
-                SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null, if (local) DataSource.DISK else DataSource.NETWORK)
+        add(object : Fetcher.Factory<CoverRequest> {
+            override fun create(data: CoverRequest, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
+                val bytes = data.bytes(api::artwork, retained)
+                SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null,
+                    if (data.recording != null || local) DataSource.DISK else DataSource.NETWORK)
             }
         })
     }.build()
 
 @Composable
-internal fun MusicArtwork(item: MusicItem, loader: ImageLoader, modifier: Modifier = Modifier) =
-    MusicArtwork(item.kind, item.id, loader, modifier)
+internal fun MusicArtwork(item: MusicItem, loader: ImageLoader, modifier: Modifier = Modifier,
+    cover: TrackCoverPreference? = null) = MusicArtwork(item.kind, item.id, loader, modifier, cover = cover)
 
 @Composable
 internal fun MusicArtwork(
     kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier, cue: TrackRowCue = TrackRowCue.NONE,
+    cover: TrackCoverPreference? = null,
 ) {
     val context = LocalContext.current
-    var loaded by remember(kind, id, loader) { mutableStateOf(false) }
-    val request = remember(context, kind, id) {
-        ImageRequest.Builder(context).data(Cover(kind, id)).memoryCacheKey("${kind.name}:$id").build()
-    }
+    val song = if (cover != null && kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id] else null
+    val plan = coverPlan(kind, id, song, cover)
+    var data by remember(plan, loader) { mutableStateOf(plan.primary) }
+    val selected = data
+    var loaded by remember(selected, loader) { mutableStateOf(false) }
+    val request = remember(context, selected) { selected?.let {
+        ImageRequest.Builder(context).data(it).memoryCacheKey(it.memoryKey).build()
+    } }
     val shape = if (kind == MusicKind.ARTIST) CircleShape else SpofifySurfaces.artwork
     Box(modifier.size(48.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center) {
@@ -81,9 +122,12 @@ internal fun MusicArtwork(
             }
             SpofifyIcon(glyph, null, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        AsyncImage(model = request, imageLoader = loader, contentDescription = null,
+        if (request != null) AsyncImage(model = request, imageLoader = loader, contentDescription = null,
             contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
-            onLoading = { loaded = false }, onSuccess = { loaded = true }, onError = { loaded = false })
+            onLoading = { loaded = false }, onSuccess = { loaded = true }, onError = {
+                loaded = false
+                if (data == selected && selected == plan.primary && plan.fallback != null) data = plan.fallback
+            })
         TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))
     }
 }
@@ -106,6 +150,7 @@ internal fun MusicRow(
     menuBinding: Any? = null,
     availabilityNote: String? = null,
     stackAvailability: Boolean = false,
+    cover: TrackCoverPreference? = null,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
@@ -132,7 +177,7 @@ internal fun MusicRow(
                         }
                         Spacer(Modifier.width(MusicRowGeometry.NUMBER_GAP.dp))
                     }
-                    MusicArtwork(item.kind, item.id, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp),
+                    MusicArtwork(item.kind, item.id, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), cover = cover,
                         cue = if (trackNumber == null) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {

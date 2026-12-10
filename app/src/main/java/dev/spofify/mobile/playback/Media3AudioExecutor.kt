@@ -567,7 +567,9 @@ internal class Media3AudioExecutor(
             isBuffering = player.playbackState == Player.STATE_BUFFERING, isLoading = player.isLoading,
             error = terminalError.ifEmpty { if (player.playerError != null) "media" else "" },
             ended = binding != null && endedBinding == binding,
-            stoppedByRefusal = terminalError == "blocked" && playbackAuthority == null && !player.playWhenReady && !player.isPlaying)
+            stoppedByRefusal = terminalError == "blocked" && playbackAuthority == null && !player.playWhenReady && !player.isPlaying,
+            localRecording = source?.takeIf { it.job.isActive && it.trackId == binding?.trackId &&
+                it.key == player.currentMediaItem?.localConfiguration?.customCacheKey }?.localRecording)
     }
 
     private fun stopFailedStart(result: AudioResult, stage: String): AudioResult {

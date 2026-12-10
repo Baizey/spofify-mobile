@@ -26,6 +26,10 @@ data class OfflineManifest(
     val recordedAudioTotal: Long,
 )
 
+sealed interface OfflineTrackAdmission {
+    val media: OfflineMediaDescriptor
+}
+
 /** Prepared current representation, not a bearer capability or permission to authenticate arbitrary URLs. */
 data class OfflineMediaDescriptor(
     val trackId: String,
@@ -35,7 +39,14 @@ data class OfflineMediaDescriptor(
     val format: String,
     val contentType: String,
     val downloadPath: String,
-)
+) : OfflineTrackAdmission {
+    override val media: OfflineMediaDescriptor get() = this
+}
+
+internal class OfflineTrackBundle(
+    override val media: OfflineMediaDescriptor,
+    val content: OfflineBundleContent,
+) : OfflineTrackAdmission
 
 /** Construct once at actual qualification; an outbox must persist and retry this exact immutable payload. */
 @Serializable

@@ -21,7 +21,7 @@ class OfflinePlaylistRepository(
     private val store: MusicBlobStore,
     private val owner: MusicOwner,
     private val manifest: suspend (OfflineCollectionRef) -> OfflineManifest,
-    private val prepare: suspend (String) -> OfflineMediaDescriptor,
+    private val prepare: suspend (String) -> OfflineTrackAdmission,
     private val open: suspend (OfflineMediaDescriptor) -> AudioStream,
 ) {
     suspend fun complete(): List<OfflineManifest> = withContext(Dispatchers.IO) { store.complete(owner) }
