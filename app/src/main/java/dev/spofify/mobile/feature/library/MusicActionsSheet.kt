@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -12,7 +11,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
-import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
@@ -44,8 +42,8 @@ internal fun MusicActionsSheet(
         AddTrackToPlaylistSheet(personal, item, onDismiss)
         return
     }
-    val credits = if (item.kind == MusicKind.ARTIST) emptyList() else item.artists.map(Artist::musicCredit)
-    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(item.albumArtist, credits))
+    val credits = item.artistCredits()
+    val artists = credits.filter { it.destination != null }
     val album = if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId) else null
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
     SpofifySheet(onDismiss) {
@@ -56,7 +54,8 @@ internal fun MusicActionsSheet(
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                     MusicArtwork(item, loader)
                     Column(Modifier.weight(1f)) {
-                        Text(item.name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, lineHeight = 26.sp))
+                        MusicItemHeading(item.kind, item.id, item.name, MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 22.5.sp, lineHeight = 26.sp))
                         MusicCredits(credits)
                     }
                 }

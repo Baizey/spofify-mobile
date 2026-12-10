@@ -28,8 +28,8 @@ internal enum class TrackRowCue(val description: String?) {
     @Composable fun titleColor(): Color = if (this == NONE) Color.Unspecified else MaterialTheme.colorScheme.primary
 }
 
-internal fun Modifier.trackRowCue(cue: TrackRowCue): Modifier = cue.description?.let { description ->
-    semantics(mergeDescendants = true) { stateDescription = description }
+internal fun Modifier.trackRowCue(cue: TrackRowCue, description: String? = null): Modifier = cue.description?.let { state ->
+    semantics(mergeDescendants = true) { stateDescription = description ?: state }
 } ?: this
 
 @Composable

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.DpSize
 import dev.spofify.mobile.core.library.AlbumArtist
 import dev.spofify.mobile.core.library.Artist
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import dev.spofify.mobile.designsystem.SheetMetadataAction
@@ -39,20 +40,37 @@ internal data class MusicCredit(val label: String, val destination: MusicDestina
 
 internal fun Artist.musicCredit(): MusicCredit = artistCredit(name, id)
 
-internal fun PlaybackTrack.artistCredits(): List<MusicCredit> = artists.map { artistCredit(it.name, it.id) }
+internal fun MusicItem.artistCredits(): List<MusicCredit> = if (kind == MusicKind.ARTIST) emptyList()
+    else artistCredits(artists.map(Artist::musicCredit), albumArtist)
 
-internal fun artistCredit(name: String, id: String?): MusicCredit {
-    if (!id.isNullOrBlank()) return MusicCredit(name.ifBlank { "Unknown artist" }, MusicDestination.Detail(MusicKind.ARTIST, id))
-    return MusicCredit(name, null)
-}
+internal fun PlaybackTrack.artistCredits(): List<MusicCredit> =
+    artistCredits(artists.map { artistCredit(it.name, it.id) }, albumArtist)
 
-/** The owner is a separate destination, never a replacement for a name-only performer. */
-internal fun albumArtistAction(owner: AlbumArtist?, credits: List<MusicCredit>): MusicCredit? {
-    owner ?: return null
-    val destination = MusicDestination.Detail(MusicKind.ARTIST, owner.id)
-    if (credits.any { it.destination == destination }) return null
-    val label = if (credits.any { it.label == owner.name }) "${owner.name} · Album artist" else owner.name
-    return MusicCredit(label, destination)
+internal fun artistCredit(name: String, id: String?): MusicCredit = MusicCredit(name,
+    id?.takeIf { it.isNotBlank() }?.let { MusicDestination.Detail(MusicKind.ARTIST, it) })
+
+/** Combine supplied artist destinations for display without changing stored performer credits. */
+internal fun artistCredits(credits: List<MusicCredit>, owner: AlbumArtist?): List<MusicCredit> {
+    val ownerCredit = owner?.let { artistCredit(it.name, it.id) }
+    val hasLinkedOwner = ownerCredit != null && credits.any { it.destination == ownerCredit.destination }
+    val seen = mutableSetOf<MusicDestination>()
+    return buildList {
+        for (credit in credits) {
+            val display = when {
+                ownerCredit != null && credit.destination == null && credit.label == ownerCredit.label -> {
+                    if (hasLinkedOwner) continue
+                    ownerCredit
+                }
+                credit.destination != null && credit.label.isBlank() -> {
+                    val label = ownerCredit?.takeIf { it.destination == credit.destination }?.label ?: "Unknown artist"
+                    credit.copy(label = label)
+                }
+                else -> credit
+            }
+            if (display.destination == null || seen.add(display.destination)) add(display)
+        }
+        if (ownerCredit != null && ownerCredit.destination !in seen) add(ownerCredit)
+    }
 }
 
 internal fun albumCredit(name: String, id: String, fallbackLabel: String = "Album"): MusicCredit? = when {

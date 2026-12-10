@@ -33,7 +33,6 @@ import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.TrackCoverPreference
-import dev.spofify.mobile.feature.library.albumArtistAction
 import dev.spofify.mobile.feature.library.artistCredits
 
 private data class DevicesView(
@@ -132,9 +131,11 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
     }
 }
 
+private const val REPEATED_CURRENT_TRACK = "Same song as the current track"
+
 private data class QueueView(
     val ready: Boolean, val canLoadTrack: Boolean, val tracks: List<PlaybackTrack>, val position: Int,
-    val context: PlaybackGestureContext, val stateVersion: Long?, val currentTrack: CurrentTrackCue?,
+    val context: PlaybackGestureContext, val stateVersion: Long?,
     val currentCover: TrackCoverPreference.Installed,
 )
 
@@ -142,7 +143,7 @@ private data class QueueView(
 internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate: NavigateMusic, onDismiss: () -> Unit) {
     val state = controller.observeState().project {
         QueueView(it.ready, it.canLoadTrack, it.queue?.queue.orEmpty(), it.queue?.position ?: -1,
-            it.gestureContext, it.view.snapshot?.stateVersion, it.currentTrackCue, it.playingCover)
+            it.gestureContext, it.view.snapshot?.stateVersion, it.playingCover)
     }.value
     val ready = state.ready
     val upcoming = remember(state.tracks, state.position) { state.tracks.drop((state.position + 1).coerceAtLeast(0)) }
@@ -159,8 +160,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             item("heading") { Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading("Queue") } }
             state.tracks.getOrNull(state.position)?.let { current -> item("current") {
                 Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Current song") }
-                QueueTrack(current, loader, onNavigate, cue = state.currentTrack?.queueRow(current.key) ?: TrackRowCue.NONE,
-                    cover = state.currentCover)
+                QueueTrack(current, loader, onNavigate, currentEntry = true, cover = state.currentCover)
             } }
             item("up-next") { Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Up next") } }
             itemsIndexed(upcoming, key = { _, track -> track.key }) { _, track ->
@@ -173,7 +173,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                         modifier = Modifier.padding(horizontal = 20.dp),
                         onLeft = if (ready && editable(track.key)) ({ if (current()) controller.remove(track.key) }) else null,
                         slideOutOnLeft = true) {
-                        QueueTrack(track, loader, onNavigate, target = target,
+                        QueueTrack(track, loader, onNavigate, currentEntry = false, target = target,
                             onMore = if (editable(track.key)) ({ actions = track.key }) else null,
                             gutter = 0.dp, cover = TrackCoverPreference.Retained(state.currentCover.downloadOnly))
                     }
@@ -187,7 +187,8 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
     if (selected != null) SpofifySheet({ actions = null }) {
         val index = upcoming.indexOfFirst { it.key == selected.key }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
-            SheetHeading(selected.name)
+            val cue = currentTrackCue(MusicKind.TRACK, selected.id)
+            SheetHeading(selected.name, Modifier.trackRowCue(cue, REPEATED_CURRENT_TRACK), cue.titleColor())
             SheetAction("Move up", SpofifyGlyph.Up, ready && index > 0 && upcoming.getOrNull(index - 2)?.let { editable(it.key) } != false) {
                 actions = null
                 if (current()) controller.moveUpcoming(selected.key, upcoming.getOrNull(index - 2)?.key)
@@ -204,9 +205,10 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                 actions = null
                 if (current()) controller.remove(selected.key)
             }
-            albumArtistAction(selected.albumArtist, selected.artistCredits())?.let { owner ->
-                SheetGroup("Go to")
-                CreditSheetAction(owner, SpofifyGlyph.Artist) { actions = null; onNavigate(it) }
+            val artists = selected.artistCredits().filter { it.destination != null }
+            if (artists.isNotEmpty()) SheetGroup("Go to")
+            artists.forEach { credit ->
+                CreditSheetAction(credit, SpofifyGlyph.Artist) { actions = null; onNavigate(it) }
             }
         }
     }
@@ -217,18 +219,20 @@ private fun QueueTrack(
     track: PlaybackTrack,
     loader: ImageLoader,
     onNavigate: NavigateMusic,
+    currentEntry: Boolean,
     target: Modifier = Modifier,
     onMore: (() -> Unit)? = null,
     gutter: Dp = 20.dp,
-    cue: TrackRowCue = TrackRowCue.NONE,
     cover: TrackCoverPreference? = null,
 ) {
+    val cue = currentTrackCue(MusicKind.TRACK, track.id)
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 70.dp).then(target)
-                .trackRowCue(cue).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                .trackRowCue(cue, if (currentEntry) null else REPEATED_CURRENT_TRACK).padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                MusicArtwork(MusicKind.TRACK, track.id, loader, cue = cue, cover = cover)
+                MusicArtwork(MusicKind.TRACK, track.id, loader, cue = if (currentEntry) cue else TrackRowCue.NONE, cover = cover)
                 Column(Modifier.weight(1f)) {
                     Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                         style = MaterialTheme.typography.bodyLarge.copy(

@@ -15,21 +15,26 @@ class MusicCreditsTest {
             credits.map { it.destination })
         assertNull(artistCredit("", "").destination)
         assertEquals(MusicCredit("Unknown artist", MusicDestination.Detail(MusicKind.ARTIST, "catalog-id")),
-            artistCredit("", "catalog-id"))
+            artistCredits(listOf(artistCredit("", "catalog-id")), null).single())
         val name = "Name & ゲスト / ?\n" + "🎶".repeat(205)
         assertEquals(MusicCredit(name, null), artistCredit(name, null))
         assertEquals(MusicCredit(name, null), artistCredit(name, " "))
     }
 
-    @Test fun albumArtistOnlyDuplicatesAnExactActionableIdAndLabelsCollisions() {
+    @Test fun ownerSuppliesOnePlainArtistLinkWithoutDroppingGuestsOrMergingDistinctArtists() {
         val owner = AlbumArtist("owner", "Shared")
-        val credits = listOf(Artist("", "Shared"), Artist("other", "Shared")).map(Artist::musicCredit)
-        val destination = MusicDestination.Detail(MusicKind.ARTIST, owner.id)
-        assertEquals(MusicCredit("Shared · Album artist", destination), albumArtistAction(owner, credits))
-        assertNull(credits.first().destination)
-        assertEquals(MusicCredit("Shared", destination), albumArtistAction(owner, emptyList()))
-        assertNull(albumArtistAction(owner, credits + artistCredit("Alias", owner.id)))
-        assertNull(albumArtistAction(null, credits))
+        val linkedOwner = artistCredit(owner.name, owner.id)
+        val sameName = artistCredit("Shared", "other")
+        val guest = artistCredit("Guest", null)
+        val nameOnly = artistCredit("Shared", null)
+        assertEquals(listOf(linkedOwner, sameName, guest), artistCredits(listOf(nameOnly, sameName, guest), owner))
+        assertEquals(listOf(linkedOwner), artistCredits(emptyList(), owner))
+        assertEquals(listOf(guest, linkedOwner), artistCredits(listOf(guest), owner))
+        val alias = artistCredit("Alias", owner.id)
+        assertEquals(listOf(alias), artistCredits(listOf(alias, linkedOwner), owner))
+        assertEquals(listOf(guest, alias), artistCredits(listOf(nameOnly, guest, alias), owner))
+        assertEquals(listOf(linkedOwner, sameName), artistCredits(listOf(artistCredit(" ", owner.id), sameName), owner))
+        assertEquals(listOf(nameOnly, guest), artistCredits(listOf(nameOnly, guest), null))
     }
 
     @Test fun albumCreditUsesKnownIdsWithoutInventingActionsForMissingMetadata() {

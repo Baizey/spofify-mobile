@@ -68,7 +68,8 @@ private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic, onDis
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (track.artists.isNotEmpty()) MusicCredits(track.artistCredits(), onNavigate,
+            val credits = track.artistCredits()
+            if (credits.isNotEmpty()) MusicCredits(credits, onNavigate,
                 maxLines = 1, style = MaterialTheme.typography.bodyMedium)
         }
     }

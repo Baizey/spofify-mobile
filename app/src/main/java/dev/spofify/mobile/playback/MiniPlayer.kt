@@ -149,11 +149,11 @@ private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Mo
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (LocalDensity.current.fontScale < 1.5f) MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.size(40.dp),
-            cover = cover)
+            cue = TrackRowCue.NONE, cover = cover)
         Column(Modifier.weight(1f)) {
             Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.9.sp, lineHeight = 16.77.sp, fontWeight = FontWeight.SemiBold))
-            val credits = remember(track.artists) { track.artistCredits() }
+            val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
             MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp), maxLines = 1,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.95.sp, lineHeight = 15.33.sp))
         }

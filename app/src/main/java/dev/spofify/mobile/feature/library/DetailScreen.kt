@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
-import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackContext
@@ -52,7 +51,6 @@ internal fun DetailScreen(
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
     val player = playback?.observe()
     val ready = player?.canLoadTrack == true
-    val currentTrack = player?.currentTrackCue
     var menuItem by remember(model) { mutableStateOf<MusicItem?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
     val item = state.item
@@ -117,7 +115,6 @@ internal fun DetailScreen(
                     onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context) } }) else null,
                     trackNumber = index + 1,
                     reservePopularity = true,
-                    currentTrack = currentTrack,
                     onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
                 ) { playRow(row) }
             }
@@ -154,8 +151,7 @@ internal fun DetailScreen(
                 }
                 if (isTrack) {
                     // Detail headers also open this local More sheet; the root row sheet cannot handle those.
-                    val credits = selected.artists.map(Artist::musicCredit)
-                    val artists = credits.filter { it.destination != null } + listOfNotNull(albumArtistAction(selected.albumArtist, credits))
+                    val artists = selected.artistCredits().filter { it.destination != null }
                     val album = albumCredit(selected.albumName, selected.albumId)
                     if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
                     artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
@@ -173,14 +169,12 @@ private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: Navi
         verticalAlignment = if (largeText) Alignment.Top else Alignment.CenterVertically) {
         MusicArtwork(item, loader, Modifier.size(if (largeText) 52.dp else 76.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.name.ifBlank { "Unknown title" }, style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)),
-                modifier = Modifier.semantics { heading() })
+            MusicItemHeading(item.kind, item.id, item.name.ifBlank { "Unknown title" },
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
             if (item.kind != MusicKind.ARTIST) {
-                item.artists.forEach { artist ->
+                item.artistCredits().forEach { credit ->
                     val creditStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.6.sp, lineHeight = 17.01.sp)
-                    val credit = artist.musicCredit().let { it.copy(label = it.label.ifBlank { "Unknown artist" }) }
-                    MusicCreditLabel(credit, onNavigate,
+                    MusicCreditLabel(credit.copy(label = credit.label.ifBlank { "Unknown artist" }), onNavigate,
                         if (credit.destination != null) Modifier.heightIn(min = 48.dp) else Modifier,
                         style = creditStyle, contentModifier = Modifier.padding(vertical = 8.dp))
                 }
@@ -208,10 +202,11 @@ private fun DetailSongMenuHeading(item: MusicItem, loader: ImageLoader, onNaviga
         horizontalArrangement = Arrangement.spacedBy(15.dp)) {
         MusicArtwork(item, loader, Modifier.size(48.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.name.ifBlank { "Unknown title" }, style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
-            if (item.artists.isNotEmpty()) {
-                MusicCredits(item.artists.map(Artist::musicCredit), onNavigate, Modifier.padding(top = 3.dp),
+            MusicItemHeading(item.kind, item.id, item.name.ifBlank { "Unknown title" },
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
+            val credits = item.artistCredits()
+            if (credits.isNotEmpty()) {
+                MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp))
             }
         }

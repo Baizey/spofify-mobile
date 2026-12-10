@@ -88,7 +88,7 @@ class MobileRowCreditsGoFixtureTest {
                     val credits = item.artists.map(Artist::musicCredit)
                     assertEquals(expectedManual, credits)
                     assertEquals(AlbumArtist(owner, ownerName), item.albumArtist)
-                    assertEquals(MusicCredit("$ownerName · Album artist", manualDestination), albumArtistAction(item.albumArtist, credits))
+                    assertEquals(listOf(MusicCredit(ownerName, manualDestination), MusicCredit(guest, null)), item.artistCredits())
                     val albumDestination = MusicDestination.Detail(MusicKind.ALBUM, ownerAlbum)
                     assertEquals(albumDestination, albumCredit(item.albumName, item.albumId)?.destination)
                     assertEquals(item.albumName, library.detail(albumDestination.kind, albumDestination.id).name)
@@ -98,7 +98,7 @@ class MobileRowCreditsGoFixtureTest {
                     val credits = item.artists.map(Artist::musicCredit)
                     assertEquals(expectedLinked, credits)
                     assertEquals(AlbumArtist(linkedArtist, linkedName), item.albumArtist)
-                    assertNull(albumArtistAction(item.albumArtist, credits))
+                    assertEquals(expectedLinked, item.artistCredits())
                     assertEquals(linkedAlbum, item.albumId)
                 }
                 for ((destination, name, albumId) in listOf(
