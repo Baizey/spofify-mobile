@@ -148,9 +148,11 @@ class AccountChannel(
     /** Player-looper checks for actions; a published fact may outlive native media by a frame. */
     fun liveLocalDecodedDurationSeconds(): Double? = view.value.snapshot?.state?.let(::displayAudio)?.decodedDuration()
 
-    /** Sample duration and recording together; null matches only a prepared unversioned source. */
-    fun liveLocalDurationFor(recording: MusicRecording?): Double? =
-        view.value.snapshot?.state?.let(::displayAudio)?.takeIf { it.localRecording == recording }?.decodedDuration()
+    /** Null matches only a prepared unversioned source, not a missing or retired decoder. */
+    private fun liveLocalAudioFor(recording: MusicRecording?): AudioFacts? =
+        view.value.snapshot?.state?.let(::displayAudio)?.takeIf { it.localRecording == recording }
+    fun matchesLiveLocalRecording(recording: MusicRecording?): Boolean = liveLocalAudioFor(recording) != null
+    fun liveLocalDurationFor(recording: MusicRecording?): Double? = liveLocalAudioFor(recording)?.decodedDuration()
 
     private fun displayAudio(q: PlaybackQueueState): AudioFacts? {
         if (!current() || !localAuthority || superseded) return null

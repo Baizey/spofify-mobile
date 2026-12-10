@@ -18,8 +18,7 @@ internal fun TrackContentState.loudnessLabel(trackId: String, binding: String, d
 }
 
 internal fun PlayerPresentation.currentLoudnessLabel(content: TrackContentState): String? {
-    val selection = if (content.recording == null) sharedTrackSelection() ?: return null
-        else trackSelection()?.takeIf { ready && view.localOutput && view.localRecording == content.recording } ?: return null
+    val selection = sharedTrackSelection() ?: return null
     // v3 has no remote decoded-duration fact. For the shared local owner, never
     // fall back to metadata: this fact is already scoped to the prepared visit.
     val duration = if (view.localOutput) view.localDecodedDurationSeconds ?: return null else selection.track.duration

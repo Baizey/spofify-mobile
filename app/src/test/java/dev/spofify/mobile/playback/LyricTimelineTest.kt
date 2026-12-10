@@ -175,6 +175,11 @@ class LyricTimelineTest {
             // The composited/published snapshot still shows 2s; dispatch reads the actual binding.
             assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
             assertFalse(app.lyricSeek(target, content, activate = true))
+            val waveform = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture",
+                durationSeconds = app.presentation.duration, bins = listOf(0))
+            val held = app.presentation.seekFrame(content.copy(waveform = waveform)).drag(null, 1.25f)
+            assertEquals(SeekSource.Waveform(null), held.source)
+            assertEquals(SeekSource.Ordinary, app.presentation.seekFrame(content).source)
             val recording = MusicRecording("sha", "newly-installed")
             nativeFacts = prepared.copy(localRecording = recording)
             // Same occurrence and valid, NONNULL live lyrics, but their unversioned decoder was replaced.
@@ -182,8 +187,17 @@ class LyricTimelineTest {
             assertNotNull(content.lyrics)
             assertFalse(app.lyricSeek(target, content, activate = false))
             assertFalse(app.lyricSeek(target, content, activate = true))
-            assertFalse(app.seek(app.presentation.gestureContext, 1.25, recording.copy(instance = "retired")))
-            assertNull(target.secondsIfCurrent(app.presentation.copy(view = app.presentation.view.copy(localRecording = recording)), content))
+            // Model a held release before recomposition, and another pointer move after a new frame.
+            assertFalse(app.seek(app.presentation.gestureContext, held.seconds.toDouble(), held.source))
+            val installed = app.presentation.copy(view = app.presentation.view.copy(localRecording = recording))
+            val generic = installed.seekFrame(content)
+            assertEquals(SeekSource.RecordedSlider(recording), generic.source)
+            assertEquals(held, generic.drag(held, 1.75f))
+            val heldGeneric = generic.drag(null, 1.25f)
+            nativeFacts = prepared.copy(localRecording = recording.copy(instance = "replacement"))
+            assertFalse(app.seek(app.presentation.gestureContext, heldGeneric.seconds.toDouble(), heldGeneric.source))
+            assertFalse(app.seek(app.presentation.gestureContext, 1.25, SeekSource.Waveform(recording)))
+            assertNull(target.secondsIfCurrent(installed, content))
             nativeFacts = prepared
             assertTrue(commands.isEmpty())
             assertTrue(app.lyricSeek(target, content, activate = true))

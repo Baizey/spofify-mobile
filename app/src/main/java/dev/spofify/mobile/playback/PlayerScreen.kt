@@ -177,8 +177,8 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { seconds, recording ->
-                            controller.seek(seekContext, seconds, recording)
+                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { seconds, source ->
+                            controller.seek(seekContext, seconds, source)
                         }
                         FullPlayerTransport(playback, controller)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

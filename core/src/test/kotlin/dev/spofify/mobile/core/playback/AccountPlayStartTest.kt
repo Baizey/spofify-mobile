@@ -1,5 +1,6 @@
 package dev.spofify.mobile.core.playback
 
+import dev.spofify.mobile.core.cache.MusicRecording
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -68,6 +69,28 @@ class AccountPlayStartTest {
         assertEquals("go-visit", f.reports.last().getValue("observation").jsonObject.string("occurrence"))
         assertEquals(1, f.audio.arms)
         assertTrue(trial.authorized())
+    }
+
+    @Test fun adoptedCacheTrialExposesOnlyItsConfirmedRecordingAndDecoderClock() = runTest {
+        val f = Rig(this)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("song", "selected"), playlist))
+        runCurrent()
+        val trial = f.audio.starts.single()
+        val recording = MusicRecording("a".repeat(64), "cached")
+        f.audio.latest = f.audio.latest.copy(elapsed = 0.75, localRecording = recording)
+        assertNull(f.view.localRecording)
+        assertNull(f.channel.liveLocalDurationFor(recording))
+
+        f.echo(f.command, listOf(selected, duplicate, tail))
+        assertEquals(1, f.audio.starts.size)
+        assertNotEquals("go-visit", trial.binding.eventId)
+        assertEquals(recording, f.view.localRecording)
+        assertEquals(0.75, f.view.localDecodedElapsedSeconds!!, 0.0)
+        assertEquals(42.0, f.channel.liveLocalDurationFor(recording)!!, 0.0)
+        assertNull(f.channel.liveLocalDurationFor(recording.copy(instance = "replacement")))
+
+        f.audio.latest = f.audio.latest.copy(isBuffering = true)
+        assertNull(f.channel.liveLocalDurationFor(recording))
     }
 
     @Test fun timeoutRejectionCancelDemotionAndDetachRevokeTrialBeforeALateEcho() = runTest {

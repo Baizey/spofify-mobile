@@ -113,10 +113,22 @@ class OfflineTrackContentGoFixtureTest {
                         assertEquals(owner, MusicOwner(coldIdentity.origin, coldIdentity.accountId))
                         assertNull(cold.onlineGrant.value)
                         val reopened = MusicBlobStore(path)
+                        val coldRepo = OfflinePlaylistRepository(reopened, owner, { error("No manifest request offline") },
+                            { error("No preparation offline") }, { error("No transfer offline") })
+                        val savedManifest = requireNotNull(coldRepo.select(playlist))
+                        assertEquals(manifest, savedManifest)
+                        assertEquals(OfflinePlaylistKind.MANUAL, savedManifest.collection.playlistKind)
+                        val collection = savedManifest.collection
+                        val context = PlaybackContext("playlist", playlist, collection.name, collection.revision)
+                        val savedRows = savedManifest.items.map { row ->
+                            PlaybackTrack(row.track.id, row.track.name, emptyList(), "", "", 1.0, 0, 0, "", entryId = row.occurrenceId)
+                        }
+                        assertNotEquals(savedRows[0].entryId, savedRows[1].entryId)
                         val library = object : LocalPlaybackLibrary {
                             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
-                                val row = manifest.items.firstOrNull { it.track.id == track?.id } ?: return null
-                                return LocalPlaybackRows(listOf(PlaybackTrack(row.track.id, row.track.name, emptyList(), "", "", 1.0, 0, 0, "")))
+                                if (context?.kind != "playlist" || context.id != playlist || track?.entryId == null) return null
+                                val selected = savedRows.indexOfFirst { it.id == track.id && it.entryId == track.entryId }
+                                return if (selected < 0) null else LocalPlaybackRows(savedRows, selected)
                             }
                             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) =
                                 reopened.pin(SongKey(owner, track.id), downloadOnly = true, current = isAuthorized)?.use { true } ?: false
@@ -148,11 +160,13 @@ class OfflineTrackContentGoFixtureTest {
                             AccountChannel(cold.playbackTransport(coldIdentity), audio, scope,
                                 current = { cold.isCurrent(coldIdentity) }, library = library).also {
                                 it.setOffline(true)
-                                assertTrue(it.playOrderedTrack(id, listOf(id, id, plain)))
+                                assertTrue(it.playTrack(PlaybackTrackReference(id, entryId = savedRows[0].entryId), context))
                             }
                         }
                         try {
                             val first = channel.state.first { it.localRecording == saved && it.isPlaying }
+                            assertEquals(savedRows.map { it.entryId }, first.queue.map { it.entryId })
+                            assertEquals(savedRows[0].entryId, first.current?.entryId)
                             val firstVisit = first.snapshot!!.state.occurrence!!.eventId
                             val clock = PlayerPresentation(first).savedLyricClock(saved)!!
                             assertEquals(1000L, clock.throughMs)
@@ -160,10 +174,10 @@ class OfflineTrackContentGoFixtureTest {
                             withContext(looper) { channel.next() }
                             val repeated = channel.state.first { it.localRecording == saved && it.isPlaying && it.snapshot?.state?.occurrence?.eventId != firstVisit }
                             assertEquals(id, repeated.current?.id)
+                            assertEquals(savedRows[1].entryId, repeated.current?.entryId)
                             assertEquals(0, calls.get())
                         } finally { withContext(looper) { channel.close() } }
 
-                        val coldRepo = OfflinePlaylistRepository(reopened, owner, { error("No manifest needed") }, { replacement }) { online.versionedAudio(identity, it) }
                         assertTrue(coldRepo.remove(playlist, 3) { true })
                         assertTrue(reopened.removeDownload(key, 3) { it(); true })
                         reopened.download(key, "Replacement", 3, { true }, { replacement }, { it(); true }) { media, consume ->

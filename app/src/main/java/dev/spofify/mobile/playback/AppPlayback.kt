@@ -37,12 +37,27 @@ internal class AppPlayback(val controller: AccountChannel,
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
-    fun seek(expected: PlaybackGestureContext, seconds: Double, recording: MusicRecording? = null): Boolean {
+    fun seek(expected: PlaybackGestureContext, seconds: Double, source: SeekSource = SeekSource.Ordinary): Boolean {
         val currentPresentation = presentation
         if (!current() || currentPresentation.gestureContext != expected || !currentPresentation.ready) return false
-        val target = if (recording == null) seconds else {
-            val duration = controller.liveLocalDurationFor(recording) ?: return false
-            seconds.coerceIn(0.0, currentPresentation.savedSeekLimit(duration))
+        val local = currentPresentation.view.localOutput
+        val target = when (source) {
+            SeekSource.Ordinary -> seconds
+            is SeekSource.RecordedSlider -> {
+                if (!local || !controller.matchesLiveLocalRecording(source.recording)) return false
+                seconds
+            }
+            is SeekSource.Waveform -> {
+                val recording = source.recording
+                if (recording == null) {
+                    if (local && !controller.matchesLiveLocalRecording(null)) return false
+                    seconds // A remote waveform remains scoped by the shared output/occurrence.
+                } else {
+                    if (!local) return false
+                    val duration = controller.liveLocalDurationFor(recording) ?: return false
+                    seconds.coerceIn(0.0, currentPresentation.savedSeekLimit(duration))
+                }
+            }
         }
         return dispatch { seek(target) } == true
     }
@@ -79,6 +94,12 @@ internal class AppPlayback(val controller: AccountChannel,
 @Composable
 internal fun <T, R> State<T>.project(select: (T) -> R): State<R> = remember(this, select) {
     derivedStateOf(structuralEqualityPolicy()) { select(value) }
+}
+
+internal sealed interface SeekSource {
+    data object Ordinary : SeekSource
+    data class Waveform(val recording: MusicRecording?) : SeekSource
+    data class RecordedSlider(val recording: MusicRecording) : SeekSource
 }
 
 internal data class PlaybackGestureContext(

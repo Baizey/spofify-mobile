@@ -12,17 +12,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.feature.library.duration
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean, val waveform: TrackWaveform?,
-    val recording: MusicRecording? = null, val seekLimit: Double = duration) {
-    val axisEnd: Float get() = if (recording != null) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
-    fun previewAt(seconds: Float): Float = if (recording == null) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
+    val source: SeekSource, val seekLimit: Double = duration) {
+    private val savedWaveform get() = (source as? SeekSource.Waveform)?.recording != null
+    val axisEnd: Float get() = if (savedWaveform) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
+    fun previewAt(seconds: Float): Float = if (!savedWaveform) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
+
+    /** Keep the originating authority until release, even if a new slider frame renders mid-drag. */
+    fun drag(previous: SeekDrag?, seconds: Float): SeekDrag = if (previous != null && previous.source != source) previous
+        else SeekDrag(previewAt(seconds), source)
 }
+
+internal data class SeekDrag(val seconds: Float, val source: SeekSource)
 
 internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame {
     val recording = content.recording
@@ -30,24 +36,32 @@ internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame
         val clock = savedPlaybackClock(recording)
         val waveform = clock?.let { content.waveformForDuration(it.duration) }
         if (clock != null && waveform != null)
-            return SeekFrame(clock.elapsed, clock.duration, ready, waveform, recording, savedSeekLimit(clock.duration))
+            return SeekFrame(clock.elapsed, clock.duration, ready, waveform, SeekSource.Waveform(recording), savedSeekLimit(clock.duration))
     }
-    return SeekFrame(elapsed, duration, ready, if (recording == null && view.localRecording == null)
-        content.waveformForDuration(duration) else null)
+    val localRecording = view.localRecording
+    val liveWaveform = if (recording == null && localRecording == null) content.waveformForDuration(duration) else null
+    val source = when {
+        liveWaveform != null -> SeekSource.Waveform(null)
+        localRecording != null -> SeekSource.RecordedSlider(localRecording)
+        else -> SeekSource.Ordinary
+    }
+    return SeekFrame(elapsed, duration, ready, liveWaveform, source)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaybackSeek(
     playback: State<PlayerPresentation>, binding: PlaybackGestureContext, content: State<TrackContentState>,
-    preferredStyle: SeekbarStyle, onSeek: (Double, MusicRecording?) -> Unit,
+    preferredStyle: SeekbarStyle, onSeek: (Double, SeekSource) -> Unit,
 ) {
-    val state by playback.project { it.seekFrame(content.value) }
+    // Capture the rendered frame rather than reading a newer projection in a gesture callback.
+    val state = playback.project { it.seekFrame(content.value) }.value
     val seconds = state.elapsed
     val total = state.duration
     val waveform = state.waveform
     key(binding) {
-        var preview by remember(state.recording) { mutableStateOf<Float?>(null) }
+        var drag by remember { mutableStateOf<SeekDrag?>(null) }
+        val preview = drag?.takeIf { it.source == state.source }?.seconds
         var focused by remember { mutableStateOf(false) }
         val value = (preview ?: seconds.toFloat()).coerceIn(0f, state.axisEnd)
         val enabled = state.ready && total > 0
@@ -61,9 +75,13 @@ internal fun PlaybackSeek(
         }
         val style = if (waveform == null) SeekbarStyle.PLAIN else preferredStyle
         Column(Modifier.fillMaxWidth()) {
-            Slider(value, onValueChange = { preview = state.previewAt(it) }, enabled = enabled,
+            Slider(value, onValueChange = { drag = state.drag(drag, it) }, enabled = enabled,
                 valueRange = 0f..state.axisEnd,
-                onValueChangeFinished = { preview?.let { onSeek(it.toDouble(), state.recording) }; preview = null },
+                onValueChangeFinished = {
+                    val submitted = drag
+                    drag = null
+                    submitted?.let { onSeek(it.seconds.toDouble(), it.source) }
+                },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus }.semantics {
                     stateDescription = "${duration((value * 1000).toLong())} of ${duration((total * 1000).toLong())}"
                     contentDescription = if (style == SeekbarStyle.PLAIN) "Playback position" else "Waveform seek"

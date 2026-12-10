@@ -135,7 +135,11 @@ class OfflineCancellationTest {
             503 to OfflineFailure.UNAVAILABLE)
         for ((status, failure) in errors) {
             val f = fixture()
-            val code = if (status == 409) "SOURCE_UNAVAILABLE" else "FIXTURE_ERROR"
+            val code = when (status) {
+                404 -> "MEDIA_UNAVAILABLE"
+                409 -> "SOURCE_UNAVAILABLE"
+                else -> "FIXTURE_ERROR"
+            }
             f.transport.exchange = { FeatureResponse(status, """{"error":{"code":"$code","message":"text"}}""".toByteArray(), json, 300_001) }
             val result = runCatching { f.client.prepareBundle("one") }.exceptionOrNull()
             if (status == 401) assertTrue(result is CancellationException || (result as? OfflineException)?.failure == failure)

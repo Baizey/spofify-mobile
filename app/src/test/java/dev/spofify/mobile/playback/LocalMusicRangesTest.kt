@@ -62,8 +62,11 @@ class LocalMusicRangesTest {
             MusicSourceChoice({ pins++; store.pin(key, downloadOnly = false, current) })
         }.use { online ->
             online.open(installed.key, 0).use { first ->
+                val recording = requireNotNull(installed.localRecording)
+                assertEquals(sha, recording.sha256)
                 assertEquals(1, first.input.read())
                 online.open(installed.key, 2).use { assertEquals(3, it.input.read()) }
+                assertEquals(recording, installed.localRecording)
                 assertEquals(1, pins)
                 currentGrant = Any()
                 assertThrows(IOException::class.java) { first.input.read() }
