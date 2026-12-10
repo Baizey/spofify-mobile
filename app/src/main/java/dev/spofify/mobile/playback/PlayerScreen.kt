@@ -170,10 +170,7 @@ internal fun FullPlayer(
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 PlayerOutputButton(playback) { overlay = PlayerOverlay.Devices }
                             }
-                            // The optional measurement must not grow the controls or move Play.
-                            Box(Modifier.weight(3f).height(48.dp), contentAlignment = Alignment.Center) {
-                                TrackLoudness(playback, currentContent)
-                            }
+                            Spacer(Modifier.weight(3f))
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 IconButton({ overlay = PlayerOverlay.Queue }, Modifier.size(48.dp)) { SpofifyIcon(SpofifyGlyph.Queue, "See queue") }
                             }
