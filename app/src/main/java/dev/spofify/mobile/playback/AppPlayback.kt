@@ -35,8 +35,19 @@ internal class AppPlayback(val controller: AccountChannel,
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
-    fun seek(expected: PlaybackGestureContext, seconds: Double) {
-        if (presentation.gestureContext == expected && presentation.ready) seek(seconds)
+    fun seek(expected: PlaybackGestureContext, seconds: Double): Boolean {
+        val currentPresentation = presentation
+        return currentPresentation.gestureContext == expected && currentPresentation.ready && dispatch { seek(seconds) } == true
+    }
+
+    fun lyricSeek(target: LyricSeek, content: TrackContentState?, activate: Boolean): Boolean {
+        if (!current()) return false
+        val present = presentation
+        val live = if (present.view.localOutput) present.copy(view = present.view.copy(
+            localDecodedDurationSeconds = controller.liveLocalDecodedDurationSeconds(),
+        )) else present
+        val seconds = target.secondsIfCurrent(live, content) ?: return false
+        return !activate || seek(target.visit.context, seconds)
     }
     fun jump(key: Long) { dispatch { jump(key) } }
     fun remove(key: Long) { dispatch { remove(key) } }
@@ -76,7 +87,7 @@ internal data class CurrentTrackCue(val trackId: String, val queueKey: Long, val
 /** Queue intent and accepted observations are independent; intent never proves sound. */
 internal data class PlayerPresentation(val view: PlaybackView, private val localIndexReady: Boolean = true) {
     val queue get() = view.snapshot?.state
-    private val actual get() = view.playback?.takeIf {
+    internal val actual get() = view.playback?.takeIf {
         ready && it.hasReportedPlayback && it.outputVersion == view.snapshot?.outputVersion && it.eventId == queue?.occurrence?.eventId
     }
     val duration get() = (actual?.duration?.takeIf { it > 0.0 } ?: queue?.current?.duration ?: 0.0).coerceAtLeast(0.0)
@@ -93,4 +104,19 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
     val error get() = playbackFailureNotice(view.playback?.error)
     val gestureContext get() = PlaybackGestureContext(view.sessionId, view.connectionId, view.snapshot?.outputVersion,
         view.offline, view.localOutput, queue?.occurrence?.eventId, queue?.current?.key)
+
+    /** Source, output, and occurrence identity; independent of play/pause and clock samples. */
+    fun trackContentBinding(trackKey: Long): String =
+        "${view.sessionId}:${view.connectionId}:${view.established}:${view.snapshot?.outputVersion}:${view.snapshot?.selectedDeviceId}:" +
+            "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
+
+    /** Server content tied to a shared visit must not follow a retained private output. */
+    fun sharedTrackSelection(): PlayerTrackSelection? {
+        if (!onlineReady || view.isolatedOutput || view.transferPending || view.snapshot?.transfer != null) return null
+        val selection = trackSelection() ?: return null
+        val visit = queue?.occurrence ?: return null
+        return selection.takeIf {
+            visit.eventId.isNotBlank() && visit.key == it.track.key && visit.trackId == it.track.id
+        }
+    }
 }

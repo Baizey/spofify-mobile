@@ -45,11 +45,12 @@ internal fun handlePlaybackServiceLoss(
     restartLocalService: () -> Boolean,
     pauseNative: () -> Unit,
     reportLocalBlocked: () -> Unit,
+    preparingPlay: Boolean = false,
 ) {
     if (!view.localOutput) return
     // ExoPlayer can retain PWR after natural end. That is not pending sound or
     // a reason to launch an FGS that has nothing to promote into foreground.
-    val nativePlaybackPending = hasPendingNativePlayback(facts, localPlayWhenReady)
+    val nativePlaybackPending = hasPendingNativePlayback(facts, localPlayWhenReady, preparingPlay)
     if (!hasPlaybackAuthority) {
         if (nativePlaybackPending) pauseNative()
         return
@@ -57,8 +58,8 @@ internal fun handlePlaybackServiceLoss(
     if (nativePlaybackPending && !restartLocalService()) reportLocalBlocked()
 }
 
-internal fun hasPendingNativePlayback(facts: AudioFacts, localPlayWhenReady: Boolean): Boolean =
-    facts.isPlaying || localPlayWhenReady && !facts.ended
+internal fun hasPendingNativePlayback(facts: AudioFacts, localPlayWhenReady: Boolean, preparingPlay: Boolean = false): Boolean =
+    facts.isPlaying || !facts.ended && (localPlayWhenReady || preparingPlay)
 
 internal const val PLAYBACK_SERVICE_ADMISSION_TIMEOUT_MS = 5_000L
 

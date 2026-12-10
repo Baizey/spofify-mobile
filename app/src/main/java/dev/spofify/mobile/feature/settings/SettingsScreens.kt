@@ -28,6 +28,7 @@ internal fun SettingsScreen(
     onAccount: () -> Unit,
     onCredits: () -> Unit,
     playbackSetting: @Composable () -> Unit = {},
+    appearanceSetting: (@Composable () -> Unit)? = null,
     updates: @Composable () -> Unit = {},
 ) {
     val storageStatus by musicStorage.collectAsStateWithLifecycle()
@@ -42,6 +43,10 @@ internal fun SettingsScreen(
         SettingsLink("Account and server", identity.username, onAccount)
         SettingsGroup("Playback")
         playbackSetting()
+        if (appearanceSetting != null) {
+            SettingsGroup("Appearance")
+            appearanceSetting()
+        }
         SettingsGroup("Storage")
         modeSetting()
         SettingsLink("Music storage", musicStorageSummary(storageStatus), onCache)

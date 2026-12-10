@@ -1,0 +1,187 @@
+package dev.spofify.mobile.playback
+
+import dev.spofify.mobile.core.content.LyricLine
+import dev.spofify.mobile.core.content.LyricsState
+import dev.spofify.mobile.core.content.TrackLyrics
+import dev.spofify.mobile.core.playback.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LyricTimelineTest {
+    private val first = PlaybackTrack("track", "Night Drive", emptyList(), "", "", 42.0, 1, 1, "low")
+    private val second = first.copy(key = 2, order = 2)
+    private val lyrics = TrackLyrics("track", LyricsState.TIMED, "recording", "source",
+        lines = listOf(LyricLine(1250, "first"), LyricLine(1250, "second"), LyricLine(2300, ""), LyricLine(42000, "end")))
+
+    @Test fun timingUsesOnlyRealStartsAndAReportedDuration() {
+        val player = playback()
+        val visit = requireNotNull(player.lyricVisit())
+        val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
+        fun seek(index: Int, p: PlayerPresentation = player): Double? =
+            LyricSeek(visit, "track", 7, lyrics, index).secondsIfCurrent(p, content)
+
+        val local = playback(local = true, decoded = 1.5)
+        val localVisit = requireNotNull(local.lyricVisit())
+        val localContent = content.copy(binding = localVisit.binding)
+        val localTarget = LyricSeek(localVisit, "track", 7, lyrics, 0)
+        fun localSeek(p: PlayerPresentation = local): Double? = localTarget.secondsIfCurrent(p, localContent)
+        assertEquals(1.25, seek(1))
+        assertNull(seek(2)) // Clearing marker.
+        assertNull(seek(3)) // Exact-duration marker never seeks to EOF.
+        assertNull(seek(0, playback(reported = false)))
+        assertNull(seek(0, playback(duration = 0.0)))
+        assertEquals(1.25, seek(0, playback(duration = 41.0))) // Valid prefix survives an out-of-range final row.
+        assertNull(seek(3, playback(duration = 41.0)))
+        assertEquals(1.25, seek(0, playback(duration = 1.2504))) // Still strictly before the fractional endpoint.
+        assertNull(seek(0, playback(duration = 1.25)))
+        assertEquals(visit.context.occurrence, localVisit.context.occurrence)
+        assertNotEquals(visit.binding, localVisit.binding)
+        assertNull(seek(0, local))
+        assertNull(localTarget.secondsIfCurrent(local, content)) // Old output's content, even with a current target.
+        assertNull(localSeek(playback(local = true, decoded = 1.25)))
+        assertEquals(1.25, localSeek())
+        assertNull(localSeek(playback(duration = 1.25, local = true, decoded = 60.0)))
+        assertNull(localSeek(playback(local = true))) // No current decoder proof; no catalog fallback on owner.
+        assertNull(seek(0, playback(loading = true)))
+        assertNull(seek(0, player.copy(view = player.view.copy(isolatedOutput = true))))
+        assertNull(seek(0, player.copy(view = player.view.copy(transferPending = true))))
+        assertNull(seek(0, player.copy(view = player.view.copy(offline = true, localOutput = true))))
+        assertFalse(lyrics.copy(state = LyricsState.PLAIN).hasTimeline(42000))
+        assertFalse(lyrics.copy(lines = lyrics.lines.reversed()).hasTimeline(42000))
+        assertFalse(lyrics.copy(lines = listOf(LyricLine(-1, "invalid"))).hasTimeline(42000))
+        assertEquals(1, lyrics.currentLineIndex(1250, 42000)) // Last equal timestamp wins.
+        assertNull(lyrics.currentLineIndex(1249, 42000))
+    }
+
+    @Test fun fencesCurrentOccurrenceConnectionAndExactSourcePublication() {
+        val player = playback()
+        val visit = requireNotNull(player.lyricVisit())
+        val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
+        val seek = LyricSeek(visit, "track", 7, lyrics, 0)
+        assertEquals(1.25, seek.secondsIfCurrent(player, content))
+        assertNull(seek.secondsIfCurrent(playback(second, "visit-2"), content))
+        assertNull(seek.secondsIfCurrent(playback(second), content)) // Same track ID (even if occurrence label were reused).
+        assertNull(seek.secondsIfCurrent(playback(occurrence = "visit-2"), content))
+        assertNull(seek.secondsIfCurrent(player.copy(view = player.view.copy(established = 2)), content))
+        assertNull(seek.secondsIfCurrent(player.copy(view = player.view.copy(connectionId = "new")), content))
+        assertNull(seek.secondsIfCurrent(player, content.copy(binding = "other")))
+        assertNull(seek.secondsIfCurrent(player, content.copy(lyrics = lyrics.copy(sourceGeneration = "new"))))
+        assertNull(seek.secondsIfCurrent(player, content.copy(lyrics = lyrics.copy(recordingVersion = "new"))))
+        assertNull(seek.secondsIfCurrent(player, content.copy(loadingLyrics = true)))
+        assertNull(seek.secondsIfCurrent(player, content.copy(lyricsRead = 8)))
+        assertNull(seek.secondsIfCurrent(player, null))
+    }
+
+    @Test fun exactPausedSeekDispatchesOnceAndNeverStartsAudio() = runTest {
+        val frames = Channel<String>(Channel.UNLIMITED)
+        val commands = mutableListOf<JsonObject>()
+        val socket = object : PlaybackConnection {
+            override val isOpen get() = true
+            override val messages = frames.receiveAsFlow()
+            override fun send(text: String): Boolean {
+                val message = Json.parseToJsonElement(text).jsonObject
+                if (message["type"]?.jsonPrimitive?.content == "command") commands += message
+                return true
+            }
+            override fun close() { frames.close() }
+        }
+        val executions = mutableListOf<Pair<Double, Boolean>>()
+        var decoded = 2.0
+        var nativeFacts = AudioFacts()
+        var installNewBinding = true
+        val audio = object : AudioExecutor {
+            override val observations = emptyFlow<AudioObservation>()
+            override fun facts() = nativeFacts
+            override fun pause() { nativeFacts = nativeFacts.copy(isPlaying = false) }
+            override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("not used")
+            override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+                desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
+                if (!isAuthorized()) return AudioResult.REJECTED
+                executions += elapsed to desiredPlaying
+                if (installNewBinding) nativeFacts = AudioFacts(binding, elapsed, decoded, isPlaying = desiredPlaying)
+                return AudioResult.OK
+            }
+        }
+        val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, audio, backgroundScope)
+        var accountCurrent = true
+        val app = AppPlayback(channel) { accountCurrent }
+        try {
+            channel.connect("Phone", "phone")
+            frames.trySend(accountSnapshot("socket", true)).getOrThrow()
+            runCurrent()
+            // Ordinary pause revokes playback authority, but leaves exactly this prepared media.
+            frames.trySend("""{"type":"state","generation":1,"revision":2,
+                "delta":{"cursor":{"key":1,"occurrence":"visit","positionMs":0,"desiredPlaying":false}}}""").getOrThrow()
+            runCurrent()
+            assertFalse(app.presentation.wantsPause)
+            assertEquals(2.0, channel.liveLocalDecodedDurationSeconds())
+            val visit = requireNotNull(app.presentation.lyricVisit())
+            val content = TrackContentState("track", visit.binding, lyrics = lyrics, lyricsRead = 7)
+            val target = LyricSeek(visit, "track", 7, lyrics, 0)
+            assertFalse(app.lyricSeek(target, content.copy(lyricsRead = 8), activate = true))
+            accountCurrent = false
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            accountCurrent = true
+            assertTrue(app.lyricSeek(target, content, activate = false))
+            val prepared = nativeFacts
+            nativeFacts = nativeFacts.copy(duration = 1.25)
+            // The composited/published snapshot still shows 2s; dispatch reads the actual binding.
+            assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            nativeFacts = prepared
+            assertTrue(commands.isEmpty())
+            assertTrue(app.lyricSeek(target, content, activate = true))
+            val command = commands.single()
+            assertEquals(Json.parseToJsonElement("""{"type":"seek","positionMs":1250}"""), command["action"])
+            assertEquals(Json.parseToJsonElement("""{"sessionId":"room","generation":1,"revision":2,"occurrence":"visit","key":1}"""), command["basis"])
+            val execute = """{"type":"execute","generation":1,"revision":2,"command":$command}"""
+            repeat(2) { frames.trySend(execute).getOrThrow(); runCurrent() }
+            assertEquals(listOf(0.0 to true, 1.25 to false), executions)
+            assertFalse(app.presentation.wantsPause)
+            assertFalse(app.presentation.isPlaying)
+            assertEquals(1, commands.size)
+
+            // Same recording, same output generation, but another visit. A delayed decoder still
+            // reporting the old visit must not authorize even an otherwise valid current row.
+            installNewBinding = false
+            frames.trySend(accountSnapshot("socket", true, revision = 3, occurrence = "visit-2")).getOrThrow()
+            runCurrent()
+            val successor = requireNotNull(app.presentation.lyricVisit())
+            assertNotEquals(visit, successor)
+            assertEquals("visit", nativeFacts.binding?.eventId)
+            assertNull(channel.liveLocalDecodedDurationSeconds())
+            val newContent = content.copy(binding = successor.binding)
+            assertFalse(app.lyricSeek(target, content, activate = true))
+            assertFalse(app.lyricSeek(target.copy(visit = successor), newContent, activate = true))
+            assertEquals(1, commands.size)
+        } finally {
+            channel.close()
+        }
+    }
+
+    @Test fun followsByMeasuredRowHeightAndShowsLeadingTextForOversizeRows() {
+        assertEquals(0, lyricCenterOffset(rowOffset = 176, rowSize = 48, viewportSize = 400, edgePadding = 6))
+        assertEquals(12, lyricCenterOffset(rowOffset = 152, rowSize = 120, viewportSize = 400, edgePadding = 6))
+        assertEquals(14, lyricCenterOffset(rowOffset = 20, rowSize = 460, viewportSize = 400, edgePadding = 6))
+    }
+
+    private fun playback(track: PlaybackTrack = first, occurrence: String = "visit", duration: Double = 42.0,
+        reported: Boolean = true, loading: Boolean = false, local: Boolean = false, decoded: Double? = null): PlayerPresentation {
+        val status = PlaybackStatus(1, 1, 1, occurrence, reported, 1.5, 120.0, false, false, loading, "")
+        val q = PlaybackQueueState(queue = listOf(first.copy(duration = duration), second.copy(duration = duration)),
+            position = if (track.key == first.key) 0 else 1,
+            occurrence = PlaybackOccurrence(track.key, track.id, occurrence, 0.0, reported))
+        val snapshot = PlaybackSnapshot("room", 1, 1, q, status,
+            listOf(PlaybackDevice("remote", "Fixture", true, true)), "remote", "", null, 0)
+        return PlayerPresentation(PlaybackView(PlaybackConnectionState.READY, "room", "socket", "phone",
+            snapshot, status, localOutput = local, established = 1, localDecodedDurationSeconds = decoded))
+    }
+}

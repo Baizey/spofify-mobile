@@ -33,10 +33,9 @@ enum class SpofifyGlyph(
     ),
     Play("M8 5v14l11-7z", filled = true, strokeWidth = 0f),
     Pause("M8 5v14m8-14v14", strokeWidth = 4f),
-    Devices(
-        "M4 4h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" +
-            "M6 20h7M16.5 9h4a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-9a1.5 1.5 0 0 1 1.5-1.5z",
-    ),
+    DesktopOutput("M4 4h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 16v4m-5 0h10"),
+    MobileOutput("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"),
+    NeutralOutput("M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 8h.01M15 14a3 3 0 1 1-6 0a3 3 0 1 1 6 0z"),
     More(
         "M2 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +
             "M10 12a2 2 0 0 1 4 0a2 2 0 0 1-4 0z" +
@@ -61,6 +60,7 @@ enum class SpofifyGlyph(
     Copy("M8 3h13v13H8ZM3 8v13h13"),
     Edit("m4 16 12-12 4 4L8 20H4ZM14 6l4 4"),
     Trash("M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15"),
+    Back("M19 12H5m7-7-7 7 7 7"),
     Close("m6 6 12 12M18 6 6 18"),
     Lyrics("M9 5.5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1M12 18v3.5m-3.5 0h7"),
     Flame("M12 2c1 5 6 5 6 11a6 6 0 0 1-12 0c0-2 1-4 3-6 0 3 1 3 2 4 2-3 1-5 1-9Z"),

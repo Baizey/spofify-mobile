@@ -57,7 +57,9 @@ internal class OriginMediaTransport(
         cookie: String, hello: String, authority: FeatureAuthority, onHeaders: (Int, String?) -> Unit,
     ): PlaybackConnection {
         require(hello.utf8Size() <= SessionSocket.MAX_HELLO_BYTES)
-        val request = request(listOf("api", "me", "player", "socket"), cookie).build()
+        val request = request(listOf("api", "me", "player", "socket"), cookie)
+            .header("X-Spofify-Device-Kind", "mobile")
+            .header("Spofify-Playback-Start", "1").build()
         return upgrade(request, hello, authority, onHeaders)
     }
 

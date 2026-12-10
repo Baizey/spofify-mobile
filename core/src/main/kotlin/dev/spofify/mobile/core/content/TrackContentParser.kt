@@ -14,14 +14,14 @@ internal object TrackContentParser {
     private val utc = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z")
 
     fun waveform(bytes: ByteArray, requestedId: String): TrackWaveform = safely {
-        val root = document(bytes, 16 * 1024, setOf("version", "trackId", "state", "sourceGeneration",
-            "algorithmVersion", "productVersion", "frames", "sampleRate", "channels", "durationSeconds", "bins"))
+        val payload = setOf("frames", "sampleRate", "channels", "durationSeconds", "bins", "integratedLoudnessLufs")
+        val root = document(bytes, 16 * 1024, payload + setOf("version", "trackId", "state", "sourceGeneration",
+            "algorithmVersion", "productVersion"))
         require(root.long("version") == 1L && root.string("trackId") == validTrackId(requestedId))
         val state = enumValue<WaveformState>(root.string("state"))
         val source = opaque(root.string("sourceGeneration"), empty = state != WaveformState.READY)
         val product = root.optionalString("productVersion")?.let { opaque(it) }
         require(root.string("algorithmVersion") == ALGORITHM)
-        val payload = setOf("frames", "sampleRate", "channels", "durationSeconds", "bins")
         if (state != WaveformState.READY) {
             require(payload.none(root::containsKey))
             TrackWaveform(requestedId, state, source, product, ALGORITHM)
@@ -36,8 +36,11 @@ internal object TrackContentParser {
             require(duration.isFinite() && duration > 0 && abs(duration - computed) <= max(1e-9, computed * 1e-12))
             val bins = root.array("bins").map { value -> value.integer().also { require(it in 0..255) }.toInt() }
             require(bins.size == minOf(frames, 2048).toInt())
+            val loudness = if (root.containsKey("integratedLoudnessLufs")) {
+                root.number("integratedLoudnessLufs").also { require(it.isFinite() && it >= -70.0) }
+            } else null
             TrackWaveform(requestedId, state, source, product, ALGORITHM, frames, rate.toInt(),
-                channels.toInt(), duration, bins)
+                channels.toInt(), duration, bins, loudness)
         }
     }
 

@@ -1,0 +1,183 @@
+package dev.spofify.mobile.playback
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.core.content.TrackWaveform
+import dev.spofify.mobile.core.content.WaveformState
+import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.personal.captureSettledWindow
+import dev.spofify.mobile.feature.settings.SeekbarStyleSetting
+import dev.spofify.mobile.feature.settings.SettingsScreen
+import dev.spofify.mobile.storage.SeekbarPreferences
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class SeekbarStyleTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun settingsApplyLiveWithoutChangingThePlaybackTarget() {
+        val activity = compose.activity
+        val screenWidth = requireNotNull(InstrumentationRegistry.getArguments().getString("seekbarWidth")).toInt()
+        assertEquals(screenWidth, activity.resources.configuration.screenWidthDp)
+        val disk = activity.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        disk.edit(commit = true) { remove("seekbar_style") }
+        val preferences = SeekbarPreferences(activity)
+        assertEquals(SeekbarStyle.CAPSULE_BARS, preferences.style.value)
+        val duration = 100.0
+        val track = PlaybackTrack("test", "Synthetic test track", emptyList(), "", "", duration, 1, 0, "")
+        val queue = PlaybackQueueState(queue = listOf(track), position = 0, elapsed = 45.0, duration = duration)
+        val status = PlaybackStatus(1, 1, 0, "", false, queue.elapsed, duration, false, false, false, "")
+        val view = PlaybackView(connection = PlaybackConnectionState.READY, snapshot = PlaybackSnapshot(
+            "fixture", 1, 1, queue, status, emptyList(), "", "", null, 0,
+        ))
+        val playback = mutableStateOf(PlayerPresentation(view))
+        val waveform = TrackWaveform(track.id, WaveformState.READY, "fixture", "synthetic", "peak-u8-two-pass-v1-half-up",
+            frames = 4_800_000, sampleRate = 48_000, channels = 1, durationSeconds = duration,
+            bins = List(2048) { i ->
+                // Synthetic groups of peaks, a long quiet gap and an exact silent floor.
+                val phase = i / 2048.0
+                val cycle = (i % 512) / 512.0
+                val peak = (1 - kotlin.math.abs(2 * cycle - 1)).coerceAtLeast(.08)
+                if (phase in 0.29..0.43) 0 else (255 * peak * peak * (1 - phase / 3)).toInt()
+            })
+        val readyContent = TrackContentState(trackId = track.id, waveform = waveform)
+        val content = mutableStateOf(readyContent)
+        val calls = mutableListOf<Double>()
+        val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
+        var focusInk = 0
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            SpofifyTheme {
+                val style by preferences.style.collectAsStateWithLifecycle()
+                focusInk = MaterialTheme.colorScheme.tertiary.toArgb()
+                inputMode = LocalInputModeManager.current
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column {
+                        Column(Modifier.padding(horizontal = 20.dp)) {
+                            PlaybackSeek(playback, playback.value.gestureContext, content, style, calls::add)
+                        }
+                        SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1),
+                            storage, modeSetting = {},
+                            onCache = {}, onAccount = {}, onCredits = {}, appearanceSetting = { SeekbarStyleSetting(preferences) })
+                    }
+                }
+            }
+        }
+        val setProgress = SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)
+        val seek = compose.onNode(setProgress)
+        val bounds = seek.assertIsDisplayed().getUnclippedBoundsInRoot()
+        // Material exposes the measured 48 dp track inside the unchanged 56 dp layout slot.
+        assertEquals(48.dp, bounds.bottom - bounds.top)
+        assertTrue(bounds.right - bounds.left in (screenWidth - 40).dp..screenWidth.dp)
+        val position = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0:45 of 1:40")
+        val setting = compose.onNodeWithText("Seekbar style")
+        val labels = listOf("Plain", "Capsule bars", "Ribbon", "Threaded ribbon", "Intensity", "Sparse peaks")
+        fun option(label: String) = hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        val rendered = mutableSetOf<Int>()
+        compose.onNodeWithText("Appearance").assertIsDisplayed()
+        try {
+            labels.forEachIndexed { index, label ->
+                val style = SeekbarStyle.entries[index]
+                setting.performClick()
+                if (index == 0) {
+                    compose.onNode(option("Capsule bars") and isSelected()).assertIsDisplayed()
+                    labels.forEach { compose.onNode(option(it)).assertIsDisplayed() }
+                    save("seekbar-picker-${screenWidth}dp.png", captureSettledWindow())
+                }
+                compose.onNode(option(label)).performClick()
+                setting.assert(hasText(label))
+                compose.onAllNodes(setProgress).assertCountEquals(1)
+                seek.assert(position).assertContentDescriptionEquals(if (index == 0) "Playback position" else "Waveform seek")
+                assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+                assertEquals(style, SeekbarPreferences(activity).style.value)
+                val image = seek.captureToImage().asAndroidBitmap()
+                assertTrue("$label must render differently", rendered.add(image.fingerprint()))
+                save("seekbar-$index-${screenWidth}dp.png", image)
+            }
+            compose.runOnIdle { content.value = TrackContentState(loadingWaveform = true) }
+            seek.assertContentDescriptionEquals("Playback position").assert(position)
+            assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+            val fallback = seek.captureToImage().asAndroidBitmap().fingerprint()
+            compose.runOnIdle { preferences.select(SeekbarStyle.RIBBON) }
+            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
+            assertEquals(SeekbarStyle.RIBBON, SeekbarPreferences(activity).style.value)
+            compose.runOnIdle {
+                content.value = readyContent.copy(waveform = waveform.copy(durationSeconds = 120.0))
+            }
+            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
+            compose.runOnIdle { content.value = readyContent }
+            seek.assertContentDescriptionEquals("Waveform seek")
+
+            seek.performTouchInput {
+                down(Offset(width * .32f, centerY))
+                moveTo(Offset(width * .76f, centerY))
+            }
+            val preview = seek.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            assertNotEquals("0:45 of 1:40", preview)
+            compose.runOnIdle {
+                assertTrue(calls.isEmpty())
+                preferences.select(SeekbarStyle.THREADED_RIBBON)
+            }
+            seek.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, preview))
+            seek.performTouchInput { up() }.assert(position)
+            compose.runOnIdle { assertTrue(calls.single() in 74.0..78.0) }
+            seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(20f)) }
+            compose.runOnIdle { assertEquals(20.0, calls.last(), .01); assertEquals(2, calls.size) }
+
+            compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+            seek.requestFocus().assertIsFocused()
+            val focused = seek.captureToImage().asAndroidBitmap()
+            assertEquals(focusInk, focused.getPixel((focused.width * .45f).toInt(), focused.height / 2))
+            val left = focused.width / 6
+            assertTrue("focus colors the played envelope", (0 until focused.height).any { focused.getPixel(left, it) == focusInk })
+            save("seekbar-focus-${screenWidth}dp.png", focused)
+
+            compose.runOnIdle { playback.value = PlayerPresentation(view.copy(offline = true)) }
+            seek.assertIsNotEnabled().performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(2, calls.size); playback.value = PlayerPresentation(view.copy(offline = true, localOutput = true)) }
+            seek.assertIsEnabled()
+            disk.edit(commit = true) { putString("seekbar_style", "unknown-style") }
+            assertEquals(SeekbarStyle.CAPSULE_BARS, SeekbarPreferences(activity).style.value)
+        } finally {
+            disk.edit(commit = true) { remove("seekbar_style") }
+        }
+    }
+
+    private fun Bitmap.fingerprint(): Int = IntArray(width * height).also {
+        getPixels(it, 0, width, 0, 0, width, height)
+    }.contentHashCode()
+
+    private fun save(name: String, image: Bitmap) {
+        File(compose.activity.cacheDir, name).outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+}

@@ -55,8 +55,12 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
     private var manual = sessions.manualOffline.value
     private var maintenance: PlaybackSessionMaintenance? = null
     val view get() = target.value?.controller?.state?.value
-    fun ownsNativeAudio(facts: AudioFacts = audio.facts()): Boolean = audio.hasPlaybackAuthority() &&
-        facts.binding?.let { target.value?.controller?.matchesLocalAudio(it) } == true
+    fun confirmedNativeFacts(facts: AudioFacts): AudioFacts? {
+        if (!audio.hasPlaybackAuthority()) return null
+        val binding = facts.binding ?: return null
+        val event = target.value?.controller?.confirmedAudioEvent(binding) ?: return null
+        return facts.copy(binding = binding.copy(eventId = event))
+    }
 
     private val deviceId: String by lazy(::registeredDeviceId)
     @SuppressLint("HardwareIds")
@@ -89,7 +93,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
             override fun wallTimeMs() = System.currentTimeMillis()
         }, current, library = music.library, recordPlay = music.personal::recordLocal,
             canPlaySharedPlaylist = music.personal.replica::canPlaySharedPlaylist,
-            canRevalidateManualOccurrence = music.personal.replica::canRevalidateManualOccurrence)
+            canRevalidateManualOccurrence = music.personal.replica::canRevalidateManualOccurrence,
+            isStartGrantCurrent = { grant -> grant != null && sessions.onlineGrant.value === grant && !sessions.manualOffline.value })
         val selected = AppPlayback(controller, music.indexReady) { current() && mutable.value?.controller === controller }
         controller.setOffline(manual)
         music.personal.attach(controller)
@@ -132,7 +137,10 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         reconnect = exact?.let { owner ->
             PlaybackReconnect(scope, controller.state,
                 { !retired && sessions.isCurrent(identity) && !sessions.manualOffline.value && sessions.onlineGrant.value === owner },
-                { reconnectDiagnostic = ReconnectDiagnostic(); controller.connect("Phone", deviceId, owner) }, { stillCurrent ->
+                {
+                    reconnectDiagnostic = ReconnectDiagnostic()
+                    controller.connect(defaultOutputName(app.contentResolver), deviceId, owner)
+                }, { stillCurrent ->
                     if (stillCurrent()) {
                         val diagnostic = reconnectDiagnostic
                         Log.w("SpofifyPlayer", "Repeated playback connection failures: phase=${diagnostic.phase.name} " +

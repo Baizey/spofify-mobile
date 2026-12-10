@@ -354,6 +354,8 @@ class LibraryClientTest {
             assertEquals("fixture-csrf", admission.getHeader("X-CSRF-Token"))
             val upgrade = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals("/api/me/player/socket", upgrade.path)
+            assertEquals("mobile", upgrade.getHeader("X-Spofify-Device-Kind"))
+            assertEquals(null, admission.getHeader("X-Spofify-Device-Kind"))
             assertNull(upgrade.requestUrl!!.query)
             assertNull(upgrade.getHeader("Sec-WebSocket-Protocol"))
             assertEquals("13", upgrade.getHeader("Sec-WebSocket-Version"))

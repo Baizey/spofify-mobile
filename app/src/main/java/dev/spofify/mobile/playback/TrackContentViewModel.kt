@@ -20,6 +20,7 @@ data class TrackContentState(
     val loadingLyrics: Boolean = false,
     val waveformFailure: TrackContentFailure? = null,
     val lyricsFailure: TrackContentFailure? = null,
+    val lyricsRead: Long = 0,
 ) {
     val loading: Boolean get() = loadingWaveform || loadingLyrics
 
@@ -72,6 +73,9 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
         if (trackId != null) fetch()
     }
 
+    /** Action-time check against the live API owner, not the lifecycle-collected UI snapshot. */
+    internal fun liveLyrics(): TrackContentState? = mutable.value.takeIf { api.isCurrent && !retired }
+
     /** Explicit content re-read only. This never starts a fetching/import job. */
     fun refresh() {
         if (!api.isCurrent || retired) { retire(); return }
@@ -84,7 +88,7 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
         val token = ++generation
         val binding = mutable.value.binding
         mutable.value = mutable.value.copy(loadingWaveform = !local, loadingLyrics = !local,
-            waveformFailure = null, lyricsFailure = null)
+            waveformFailure = null, lyricsFailure = null, lyricsRead = token)
         waveformRequest = viewModelScope.launch {
             try {
                 if (!current(token, trackId, binding)) return@launch
