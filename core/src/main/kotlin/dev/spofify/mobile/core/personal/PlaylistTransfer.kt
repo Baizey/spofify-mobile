@@ -28,7 +28,7 @@ class PlaylistTransfer(val id: String, val version: Long) {
         }
         val expected = part.summary.trackCount
         val end = rows.size.toLong() + part.rows.size
-        require(end <= MAX_ROWS && when {
+        require(when {
             // No materialization: require the exact terminal status envelope, not a partial result.
             expected == null -> part.offset == 0 && end == 0L && !part.more
             part.more -> part.rows.isNotEmpty() && end < expected
@@ -47,7 +47,6 @@ class PlaylistTransfer(val id: String, val version: Long) {
     private companion object {
         val token = Regex("[0-9a-f]{64}")
         const val MAX_RESETS = 2
-        const val MAX_ROWS = 250_000L // The disk cache has its own serialized byte limit.
     }
 }
 
