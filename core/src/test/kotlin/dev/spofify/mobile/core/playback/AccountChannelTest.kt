@@ -557,6 +557,25 @@ class AccountChannelTest {
         assertTrue(f.socket.commands().isEmpty())
     }
 
+    @Test fun expiredLeaseRejoinsOnlyAfterTheServerConfirmsTheContinuingCursor() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val native = f.audio.starts.single()
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.0)
+        advanceTimeBy(251)
+        f.disconnect()
+        f.connect(); f.snapshot(generation = 3, revision = 2, cursor = first.copy(desiredPlaying = false), connection = "socket-2")
+        val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
+        assertTrue(f.view.isolatedOutput)
+        val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+        assertEquals(first.copy(positionMs = 7_000), cursor)
+        f.snapshot(generation = 3, revision = 3, cursor = cursor, connection = "socket-2")
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.localOutput)
+        assertEquals(listOf(native), f.audio.starts)
+        assertEquals(0, f.audio.pauses)
+    }
+
     @Test fun naturalAdvanceThroughDuplicateStartsImmediatelyAndEchoDoesNotRestart() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()

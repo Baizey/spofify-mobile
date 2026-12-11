@@ -36,6 +36,7 @@ class AccountChannel(
     private var superseded = false
     private var online = false
     private var retainedLocal = false
+    private var openingCursor: AccountCursor? = null
     @Volatile private var localAuthority = true
     private var deviceId = ""
     private var connectionId = ""
@@ -320,6 +321,7 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
+        openingCursor = null
         discardPlayStart(restore = false)
         pauseOnEcho = null
         retiredStarts.clear()
@@ -406,14 +408,24 @@ class AccountChannel(
         val localFailure = engine.state.value.error
         // A brief transport loss does not create a private visit. Rejoin only when the
         // room still recognizes this output and both traversals still describe the same work.
-        val reattached = !previouslyOnline && localAuthority && !interruptedByStart &&
-            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId &&
-            old.cursor.sameVisit(next.cursor) && local.cursor.sameVisit(next.cursor) && next.cursor.desiredPlaying &&
-            (local.cursor.desiredPlaying || localFailure == "connection") &&
-            local.queue == next.queue && local.repeat == next.repeat && local.shuffle == next.shuffle &&
+        val sameTraversal = local.queue == next.queue && local.repeat == next.repeat && local.shuffle == next.shuffle
+        val continuing = local.cursor.desiredPlaying || localFailure == "connection"
+        val sameOutput = !previouslyOnline && localAuthority && !interruptedByStart && sameTraversal && continuing &&
+            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId
+        val rebind = sameOutput && !generationChanged && next.cursor.desiredPlaying &&
+            old.cursor.sameVisit(next.cursor) && local.cursor.sameVisit(next.cursor) &&
             (old.cursor.positionMs == next.cursor.positionMs || local.cursor.positionMs == next.cursor.positionMs)
-        if (!previouslyOnline && localAuthority && !reattached &&
-            (local.cursor.desiredPlaying || localFailure == "connection")) retainedLocal = true
+        // Expiry checkpoints and pauses the room, then a new grant increments the generation
+        // a second time. Reconcile only that transition, using the server's one-shot opening basis.
+        val expiredLease = sameOutput && nextOwner.generation == owner.generation + 2 && nextRevision == revision + 1 &&
+            old.cursor.desiredPlaying && !next.cursor.desiredPlaying && old.cursor.sameVisit(next.cursor) &&
+            old.queue == next.queue && old.repeat == next.repeat && old.shuffle == next.shuffle
+        val acceptedCursor = sameBinding && !generationChanged && nextOwner.deviceId == deviceId &&
+            openingCursor == next.cursor && local.cursor.sameVisit(next.cursor) && sameTraversal && continuing
+        openingCursor = null
+        val reattached = rebind || acceptedCursor
+        if (reattached) retainedLocal = false
+        else if (!previouslyOnline && localAuthority && continuing) retainedLocal = true
         val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
             local.cursor.occurrence != null && local.cursor.occurrence == next.cursor.occurrence && !local.cursor.desiredPlaying
         if (generationChanged) {
@@ -453,6 +465,16 @@ class AccountChannel(
         if (retainedLocal) {
             // The socket is recovered (including personal updates) but this local visit
             // remains private. Do not replace its queue or report progress to the room.
+            if (expiredLease) {
+                val id = newCommandId()
+                if (id != null) {
+                    val cursor = local.cursor.copy(desiredPlaying = true)
+                    val basis = AccountBasis(sessionId, owner.generation, revision, next.cursor.occurrence)
+                    openingCursor = cursor
+                    send(fields("type" to "reconcileClaim", "id" to id, "basis" to playbackJson.encodeToJsonElement(basis),
+                        "cursor" to playbackJson.encodeToJsonElement(cursor)))
+                }
+            }
             publish()
             return
         }

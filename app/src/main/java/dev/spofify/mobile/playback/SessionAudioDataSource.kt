@@ -134,7 +134,7 @@ internal class SessionAudioDataSource(
 
     /** Keep the progressive loader alive without I/O while its existing samples drain. */
     private fun drainBufferedAudio() {
-        installed?.let { it.drainBufferedAudioIf(it.networkStopped || !networkAllowed()) }
+        if (active === network) installed?.let { it.drainBufferedAudioIf(it.networkStopped || !networkAllowed()) }
     }
 
     private fun TransientAudioLoadFailure.forLoader(): IOException {

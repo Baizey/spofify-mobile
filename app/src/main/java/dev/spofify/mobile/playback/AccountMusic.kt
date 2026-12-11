@@ -14,7 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 /** One local account and the existing verified blob inventory. Network jobs capture the exact
- * grant; only verified downloads authorize isolated playback. */
+ * grant; manual offline playback requires a verified download. */
 internal class AccountMusic(app: Application, private val identity: AccountIdentity, private val sessions: SessionRepository,
     private val storage: MusicStorage, private val cache: AutomaticMusicCache, private val scope: CoroutineScope) {
     private val owner = MusicOwner(identity.origin, identity.accountId)
