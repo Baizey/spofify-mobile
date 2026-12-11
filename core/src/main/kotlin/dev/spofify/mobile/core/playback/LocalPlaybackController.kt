@@ -227,9 +227,7 @@ class LocalPlaybackController(
         val rows = library.resolve(track, context) ?: return null
         val selected = rows.tracks.getOrNull(rows.selectedIndex) ?: return null
         if (!allowed()) return null
-        if (track != null && (selected.id != track.id || track.entryId != null && selected.entryId != track.entryId ||
-                track.targetId != null && selected.targetId != track.targetId ||
-                track.occurrenceId != null && selected.occurrenceId != track.occurrenceId)) return null
+        if (track != null && !track.matches(selected)) return null
         return rows
     }
 
