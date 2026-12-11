@@ -536,7 +536,7 @@ class AccountChannelTest {
         }
     }
 
-    @Test fun sameDeviceReconnectDoesNotRestartOrReportPrivatePlaybackToTheNewSocket() = runTest {
+    @Test fun sameDeviceReconnectReattachesThePlayingVisitAndRefreshesItsLease() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()
         val b = f.audio.starts.single()
@@ -550,9 +550,11 @@ class AccountChannelTest {
         f.connect(); f.snapshot(revision = 2, cursor = first.copy(positionMs = 7_000), connection = "socket-2")
         assertEquals(listOf(b), f.audio.starts)
         assertEquals(0, f.audio.pauses)
-        assertTrue(f.view.isolatedOutput)
-        assertTrue(f.socket.sent.any { it.kind == "ping" })
-        assertTrue(f.socket.sent.none { it.kind in setOf("report", "refresh", "command") })
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.localOutput)
+        assertTrue(f.socket.sent.any { it.kind == "refresh" })
+        assertTrue(f.socket.sent.any { it.kind == "report" })
+        assertTrue(f.socket.commands().isEmpty())
     }
 
     @Test fun naturalAdvanceThroughDuplicateStartsImmediatelyAndEchoDoesNotRestart() = runTest {

@@ -403,10 +403,18 @@ class AccountChannel(
         val interruptedByStart = startInterruptedOutput
         startInterruptedOutput = false
         val local = localQueue()
-        if (!previouslyOnline && localAuthority &&
-            (local.cursor.desiredPlaying || engine.state.value.error == "connection")) retainedLocal = true
         val localFailure = engine.state.value.error
-        val pausedAfterLoss = !previouslyOnline && nextOwner.deviceId == deviceId &&
+        // A brief transport loss does not create a private visit. Rejoin only when the
+        // room still recognizes this output and both traversals still describe the same work.
+        val reattached = !previouslyOnline && localAuthority && !interruptedByStart &&
+            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId &&
+            old.cursor.sameVisit(next.cursor) && local.cursor.sameVisit(next.cursor) && next.cursor.desiredPlaying &&
+            (local.cursor.desiredPlaying || localFailure == "connection") &&
+            local.queue == next.queue && local.repeat == next.repeat && local.shuffle == next.shuffle &&
+            (old.cursor.positionMs == next.cursor.positionMs || local.cursor.positionMs == next.cursor.positionMs)
+        if (!previouslyOnline && localAuthority && !reattached &&
+            (local.cursor.desiredPlaying || localFailure == "connection")) retainedLocal = true
+        val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
             local.cursor.occurrence != null && local.cursor.occurrence == next.cursor.occurrence && !local.cursor.desiredPlaying
         if (generationChanged) {
             pauseOnEcho = null
@@ -457,7 +465,7 @@ class AccountChannel(
             nativeCursor = AccountCursor.Empty
         } else {
             localAuthority = true
-            val keep = !interruptedByStart && previouslyOwner && !generationChanged &&
+            val keep = reattached && localFailure.isEmpty() || !interruptedByStart && previouslyOwner && !generationChanged &&
                 (if (awaitingTransport != null) committedTransport else old.cursor == next.cursor) &&
                 existingVisit.sameVisit(next.cursor) && existingVisit.desiredPlaying == next.cursor.desiredPlaying
             if (!keep) { nativeFact = null; clearExecution() }
@@ -467,7 +475,8 @@ class AccountChannel(
             publish() // FGS admission must see this device as current before the native start.
             if (execution != operation || !isOwner()) return
             engine.adopt(next.presentation().let { if (pausedAfterLoss) it.copy(desiredPlaying = false,
-                elapsed = local.cursor.positionMs.seconds(), error = localFailure) else if (keep) it.copy(elapsed = local.cursor.positionMs.seconds(),
+                elapsed = local.cursor.positionMs.seconds(), error = localFailure) else if (reattached && localFailure == "connection") it.copy(elapsed = local.cursor.positionMs.seconds())
+                else if (keep) it.copy(elapsed = local.cursor.positionMs.seconds(),
                 isPlaying = engine.state.value.isPlaying, error = localFailure,
                 desiredPlaying = it.desiredPlaying && localFailure.isEmpty()) else it }, !keep)
             if (keep) syncLocalMeasurements()

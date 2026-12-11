@@ -46,6 +46,17 @@ class MusicBlobStoreTest {
         assertEquals(2, store.songs.value.size)
     }
 
+    @Test fun largeRecordingIsAdmittedAndAnInterruptedTransferIsNeverPublished() = runBlocking {
+        val store = MusicBlobStore(root.root) { 4L * 1024 * 1024 * 1024 }
+        val media = descriptor(key.id).copy(byteLength = 513L * 1024 * 1024)
+        val interrupted = IOException("Interrupted body")
+        val failure = runCatching {
+            store.fill(key, "Song", 3, listOf(key.id), { true }, { media }) { _, _ -> throw interrupted }
+        }.exceptionOrNull()
+        assertSame(interrupted, failure)
+        assertTrue(store.songs.value.isEmpty())
+    }
+
     @Test fun badCompleteShortAndLongBodiesNeverPublishOrLeaveStages() = runBlocking {
         val store = MusicBlobStore(root.root)
         for (bad in listOf(bytes.copyOf(bytes.size - 1), bytes.copyOf(bytes.size + 1), bytes.reversedArray())) {

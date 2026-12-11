@@ -183,8 +183,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
             return personal.resolveCachedPlaylist(context, track, ids.value, forOnlineProjection = forProjection)
         }
         override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean {
-            if (track.id !in ids.value || !isAuthorized()) return false
-            return withContext(Dispatchers.IO) { cache.hasPlayableDownload(track.id, isAuthorized) }
+            if (!isAuthorized()) return false
+            return withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, sessions.manualOffline.value, isAuthorized) }
         }
         override suspend fun hasStartAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean =
             withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, downloadOnly = false, allowed = isAuthorized) }

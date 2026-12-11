@@ -33,7 +33,7 @@ internal class OriginMediaTransport(
 ) {
     internal object VersionedAudioRead
 
-    private val socketClient = client.newBuilder().retryOnConnectionFailure(false).build()
+    private val socketClient = client.newBuilder().pingInterval(15, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
     // Media3 owns the bounded retry budget; don't replay a failed audio GET underneath it.
     private val streamReadTimeoutMs = client.readTimeoutMillis
     private val fillClient = client.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).build()

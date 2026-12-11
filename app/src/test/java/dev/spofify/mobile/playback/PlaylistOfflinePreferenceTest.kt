@@ -61,7 +61,7 @@ class PlaylistOfflinePreferenceTest {
         assertFalse(lines.any { "private" in it })
     }
 
-    @Test fun permanentFailureIsTerminalEvenIfNetworkPolicyRestartsAndTransientIoIsBounded() = runTest {
+    @Test fun onlyRecoverableFailuresResumeWhenNetworkPolicyRestarts() = runTest {
         val disk = Disk().apply { wanted = setOf("gone", "io") }
         val worker = disk.owner(backgroundScope)
         val attempts = mutableMapOf<String, Int>()
@@ -69,7 +69,8 @@ class PlaylistOfflinePreferenceTest {
             worker.download { id, _, _ ->
                 attempts[id] = attempts.getOrDefault(id, 0) + 1
                 if (id == "gone") throw OfflineException(OfflineFailure.NOT_FOUND, 404)
-                throw IOException("persistent disk error")
+                if (attempts.getValue(id) <= 3) throw IOException("network unavailable")
+                disk.save(id)
             }
         }
         val first = startWorker()
@@ -81,7 +82,9 @@ class PlaylistOfflinePreferenceTest {
         first.cancel()
         startWorker(); runCurrent()
         advanceTimeBy(86_400_000); runCurrent()
-        assertEquals(mapOf("gone" to 1, "io" to 3), attempts)
+        assertEquals(mapOf("gone" to 1, "io" to 4), attempts)
+        assertEquals(setOf("gone"), worker.failed.value)
+        assertEquals(listOf("io"), worker.complete().map { it.collection.reference.id })
         assertEquals(PlaylistOfflineStatus.Failed, playlistOfflineStatuses(disk.wanted, emptySet(), emptyMap(), worker.failed.value)["gone"])
     }
 

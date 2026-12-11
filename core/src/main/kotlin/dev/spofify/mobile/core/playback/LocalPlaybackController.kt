@@ -498,7 +498,7 @@ class LocalPlaybackController(
                 // execute also handles a paused seek; prepare() lacks a per-step authorization callback.
                 // A zero-latency echo can adopt the operation before its coroutine gets to run.
                 val selected = if (trial && !op.trial) state.value.current ?: track else track
-                val result = if (localOnly) audio.executeLocal(op.binding, selected, permitted, trialCurrent)
+                val result = if (localOnly) audio.executeLocal(op.binding, selected, permitted, permitted)
                     else audio.execute(op.binding, selected, next.elapsed, next.desiredPlaying, permitted)
                 if (!keep(op)) return@launch
                 if (localOnly && !op.trial && (result == AudioResult.REJECTED || result == AudioResult.MEDIA)) {
