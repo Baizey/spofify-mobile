@@ -152,6 +152,8 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         }
     }
 
+    fun defaultNetworkLost() { target.value?.controller?.defaultNetworkLost() }
+
     fun networkImproved() { reconnect?.networkImproved() }
 
     /** Call after a durable manual transition. */

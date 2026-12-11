@@ -641,7 +641,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             val admission = prepare()
             val media = admission.media
             trace?.step(MEDIA_SETUP)
-            require(media.trackId == key.id && media.byteLength > 0 && media.byteLength <= freeBytes() - RESERVE)
+            require(media.trackId == key.id && media.byteLength > 0)
+            if (media.byteLength > freeBytes() - RESERVE) throw IOException("Insufficient space for recording")
             if (!live()) return
             var verified = false
             val tmp = File.createTempFile("fill", ".tmp", dir).also { stage = it }

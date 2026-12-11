@@ -239,6 +239,12 @@ class AccountChannel(
         detach(false)
     }
 
+    /** A socket bound to the old route cannot migrate to the new default network. Its
+     * existing reconnect loop owns the replacement, and detach preserves active output. */
+    fun defaultNetworkLost() {
+        socket?.close()
+    }
+
     fun connect(name: String, deviceId: String, personalGrant: OnlineGrant? = null): Job {
         if (!current() || manual || superseded || connection == PlaybackConnectionState.CLOSED) return scope.launch { }
         val attempt = ++life

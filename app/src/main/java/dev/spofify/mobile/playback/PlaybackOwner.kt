@@ -94,7 +94,9 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         scope.launch {
             var previous: DefaultNetwork? = null
             network(app).collect { link ->
-                if (link?.improvedOver(previous) == true) {
+                val old = previous
+                if (old != null && old.handle != link?.handle) current?.defaultNetworkLost()
+                if (link?.improvedOver(old) == true) {
                     sessions.networkImproved()
                     current?.networkImproved()
                 }
