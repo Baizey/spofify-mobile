@@ -30,7 +30,13 @@ data class PlaybackTrackReference(
     val entryId: String? = null,
     val targetId: String? = null,
     val occurrenceId: String? = null,
-)
+) {
+    /** A specified occurrence field is a constraint; an omitted field is unrestricted. */
+    fun matches(track: PlaybackTrack): Boolean =
+        id == track.id && (entryId == null || entryId == track.entryId) &&
+            (targetId == null || targetId == track.targetId) &&
+            (occurrenceId == null || occurrenceId == track.occurrenceId)
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable

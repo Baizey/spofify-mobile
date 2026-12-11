@@ -12,10 +12,6 @@ internal fun cachedPlaylistRows(entries: List<PersonalManualEntry>, context: Pla
             track.albumId, track.durationMs / 1000.0, 0, 0, "", entryId = entry.takeUnless { derived },
             targetId = context.id.takeIf { derived }, occurrenceId = entry.takeIf { derived }, albumArtist = track.albumArtist)
     }
-    val index = if (selected == null) rows.indexOfFirst { it.id in downloads } else rows.indexOfFirst {
-        it.id == selected.id && (selected.entryId == null || it.entryId == selected.entryId) &&
-            (selected.targetId == null || it.targetId == selected.targetId) &&
-            (selected.occurrenceId == null || it.occurrenceId == selected.occurrenceId)
-    }
+    val index = if (selected == null) rows.indexOfFirst { it.id in downloads } else rows.indexOfFirst(selected::matches)
     return if (index < 0) null else LocalPlaybackRows(rows, index)
 }
