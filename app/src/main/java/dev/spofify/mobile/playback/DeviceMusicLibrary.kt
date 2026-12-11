@@ -22,11 +22,7 @@ internal class DeviceMusicLibrary(
         }
         val playable = rows.filter { available(it.id) }
         if (playable.isEmpty()) return null
-        val index = if (track == null) 0 else playable.indexOfFirst {
-            it.id == track.id && (track.entryId == null || it.entryId == track.entryId) &&
-                (track.occurrenceId == null || it.occurrenceId == track.occurrenceId) &&
-                (track.targetId == null || it.targetId == track.targetId)
-        }
+        val index = if (track == null) 0 else playable.indexOfFirst(track::matches)
         return if (index < 0) null else LocalPlaybackRows(playable, index)
     }
 
