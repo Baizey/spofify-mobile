@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
+import dev.spofify.mobile.core.http.TransientAudioLoadFailure
 import dev.spofify.mobile.core.playback.*
 import java.io.Closeable
 import kotlinx.coroutines.*
@@ -575,13 +576,21 @@ internal class Media3AudioExecutor(
         return playbackAuthority?.invoke() == true
     }
 
+    private fun mediaError(): String {
+        val error = player.playerError ?: return ""
+        val networkFailure = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            generateSequence<Throwable>(error) { it.cause }.any { it is TransientAudioLoadFailure }
+        return if (networkFailure) "connection" else "media"
+    }
+
     override fun facts(): AudioFacts {
         checkThread()
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0) ?: 0.0
         return AudioFacts(binding = binding, elapsed = player.currentPosition.coerceAtLeast(0) / 1000.0,
             duration = duration, isPlaying = player.isPlaying && confirmingStart != generation,
             isBuffering = player.playbackState == Player.STATE_BUFFERING, isLoading = player.isLoading,
-            error = terminalError.ifEmpty { if (player.playerError != null) "media" else "" },
+            error = terminalError.ifEmpty(::mediaError),
             ended = binding != null && endedBinding == binding,
             stoppedByRefusal = terminalError == "blocked" && playbackAuthority == null && !player.playWhenReady && !player.isPlaying,
             localRecording = source?.takeIf { it.job.isActive && it.trackId == binding?.trackId &&
@@ -592,8 +601,9 @@ internal class Media3AudioExecutor(
         Log.w("SpofifyPlayer", "Playback $stage failed: result=$result state=${player.playbackState} " +
             "playWhenReady=${player.playWhenReady} suppression=${player.playbackSuppressionReason} " +
             "mediaErrorCode=${player.playerError?.errorCode ?: 0}")
+        val failure = if (result == AudioResult.BLOCKED) "blocked" else mediaError().ifEmpty { "media" }
         pause(retireMedia = true)
-        terminalError = if (result == AudioResult.BLOCKED) "blocked" else "media"
+        terminalError = failure
         return result
     }
 

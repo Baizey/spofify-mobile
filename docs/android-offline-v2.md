@@ -12,7 +12,7 @@ Completing the wire transfer is not the same as obtaining a ready rules evaluati
 
 ## Downloads
 
-Android preserves the previous playlist download until directory sync succeeds and the replacing job is still authorized. A failed or retired replacement cannot become playable through a later read. Transient save failures get at most two retries; a permanent failure stops the worker and does not retry on network policy changes.
+Android preserves the previous playlist download until directory sync succeeds and the replacing job is still authorized. A failed or retired replacement cannot become playable through a later read. Each eligible connection allows up to two retries for interrupted transfers. Android schedules a network job for unfinished playlists so downloads can continue with the activity closed or resume after process reclamation. The worker reuses verified tracks on disk. A fresh connection re-arms transient failures. Permanent failures stop the affected playlist.
 
 Cached account details remain browsable while the committed index is loading or unavailable. A wanted pin uses committed membership when present, even if a blob is later lost. In that case the missing row is unplayable and the playlist is no longer marked Saved. If the readable index has no commit, verified individual downloads in cached rows remain playable without counting as a saved playlist. Opting out immediately returns selection to the unpinned cache. Unlike Desktop's archived Saved pins, Mobile does not expose a retained pin in Personal after a complete account snapshot omits it or a scoped deletion is confirmed. Hiding an out-of-scope pin does not itself delete its blobs.
 

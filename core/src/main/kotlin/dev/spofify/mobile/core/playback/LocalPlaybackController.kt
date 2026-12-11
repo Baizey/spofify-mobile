@@ -517,7 +517,10 @@ class LocalPlaybackController(
                     AudioResult.MEDIA -> {
                         if (onUnavailable != null && !library.hasAudio(track, permitted)) {
                             if (keep(op)) onUnavailable()
-                        } else if (keep(op)) fail(op, "media")
+                        } else if (keep(op)) {
+                            val facts = audio.facts()
+                            fail(op, if (facts.binding == op.binding && facts.error == "connection") "connection" else "media", facts)
+                        }
                     }
                     AudioResult.REJECTED -> if (onUnavailable != null) onUnavailable() else fail(op, "unavailable")
                 }

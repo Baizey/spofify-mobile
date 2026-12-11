@@ -21,13 +21,13 @@ import kotlinx.coroutines.flow.*
 /** One audio executor, command target and MediaSession for an authenticated account. */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class NativePlayer(private val app: Application, val identity: AccountIdentity,
-    private val sessions: SessionRepository, parentScope: CoroutineScope, storage: MusicStorage,
+    private val sessions: SessionRepository, parentScope: CoroutineScope, storage: MusicStorage, downloadAllowed: StateFlow<Boolean>,
     requestPlaybackStart: suspend () -> Boolean, canContinuePlayback: () -> Boolean,
     private val acceptsNotificationControl: (MediaSession, Intent) -> Boolean,
     private val reconcile: () -> Unit, private val detachService: () -> Unit) {
     val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     val cache = AutomaticMusicCache(app, sessions, identity, storage, scope)
-    val music = AccountMusic(app, identity, sessions, storage, cache, scope)
+    val music = AccountMusic(app, identity, sessions, storage, cache, scope, downloadAllowed)
     private val mutable = MutableStateFlow<AppPlayback?>(null)
     val target = mutable.asStateFlow()
     private val playbackPrefs = app.getSharedPreferences("native-playback", Application.MODE_PRIVATE)

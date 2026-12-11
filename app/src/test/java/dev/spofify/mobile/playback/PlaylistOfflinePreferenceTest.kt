@@ -80,6 +80,8 @@ class PlaylistOfflinePreferenceTest {
         assertEquals(mapOf("gone" to 1, "io" to 3), attempts)
         assertEquals(setOf("gone", "io"), worker.failed.value)
         first.cancel()
+        worker.networkPolicyChanged()
+        assertEquals(setOf("gone"), worker.failed.value)
         startWorker(); runCurrent()
         advanceTimeBy(86_400_000); runCurrent()
         assertEquals(mapOf("gone" to 1, "io" to 4), attempts)

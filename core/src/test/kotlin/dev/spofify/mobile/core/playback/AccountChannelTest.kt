@@ -557,6 +557,20 @@ class AccountChannelTest {
         assertTrue(f.socket.commands().isEmpty())
     }
 
+    @Test fun interruptedStreamRestartsAtItsMeasuredPositionWhenTheSameOutputReconnects() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val native = f.audio.starts.single()
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.0, isPlaying = false, error = "connection")
+        assertTrue(f.audio.observations.tryEmit(AudioObservation(native, f.audio.facts)))
+        runCurrent()
+        f.disconnect()
+        f.connect(); f.snapshot(connection = "new-socket")
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.isPlaying)
+        assertEquals(listOf(0.0, 7.0), f.audio.seeks)
+    }
+
     @Test fun expiredLeaseRejoinsOnlyAfterTheServerConfirmsTheContinuingCursor() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()

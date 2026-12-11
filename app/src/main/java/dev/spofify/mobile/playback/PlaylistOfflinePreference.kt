@@ -1,5 +1,6 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.offline.OfflineAttemptTrace
 import dev.spofify.mobile.core.offline.OfflineDiagnosticEvent
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage
@@ -80,6 +81,12 @@ internal class PlaylistOfflinePreference(
         }
     }
 
+    // A background job may have finished after exhausting its bounded attempts. Re-arm
+    // recoverable intents on the next usable network even before Android admits a new job.
+    fun networkPolicyChanged() {
+        terminal.update { it.intersect(permanentFailures) }
+    }
+
     suspend fun complete(): List<OfflineManifest> {
         wanted.filterNotNull().first()
         return readComplete().filter { it.collection.reference.id in desired.value.orEmpty() }
@@ -120,7 +127,8 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 trace?.outcome(OfflineDiagnosticEvent.FAILED, e)
-                if (attempt == 2 || !e.recoverablePlaylistFailure() || e is OfflineException && e.isBackpressure) return e
+                if (attempt == 2 || !e.recoverablePlaylistFailure() ||
+                    e is OfflineException && (e.isBackpressure || e.failure == OfflineFailure.SOURCE_UNAVAILABLE)) return e
                 trace?.backoff(wait)
                 delay(wait)
                 wait *= 2
@@ -135,7 +143,8 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
 
 private fun Exception.recoverablePlaylistFailure(): Boolean = when (this) {
     is OfflineException -> isBackpressure || failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT,
-        OfflineFailure.STALE_MANIFEST, OfflineFailure.CONFLICT_REPREPARE, OfflineFailure.MEDIA_CHANGED, OfflineFailure.INVALID_CURSOR)
+        OfflineFailure.SOURCE_UNAVAILABLE, OfflineFailure.STALE_MANIFEST, OfflineFailure.CONFLICT_REPREPARE, OfflineFailure.MEDIA_CHANGED, OfflineFailure.INVALID_CURSOR)
+    is AuthFailure -> kind == AuthFailure.Kind.UNAVAILABLE
     is IOException -> true // Includes interrupted streaming, bounded even if disk IO never recovers.
     else -> false
 }
