@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.media3.common.Player
@@ -89,8 +90,7 @@ class BackgroundPlaybackAdmissionTest {
                 if (expectEarly) await("media foreground while source is held", diagnostics, ::isMediaForeground)
                 assertHeldSource()
                 // Input is on the isolated hosted emulator via instrumentation, never a host device.
-                ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"))
-                    .use { it.readBytes() }
+                shell("input keyevent KEYCODE_HOME")
                 assertTrue("MainActivity must actually stop before WAV release", stopped.await(5, SECONDS))
                 assertHeldSource()
                 assertEquals("framework foreground while backgrounded before source release", expectEarly, isMediaForeground())
@@ -99,6 +99,21 @@ class BackgroundPlaybackAdmissionTest {
                     await("real Media3 playback advances in background", diagnostics) {
                         val player = app.playback.current?.audio?.player ?: return@await false
                         player.isPlaying && player.currentPosition >= 250 && isMediaForeground()
+                    }
+                    val power = app.getSystemService(PowerManager::class.java)
+                    try {
+                        shell("input keyevent KEYCODE_SLEEP")
+                        await("screen off", diagnostics) { !power.isInteractive }
+                        val refreshes = origin.refreshes.get()
+                        val position = main { requireNotNull(app.playback.current).audio.player.currentPosition }
+                        await("playing and refreshing the device lease with the screen off", diagnostics) {
+                            val phone = app.playback.current ?: return@await false
+                            !power.isInteractive && phone.view?.localOutput == true && phone.audio.player.isPlaying &&
+                                phone.audio.player.currentPosition > position && origin.refreshes.get() > refreshes
+                        }
+                    } finally {
+                        shell("input keyevent KEYCODE_WAKEUP")
+                        shell("wm dismiss-keyguard")
                     }
                 }
                 instrumentation.sendStatus(2, Bundle().apply {
@@ -185,6 +200,10 @@ class BackgroundPlaybackAdmissionTest {
     private fun isMediaForeground(): Boolean = app.getSystemService(ActivityManager::class.java)
         .getRunningServices(Int.MAX_VALUE).any { it.foreground && it.service == ComponentName(app, PlaybackService::class.java) }
 
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+    }
+
     private fun <T> main(block: () -> T): T = FutureTask<T> { block() }.also(instrumentation::runOnMainSync).get()
 
     private fun describe(fixture: Fixture): String {
@@ -220,6 +239,7 @@ class BackgroundPlaybackAdmissionTest {
         private val snapshots = AtomicInteger()
         private val play = AtomicInteger()
         private val bound = AtomicReference<WebSocket>()
+        val refreshes = AtomicInteger()
         val playingReports = AtomicInteger()
         @Volatile var optedIn = false
             private set
@@ -282,6 +302,7 @@ class BackgroundPlaybackAdmissionTest {
                         bound.set(webSocket)
                         if (webSocket.send(snapshot)) snapshots.incrementAndGet()
                     }
+                    "refresh" -> refreshes.incrementAndGet()
                     "report" -> if (frame["observation"]?.jsonObject?.get("status")?.jsonPrimitive?.content == "playing") {
                         playingReports.incrementAndGet()
                     }
