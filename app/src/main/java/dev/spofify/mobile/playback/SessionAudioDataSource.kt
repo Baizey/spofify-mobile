@@ -28,7 +28,7 @@ internal class OnlineMusicRanges(
     private val choice: MusicSourceChoice,
     private val current: () -> Boolean,
 ) : Closeable {
-    fun openLocal(source: AudioSourceOwner, position: Long, networkAllowed: () -> Boolean = { true }): AudioStream? {
+    fun openLocal(source: AudioSourceOwner, position: Long, allowTemporary: () -> Boolean = { true }): AudioStream? {
         fun retired() = !source.job.isActive || !current()
         if (retired()) throw InterruptedIOException("Online audio source retired")
         if (!initialized.isCompleted) try {
@@ -40,7 +40,7 @@ internal class OnlineMusicRanges(
         }
         if (retired()) throw InterruptedIOException("Online audio source retired")
         val local = choice.openLocal(source.trackId, position,
-            allowTemporary = { !source.networkStopped && networkAllowed() },
+            allowTemporary = allowTemporary,
             onRecording = { source.localRecording = it },
             onChoice = { source.downloadRetention = it })
         if (retired()) {
@@ -79,7 +79,7 @@ internal class SessionAudioDataSource(
         val installed = currentSource().forRange(id, dataSpec.key)
         this.installed = installed
         return try {
-            local = ranges.openLocal(installed, dataSpec.position, ::networkAllowed)
+            local = ranges.openLocal(installed, dataSpec.position) { !sessions.manualOffline.value }
             val source = if (local != null) disk else network
             active = source
             if (source === network) {
@@ -134,7 +134,7 @@ internal class SessionAudioDataSource(
 
     /** Keep the progressive loader alive without I/O while its existing samples drain. */
     private fun drainBufferedAudio() {
-        installed?.let { it.drainBufferedAudioIf(it.networkStopped || !networkAllowed()) }
+        if (active === network) installed?.let { it.drainBufferedAudioIf(it.networkStopped || !networkAllowed()) }
     }
 
     private fun TransientAudioLoadFailure.forLoader(): IOException {
@@ -148,7 +148,7 @@ internal class SessionAudioDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val source = requireNotNull(active)
         val owner = requireNotNull(installed)
-        if (!owner.verifiedDownload && (owner.networkStopped || !networkAllowed())) {
+        if (source === network && (owner.networkStopped || !networkAllowed())) {
             drainBufferedAudio()
             throw InterruptedIOException("Audio network retired")
         }

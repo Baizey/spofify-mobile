@@ -27,6 +27,15 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private val modeChanges = Mutex()
     private var started = false
     private var wasBackgrounded = false
+    private var activityVisible = false
+    private var downloadJobActive = false
+    private val downloadAllowed = MutableStateFlow(false)
+    internal val pendingPlaylistDownloads = MutableStateFlow<Boolean?>(null)
+
+    internal fun setDownloadJobActive(active: Boolean) {
+        downloadJobActive = active
+        downloadAllowed.value = activityVisible || active
+    }
     private var attachment: Attachment? = null
 
     private inner class Attachment(
@@ -66,13 +75,28 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         override fun onNullBinding(name: ComponentName) = loseAttachment(this)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun start() {
         if (started) return
         started = true
         scope.launch {
+            combine(sessions.state, sessions.manualOffline, state) { auth, manual, player ->
+                when {
+                    manual || auth is AuthState.SignedOut -> flowOf(false)
+                    auth is AuthState.Authenticated && player?.identity == auth.identity -> player.music.pendingDownloads
+                    else -> flowOf(null)
+                }
+            }.flatMapLatest { it }.distinctUntilChanged().collect { needed ->
+                pendingPlaylistDownloads.value = needed
+                if (needed != null && !downloadJobActive) PlaylistDownloadJob.schedule(app, needed)
+            }
+        }
+        scope.launch {
             var previous: DefaultNetwork? = null
             network(app).collect { link ->
-                if (link?.improvedOver(previous) == true) {
+                val old = previous
+                if (old != null && old.handle != link?.handle) current?.defaultNetworkLost()
+                if (link?.improvedOver(old) == true) {
                     sessions.networkImproved()
                     current?.networkImproved()
                 }
@@ -90,7 +114,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
                 else app.stopService(Intent(app, PlaybackService::class.java))
                 retired?.close()
                 if (identity != null && sessions.isCurrent(identity)) {
-                    val player = NativePlayer(app, identity, sessions, scope, storage,
+                    val player = NativePlayer(app, identity, sessions, scope, storage, downloadAllowed,
                         requestPlaybackStart = { admitPlaybackStart(identity) },
                         canContinuePlayback = { canContinuePlayback(identity) }, acceptsNotificationControl = ::acceptsNotificationControl,
                         reconcile = { current?.let(::reconcileServiceFor) },
@@ -124,9 +148,15 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         }
     }
 
-    internal fun background() { wasBackgrounded = true }
+    internal fun background() {
+        wasBackgrounded = true
+        activityVisible = false
+        downloadAllowed.value = downloadJobActive
+    }
 
     fun foreground() {
+        activityVisible = true
+        downloadAllowed.value = true
         val returned = wasBackgrounded
         wasBackgrounded = false
         if (returned) sessions.foregroundReturned()

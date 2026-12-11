@@ -347,7 +347,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private fun matchesRecordedFile(file: File, row: Row): Boolean = runCatching {
         val path = file.toPath()
         val attrs = Files.readAttributes(path, BasicFileAttributes::class.java)
-        attrs.isRegularFile && row.size in 1..MAX_BLOB && attrs.size() == row.size && Files.isReadable(path)
+        attrs.isRegularFile && row.size > 0 && attrs.size() == row.size && Files.isReadable(path)
     }.getOrDefault(false)
 
     private fun canOpen(entry: Entry): Boolean = runCatching {
@@ -641,7 +641,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             val admission = prepare()
             val media = admission.media
             trace?.step(MEDIA_SETUP)
-            require(media.trackId == key.id && media.byteLength in 1..MAX_BLOB && media.byteLength <= freeBytes() - RESERVE)
+            require(media.trackId == key.id && media.byteLength > 0)
+            if (media.byteLength > freeBytes() - RESERVE) throw IOException("Insufficient space for recording")
             if (!live()) return
             var verified = false
             val tmp = File.createTempFile("fill", ".tmp", dir).also { stage = it }
@@ -726,7 +727,6 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
 
     private companion object {
         const val DIRECT_DOWNLOAD = "offline-v2-direct"
-        const val MAX_BLOB = 512L * 1024 * 1024
         const val RESERVE = 64L * 1024 * 1024
         fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
     }

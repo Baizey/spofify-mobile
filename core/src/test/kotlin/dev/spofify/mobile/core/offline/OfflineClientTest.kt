@@ -382,6 +382,16 @@ class OfflineClientTest {
         }
     }
 
+    @Test fun largePlaylistContinuesToTheNextManifestPage() = runBlocking {
+        fixture { server, sessions, identity ->
+            server.enqueue(json(OfflineTestData.page(ids = listOf("one", "two"), total = 100_001, next = "of1_next")))
+            server.enqueue(json(OfflineTestData.page(start = 2, ids = listOf("three", "four"), total = 100_001,
+                next = "of1_other", fence = "changed")))
+            fails(OfflineFailure.STALE_MANIFEST) { OfflineClient(sessions, identity, pageSize = 2).manifest(OfflineTestData.playlist) }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun countAndCumulativeByteCeilingsFailExplicitlyRatherThanReturningTruncation() = runBlocking {
         fixture { server, sessions, identity ->
             server.enqueue(json(OfflineTestData.page(ids = listOf("one", "two"), total = 3, next = "of1_next")))

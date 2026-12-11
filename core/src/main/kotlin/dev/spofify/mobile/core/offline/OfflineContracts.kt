@@ -69,7 +69,7 @@ data class OfflinePlayReceipt(
 data class OfflineReceiptAck(val eventId: String, val receivedAtMs: Long, val duplicate: Boolean)
 
 /** Local rejection bounds, not server catalog-size guarantees. Exceeding either fails the WHOLE read. */
-data class OfflineReadLimits(val maxManifestBytes: Long = 16L * 1024 * 1024, val maxOccurrences: Int = 100_000) {
+data class OfflineReadLimits(val maxManifestBytes: Long = Long.MAX_VALUE, val maxOccurrences: Int = Int.MAX_VALUE) {
     init { require(maxManifestBytes > 0 && maxOccurrences > 0) }
 }
 

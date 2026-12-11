@@ -36,6 +36,7 @@ class AccountChannel(
     private var superseded = false
     private var online = false
     private var retainedLocal = false
+    private var openingCursor: AccountCursor? = null
     @Volatile private var localAuthority = true
     private var deviceId = ""
     private var connectionId = ""
@@ -238,6 +239,12 @@ class AccountChannel(
         detach(false)
     }
 
+    /** A socket bound to the old route cannot migrate to the new default network. Its
+     * existing reconnect loop owns the replacement, and detach preserves active output. */
+    fun defaultNetworkLost() {
+        socket?.close()
+    }
+
     fun connect(name: String, deviceId: String, personalGrant: OnlineGrant? = null): Job {
         if (!current() || manual || superseded || connection == PlaybackConnectionState.CLOSED) return scope.launch { }
         val attempt = ++life
@@ -320,6 +327,7 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
+        openingCursor = null
         discardPlayStart(restore = false)
         pauseOnEcho = null
         retiredStarts.clear()
@@ -403,10 +411,28 @@ class AccountChannel(
         val interruptedByStart = startInterruptedOutput
         startInterruptedOutput = false
         val local = localQueue()
-        if (!previouslyOnline && localAuthority &&
-            (local.cursor.desiredPlaying || engine.state.value.error == "connection")) retainedLocal = true
         val localFailure = engine.state.value.error
-        val pausedAfterLoss = !previouslyOnline && nextOwner.deviceId == deviceId &&
+        // A brief transport loss does not create a private visit. Rejoin only when the
+        // room still recognizes this output and both traversals still describe the same work.
+        val sameTraversal = local.queue == next.queue && local.repeat == next.repeat && local.shuffle == next.shuffle
+        val continuing = local.cursor.desiredPlaying || localFailure == "connection"
+        val sameOutput = !previouslyOnline && localAuthority && !interruptedByStart && sameTraversal && continuing &&
+            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId
+        val rebind = sameOutput && !generationChanged && next.cursor.desiredPlaying &&
+            old.cursor.sameVisit(next.cursor) && local.cursor.sameVisit(next.cursor) &&
+            (old.cursor.positionMs == next.cursor.positionMs || local.cursor.positionMs == next.cursor.positionMs)
+        // Expiry checkpoints and pauses the room, then a new grant increments the generation
+        // a second time. Reconcile only that transition, using the server's one-shot opening basis.
+        val expiredLease = sameOutput && nextOwner.generation == owner.generation + 2 && nextRevision == revision + 1 &&
+            old.cursor.desiredPlaying && !next.cursor.desiredPlaying && old.cursor.sameVisit(next.cursor) &&
+            old.queue == next.queue && old.repeat == next.repeat && old.shuffle == next.shuffle
+        val acceptedCursor = sameBinding && !generationChanged && nextOwner.deviceId == deviceId &&
+            openingCursor == next.cursor && local.cursor.sameVisit(next.cursor) && sameTraversal && continuing
+        openingCursor = null
+        val reattached = rebind || acceptedCursor
+        if (reattached) retainedLocal = false
+        else if (!previouslyOnline && localAuthority && continuing) retainedLocal = true
+        val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
             local.cursor.occurrence != null && local.cursor.occurrence == next.cursor.occurrence && !local.cursor.desiredPlaying
         if (generationChanged) {
             pauseOnEcho = null
@@ -445,6 +471,16 @@ class AccountChannel(
         if (retainedLocal) {
             // The socket is recovered (including personal updates) but this local visit
             // remains private. Do not replace its queue or report progress to the room.
+            if (expiredLease) {
+                val id = newCommandId()
+                if (id != null) {
+                    val cursor = local.cursor.copy(desiredPlaying = true)
+                    val basis = AccountBasis(sessionId, owner.generation, revision, next.cursor.occurrence)
+                    openingCursor = cursor
+                    send(fields("type" to "reconcileClaim", "id" to id, "basis" to playbackJson.encodeToJsonElement(basis),
+                        "cursor" to playbackJson.encodeToJsonElement(cursor)))
+                }
+            }
             publish()
             return
         }
@@ -457,7 +493,7 @@ class AccountChannel(
             nativeCursor = AccountCursor.Empty
         } else {
             localAuthority = true
-            val keep = !interruptedByStart && previouslyOwner && !generationChanged &&
+            val keep = reattached && localFailure.isEmpty() || !interruptedByStart && previouslyOwner && !generationChanged &&
                 (if (awaitingTransport != null) committedTransport else old.cursor == next.cursor) &&
                 existingVisit.sameVisit(next.cursor) && existingVisit.desiredPlaying == next.cursor.desiredPlaying
             if (!keep) { nativeFact = null; clearExecution() }
@@ -467,7 +503,8 @@ class AccountChannel(
             publish() // FGS admission must see this device as current before the native start.
             if (execution != operation || !isOwner()) return
             engine.adopt(next.presentation().let { if (pausedAfterLoss) it.copy(desiredPlaying = false,
-                elapsed = local.cursor.positionMs.seconds(), error = localFailure) else if (keep) it.copy(elapsed = local.cursor.positionMs.seconds(),
+                elapsed = local.cursor.positionMs.seconds(), error = localFailure) else if (reattached && localFailure == "connection") it.copy(elapsed = local.cursor.positionMs.seconds())
+                else if (keep) it.copy(elapsed = local.cursor.positionMs.seconds(),
                 isPlaying = engine.state.value.isPlaying, error = localFailure,
                 desiredPlaying = it.desiredPlaying && localFailure.isEmpty()) else it }, !keep)
             if (keep) syncLocalMeasurements()

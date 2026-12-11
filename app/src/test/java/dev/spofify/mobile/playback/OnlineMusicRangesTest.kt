@@ -67,7 +67,7 @@ class OnlineMusicRangesTest {
         }
     }
 
-    @Test fun isolationFencesNewAndExistingAutoBytesButNotVerifiedDownloadBytes() = runTest {
+    @Test fun manualPolicyFencesAutoBytesAndNetworkLossAllowsCachedRanges() = runTest {
         val store = MusicBlobStore(root.root)
         saveAuto(store)
         val grant = AtomicBoolean(true)
@@ -80,9 +80,9 @@ class OnlineMusicRangesTest {
                 grant.set(false)
                 assertThrows(IOException::class.java) { stream.input.read() }
                 grant.set(true)
-                auto.stopNetwork(drain = true) // The current audio may drain, but no more disk bytes.
-                assertThrows(IOException::class.java) { stream.input.read() }
-                assertThrows(IOException::class.java) { ranges.openLocal(auto, 1, grant::get) }
+                auto.stopNetwork(drain = true)
+                assertEquals(2, stream.input.read())
+                requireNotNull(ranges.openLocal(auto, 1, grant::get)).use { assertEquals(2, it.input.read()) }
             }
         }
         assertTrue(store.offlineReference(key, "playlist", retain = true, cap = 3))

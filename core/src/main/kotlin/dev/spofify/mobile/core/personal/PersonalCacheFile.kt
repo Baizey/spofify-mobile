@@ -10,9 +10,13 @@ import java.time.Instant
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 
 /** Single account-owned writer; persistence is independent of the socket and audio stores. */
+@OptIn(ExperimentalSerializationApi::class)
 class PersonalCacheFile(root: File, identity: AccountIdentity) {
     private val key = "${identity.origin.length}:${identity.origin}${identity.accountId}".let { scope ->
         MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -21,19 +25,21 @@ class PersonalCacheFile(root: File, identity: AccountIdentity) {
     private val file = File(directory, "$key.json")
 
     fun read(): PersonalCacheSnapshot = runCatching {
-        require(file.length() in 1L..MAX_BYTES.toLong())
-        Json.decodeFromString<PersonalCacheSnapshot>(file.readText()).also { data ->
+        file.inputStream().buffered().use { Json.decodeFromStream<PersonalCacheSnapshot>(it) }.also { data ->
             (data.recent + data.localPlays).forEach { Instant.parse(it.playedAt) }
         }
     }.getOrDefault(PersonalCacheSnapshot())
 
     fun write(snapshot: PersonalCacheSnapshot, commit: (() -> Unit) -> Unit = { it() }) {
-        val bytes = Json.encodeToString(snapshot).encodeToByteArray()
-        require(bytes.size <= MAX_BYTES)
         Files.createDirectories(directory.toPath())
         val temporary = Files.createTempFile(directory.toPath(), ".personal-", ".tmp")
         try {
-            FileOutputStream(temporary.toFile()).use { it.write(bytes); it.fd.sync() }
+            FileOutputStream(temporary.toFile()).use { file ->
+                val output = file.buffered()
+                Json.encodeToStream(snapshot, output)
+                output.flush()
+                file.fd.sync()
+            }
             var published = false
             commit {
                 Files.move(temporary, file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
@@ -44,6 +50,4 @@ class PersonalCacheFile(root: File, identity: AccountIdentity) {
             Files.deleteIfExists(temporary)
         }
     }
-
-    private companion object { const val MAX_BYTES = 64 * 1024 * 1024 }
 }

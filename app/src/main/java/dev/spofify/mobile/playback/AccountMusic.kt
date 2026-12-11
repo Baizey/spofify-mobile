@@ -14,9 +14,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 /** One local account and the existing verified blob inventory. Network jobs capture the exact
- * grant; only verified downloads authorize isolated playback. */
+ * grant; manual offline playback requires a verified download. */
 internal class AccountMusic(app: Application, private val identity: AccountIdentity, private val sessions: SessionRepository,
-    private val storage: MusicStorage, private val cache: AutomaticMusicCache, private val scope: CoroutineScope) {
+    private val storage: MusicStorage, private val cache: AutomaticMusicCache, private val scope: CoroutineScope,
+    downloadAllowed: StateFlow<Boolean> = MutableStateFlow(true)) {
     private val owner = MusicOwner(identity.origin, identity.accountId)
     private fun storedIds(songs: List<StoredSong>) = songs.filter { it.key.owner == owner && it.offline }
         .mapTo(hashSetOf()) { it.key.id }
@@ -58,6 +59,9 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     )
     private val completePlaylistIds: Flow<Set<String>> = flow {
         emitAll(repository.await()?.completeIds() ?: flowOf(emptySet()))
+    }
+    val pendingDownloads = combine(offlinePlaylists.wanted.filterNotNull(), completePlaylistIds, offlinePlaylists.failed) { wanted, saved, failed ->
+        wanted.any { it !in saved && it !in failed }
     }
     private val playlistProgress = MutableStateFlow<Map<String, OfflinePlaylistProgress>>(emptyMap())
     val offlinePlaylistStatuses = combine(offlinePlaylists.wanted, completePlaylistIds, playlistProgress, offlinePlaylists.failed, ::playlistOfflineStatuses)
@@ -183,8 +187,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
             return personal.resolveCachedPlaylist(context, track, ids.value, forOnlineProjection = forProjection)
         }
         override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean {
-            if (track.id !in ids.value || !isAuthorized()) return false
-            return withContext(Dispatchers.IO) { cache.hasPlayableDownload(track.id, isAuthorized) }
+            if (!isAuthorized()) return false
+            return withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, sessions.manualOffline.value, isAuthorized) }
         }
         override suspend fun hasStartAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean =
             withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, downloadOnly = false, allowed = isAuthorized) }
@@ -269,7 +273,12 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                     diagnostics.event(event)
                 }
             }
-            combine(sessions.onlineGrant, cache.link) { grant, link -> grant to link }.collectLatest { (grant, link) ->
+            val networkPolicy = combine(sessions.onlineGrant, cache.link) { grant, link -> grant to link }
+                .distinctUntilChanged().onEach { (grant, link) ->
+                    if (grant?.identity == identity && link != null) offlinePlaylists.networkPolicyChanged()
+                }
+            networkPolicy.combine(downloadAllowed) { (grant, link), allowed -> grant to link.takeIf { allowed } }
+                .distinctUntilChanged().collectLatest { (grant, link) ->
                 if (grant?.identity != identity) {
                     policy(OfflineDiagnosticEvent.POLICY_NO_GRANT)
                     return@collectLatest

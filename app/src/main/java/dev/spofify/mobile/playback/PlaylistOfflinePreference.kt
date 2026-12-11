@@ -1,5 +1,6 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.offline.OfflineAttemptTrace
 import dev.spofify.mobile.core.offline.OfflineDiagnosticEvent
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage
@@ -30,6 +31,7 @@ internal class PlaylistOfflinePreference(
     val pending = writing.asStateFlow()
     private val terminal = MutableStateFlow<Set<String>>(emptySet())
     val failed = terminal.asStateFlow()
+    private val permanentFailures = mutableSetOf<String>()
 
     init {
         scope.launch {
@@ -61,7 +63,10 @@ internal class PlaylistOfflinePreference(
                     if (after != before) {
                         diagnostics?.event(OfflineDiagnosticEvent.INTENT_WRITE, operation)
                         persist(after)
-                        if (!save) terminal.value -= id
+                        if (!save) {
+                            permanentFailures.remove(id)
+                            terminal.update { it - id }
+                        }
                         desired.value = after
                         diagnostics?.event(OfflineDiagnosticEvent.INTENT_PUBLISHED, operation, count = after.size)
                     } else diagnostics?.event(OfflineDiagnosticEvent.INTENT_UNCHANGED, operation)
@@ -76,6 +81,12 @@ internal class PlaylistOfflinePreference(
         }
     }
 
+    // A background job may have finished after exhausting its bounded attempts. Re-arm
+    // recoverable intents on the next usable network even before Android admits a new job.
+    fun networkPolicyChanged() {
+        terminal.update { it.intersect(permanentFailures) }
+    }
+
     suspend fun complete(): List<OfflineManifest> {
         wanted.filterNotNull().first()
         return readComplete().filter { it.collection.reference.id in desired.value.orEmpty() }
@@ -86,18 +97,22 @@ internal class PlaylistOfflinePreference(
         val jobs = mutableMapOf<String, Job>()
         wanted.filterNotNull().collect { ids ->
             for (id in jobs.keys.toList()) if (id !in ids) jobs.remove(id)?.cancel()
-            for (id in ids) if (id !in jobs && id !in terminal.value) jobs[id] = launch {
-                val success = retryPlaylistWork(diagnostics, diagnostics?.beginOperation(OfflineDiagnosticEvent.WORKER_INTENT)) { trace ->
+            for (id in ids) if (id !in jobs && id !in permanentFailures) jobs[id] = launch {
+                terminal.update { it - id }
+                val error = retryPlaylistWork(diagnostics, diagnostics?.beginOperation(OfflineDiagnosticEvent.WORKER_INTENT)) { trace ->
                     refresh(id, { id in desired.value.orEmpty() }, trace)
                 }
-                if (!success && id in desired.value.orEmpty()) terminal.value += id
+                if (error != null && id in desired.value.orEmpty()) {
+                    if (!error.recoverablePlaylistFailure()) permanentFailures.add(id)
+                    terminal.update { it + id }
+                }
             }
         }
     }
 }
 
 private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, operation: Long? = null,
-    work: suspend (OfflineAttemptTrace?) -> Unit): Boolean {
+    work: suspend (OfflineAttemptTrace?) -> Unit): Exception? {
     var wait = 2_000L
     var number = 0
     var trace: OfflineAttemptTrace? = null
@@ -108,11 +123,12 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
             try {
                 work(trace)
                 trace?.outcome(OfflineDiagnosticEvent.FINISHED)
-                return true
+                return null
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 trace?.outcome(OfflineDiagnosticEvent.FAILED, e)
-                if (attempt == 2 || !e.transientPlaylistFailure()) return false
+                if (attempt == 2 || !e.recoverablePlaylistFailure() ||
+                    e is OfflineException && (e.isBackpressure || e.failure == OfflineFailure.SOURCE_UNAVAILABLE)) return e
                 trace?.backoff(wait)
                 delay(wait)
                 wait *= 2
@@ -122,11 +138,13 @@ private suspend fun retryPlaylistWork(diagnostics: OfflineDiagnostics? = null, o
         trace?.outcome(OfflineDiagnosticEvent.CANCELLED)
         throw e
     }
-    return false
+    error("Playlist retry loop exited without an outcome")
 }
 
-private fun Exception.transientPlaylistFailure(): Boolean = when (this) {
-    is OfflineException -> !isBackpressure && failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)
+private fun Exception.recoverablePlaylistFailure(): Boolean = when (this) {
+    is OfflineException -> isBackpressure || failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT,
+        OfflineFailure.SOURCE_UNAVAILABLE, OfflineFailure.STALE_MANIFEST, OfflineFailure.CONFLICT_REPREPARE, OfflineFailure.MEDIA_CHANGED, OfflineFailure.INVALID_CURSOR)
+    is AuthFailure -> kind == AuthFailure.Kind.UNAVAILABLE
     is IOException -> true // Includes interrupted streaming, bounded even if disk IO never recovers.
     else -> false
 }

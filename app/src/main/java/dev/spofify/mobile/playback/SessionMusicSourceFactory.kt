@@ -26,8 +26,7 @@ internal class SessionMusicSourceFactory(private val sessions: SessionRepository
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val grant = sessions.onlineGrant.value?.takeIf { it.identity == identity }
-        // Verified downloads keep account authority across grants. SessionAudioDataSource
-        // separately fences all HTTP and AUTO-only disk bytes for this exact grant.
+        // Disk pins belong to this account. Only HTTP depends on this exact online grant.
         val allowed = { sessions.isCurrent(identity) }
         var ranges = cache.onlineRanges(allowed)
         val factory = ProgressiveMediaSource.Factory(DataSource.Factory { SessionAudioDataSource(sessions, grant, ranges, currentSource) })

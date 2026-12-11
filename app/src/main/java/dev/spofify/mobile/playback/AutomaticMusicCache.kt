@@ -183,8 +183,6 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
         it.key.owner == owner && it.key.id == trackId && (it.offline || it.auto)
     }
 
-    fun hasPlayableDownload(trackId: String, allowed: () -> Boolean): Boolean = hasPlayableLocal(trackId, true, allowed)
-
     fun hasPlayableLocal(trackId: String, downloadOnly: Boolean, allowed: () -> Boolean): Boolean =
         storage.ready.value?.pin(SongKey(owner, trackId), downloadOnly) {
             allowed() && sessions.isCurrent(identity)

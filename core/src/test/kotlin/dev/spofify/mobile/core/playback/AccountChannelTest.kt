@@ -536,13 +536,16 @@ class AccountChannelTest {
         }
     }
 
-    @Test fun sameDeviceReconnectDoesNotRestartOrReportPrivatePlaybackToTheNewSocket() = runTest {
+    @Test fun sameDeviceReconnectReattachesThePlayingVisitAndRefreshesItsLease() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()
         val b = f.audio.starts.single()
         f.audio.facts = f.audio.facts.copy(elapsed = 7.0)
         advanceTimeBy(251)
-        f.disconnect()
+        f.channel.defaultNetworkLost()
+        runCurrent()
+        assertFalse(f.socket.isOpen)
+        f.socket = Socket()
         assertTrue(f.view.offline)
         advanceTimeBy(2_000)
         assertTrue(f.audio.facts.isPlaying)
@@ -550,9 +553,44 @@ class AccountChannelTest {
         f.connect(); f.snapshot(revision = 2, cursor = first.copy(positionMs = 7_000), connection = "socket-2")
         assertEquals(listOf(b), f.audio.starts)
         assertEquals(0, f.audio.pauses)
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.localOutput)
+        assertTrue(f.socket.sent.any { it.kind == "refresh" })
+        assertTrue(f.socket.sent.any { it.kind == "report" })
+        assertTrue(f.socket.commands().isEmpty())
+    }
+
+    @Test fun interruptedStreamRestartsAtItsMeasuredPositionWhenTheSameOutputReconnects() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val native = f.audio.starts.single()
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.0, isPlaying = false, error = "connection")
+        assertTrue(f.audio.observations.tryEmit(AudioObservation(native, f.audio.facts)))
+        runCurrent()
+        f.disconnect()
+        f.connect(); f.snapshot(connection = "new-socket")
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.isPlaying)
+        assertEquals(listOf(0.0, 7.0), f.audio.seeks)
+    }
+
+    @Test fun expiredLeaseRejoinsOnlyAfterTheServerConfirmsTheContinuingCursor() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val native = f.audio.starts.single()
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.0)
+        advanceTimeBy(251)
+        f.disconnect()
+        f.connect(); f.snapshot(generation = 3, revision = 2, cursor = first.copy(desiredPlaying = false), connection = "socket-2")
+        val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
         assertTrue(f.view.isolatedOutput)
-        assertTrue(f.socket.sent.any { it.kind == "ping" })
-        assertTrue(f.socket.sent.none { it.kind in setOf("report", "refresh", "command") })
+        val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+        assertEquals(first.copy(positionMs = 7_000), cursor)
+        f.snapshot(generation = 3, revision = 3, cursor = cursor, connection = "socket-2")
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.localOutput)
+        assertEquals(listOf(native), f.audio.starts)
+        assertEquals(0, f.audio.pauses)
     }
 
     @Test fun naturalAdvanceThroughDuplicateStartsImmediatelyAndEchoDoesNotRestart() = runTest {

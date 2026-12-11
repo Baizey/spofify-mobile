@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
+import dev.spofify.mobile.core.http.TransientAudioLoadFailure
 import dev.spofify.mobile.core.playback.*
 import java.io.Closeable
 import kotlinx.coroutines.*
@@ -44,7 +45,7 @@ internal class Media3AudioExecutor(
             .setMediaSourceFactory(SessionMusicSourceFactory(sessions, identity, cache) { source }
                 .setLoadErrorHandlingPolicy(AudioLoadRecovery()))
             .setAudioAttributes(attrs, focus).setHandleAudioBecomingNoisy(focus)
-            .setWakeMode(C.WAKE_MODE_LOCAL).build()
+            .setWakeMode(C.WAKE_MODE_NETWORK).build()
     }
     private var primary = Deck(true)
     private var source: AudioSourceOwner?
@@ -286,10 +287,11 @@ internal class Media3AudioExecutor(
         deck.track = track
         deck.sourceGrant = if (localOnly) null else sessions.onlineGrant.value
         deck.localSource = localOnly
-        deck.onlineCacheAllowed = onlineCacheAllowed
+        val permitsCache = { !sessions.manualOffline.value && onlineCacheAllowed?.invoke() != false }
+        deck.onlineCacheAllowed = permitsCache.takeIf { localOnly }
         if (localOnly) deck.player.setMediaSource(localMusicSource(item,
-            LocalMusicRanges(installed, owner::isCurrent, onlineCacheAllowed ?: { false }) { current ->
-                cache.sourceChoice(current, downloadOnly = onlineCacheAllowed == null)
+            LocalMusicRanges(installed, owner::isCurrent, permitsCache) { current ->
+                cache.sourceChoice(current)
             }), position)
         else deck.player.setMediaItem(item, position)
         deck.player.prepare()
@@ -345,10 +347,25 @@ internal class Media3AudioExecutor(
             attempted = null
         }
         val installed = source ?: return
-        if (installed.networkStopped || installed.verifiedDownload) return
+        if (installed.verifiedDownload) return
+        if (installed.networkStopped) {
+            if (!isolated && installed.drainOnLoss && hasPlaybackAuthority() && player.playWhenReady &&
+                sessions.onlineGrant.value?.identity == identity && !sessions.manualOffline.value) {
+                val track = primary.track ?: return
+                val owner = audioLoadScope ?: return
+                val position = player.currentPosition.coerceAtLeast(0)
+                draining?.cancel()
+                retireSource()
+                val resumed = AudioSourceOwner("resumed-${installed.key}", track.id)
+                check(resumed.bind(owner))
+                source = resumed
+                install(primary, track, resumed, owner, localOnly = false, position = position)
+            }
+            return
+        }
         primary.onlineCacheAllowed?.let { permitsCache ->
-            if (!isolated && permitsCache()) return
-            // AUTO-only bytes have no isolated authority. Discard buffered bytes as well as future ranges.
+            if (permitsCache() || installed.downloadRetention == null) return
+            // Explicit offline mode or a retired speculative start revoked this temporary pin.
             val lost = binding ?: return
             pause(retireMedia = true)
             terminalError = "connection"
@@ -357,7 +374,7 @@ internal class Media3AudioExecutor(
         }
         if (primary.localSource) {
             if (installed.downloadRetention == null) return // Initial local preparation has not selected a pin.
-        } else if (!isolated) return
+        } else if (!isolated || installed.downloadRetention != null && !sessions.manualOffline.value) return
         val continuing = preparation == null && player.playWhenReady && hasPlaybackAuthority()
         installed.stopNetwork(drain = continuing)
         if (!continuing) return
@@ -368,9 +385,9 @@ internal class Media3AudioExecutor(
         draining?.cancel()
         draining = scope.launch {
             fun current() = source === installed && binding == currentBinding && permit() && player.playWhenReady
-            val hasDownload = withContext(Dispatchers.IO) { cache.hasPlayableDownload(track.id, owner::isCurrent) }
+            val hasLocalAudio = withContext(Dispatchers.IO) { cache.hasPlayableLocal(track.id, sessions.manualOffline.value, owner::isCurrent) }
             if (!current()) return@launch
-            if (hasDownload && player.playbackState != Player.STATE_ENDED) {
+            if (hasLocalAudio && player.playbackState != Player.STATE_ENDED) {
                 val position = player.currentPosition.coerceAtLeast(0)
                 retireSource()
                 val local = AudioSourceOwner("offline-${installed.key}", track.id)
@@ -559,13 +576,21 @@ internal class Media3AudioExecutor(
         return playbackAuthority?.invoke() == true
     }
 
+    private fun mediaError(): String {
+        val error = player.playerError ?: return ""
+        val networkFailure = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            generateSequence<Throwable>(error) { it.cause }.any { it is TransientAudioLoadFailure }
+        return if (networkFailure) "connection" else "media"
+    }
+
     override fun facts(): AudioFacts {
         checkThread()
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0) ?: 0.0
         return AudioFacts(binding = binding, elapsed = player.currentPosition.coerceAtLeast(0) / 1000.0,
             duration = duration, isPlaying = player.isPlaying && confirmingStart != generation,
             isBuffering = player.playbackState == Player.STATE_BUFFERING, isLoading = player.isLoading,
-            error = terminalError.ifEmpty { if (player.playerError != null) "media" else "" },
+            error = terminalError.ifEmpty(::mediaError),
             ended = binding != null && endedBinding == binding,
             stoppedByRefusal = terminalError == "blocked" && playbackAuthority == null && !player.playWhenReady && !player.isPlaying,
             localRecording = source?.takeIf { it.job.isActive && it.trackId == binding?.trackId &&
@@ -576,8 +601,9 @@ internal class Media3AudioExecutor(
         Log.w("SpofifyPlayer", "Playback $stage failed: result=$result state=${player.playbackState} " +
             "playWhenReady=${player.playWhenReady} suppression=${player.playbackSuppressionReason} " +
             "mediaErrorCode=${player.playerError?.errorCode ?: 0}")
+        val failure = if (result == AudioResult.BLOCKED) "blocked" else mediaError().ifEmpty { "media" }
         pause(retireMedia = true)
-        terminalError = if (result == AudioResult.BLOCKED) "blocked" else "media"
+        terminalError = failure
         return result
     }
 
