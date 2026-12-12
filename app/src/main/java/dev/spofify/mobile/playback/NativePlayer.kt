@@ -171,7 +171,10 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
     }
 
     fun foreground(returned: Boolean) {
-        if (returned) reconnect?.foregroundReturned()
+        if (returned) {
+            target.value?.controller?.foregroundReturned()
+            reconnect?.foregroundReturned()
+        }
         music.verifyDownloads()
         music.personal.checkFreshness()
         maintenance?.refreshNow()

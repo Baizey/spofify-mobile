@@ -176,6 +176,17 @@ class LocalPlaybackControllerTest {
         assertEquals(1, h.audio.attempts.size)
     }
 
+    @Test fun nativeRejectionAtNaturalAdvanceDoesNotSkipAPlayableRowOrClaimItsAudioIsMissing() = runTest {
+        val h = Harness(this)
+        h.controller.playCollection(playlist); runCurrent()
+        h.audio.rejectPreparation = true
+        h.audio.end(h.audio.starts.single()); runCurrent()
+        assertEquals("b", h.state.current?.id)
+        assertEquals("output", h.state.error)
+        assertEquals(listOf("a", "b"), h.library.probes)
+        assertFalse(h.state.isPlaying)
+    }
+
     @Test fun unavailableRowsCannotEnterNewQueue() = runTest {
         val h = Harness(this)
         h.library.missing += "b"
@@ -308,7 +319,7 @@ class LocalPlaybackControllerTest {
         h.audio.actual = h.audio.actual.copy(ended = true, error = "raw source details", isLoading = true, isBuffering = true)
         h.audio.observations.tryEmit(AudioObservation(current, h.audio.actual))
         runCurrent()
-        assertEquals("media", h.state.error)
+        assertEquals("output", h.state.error)
         assertFalse(h.state.isPlaying)
         assertFalse(h.state.isLoading)
         assertFalse(h.state.isBuffering)
@@ -552,10 +563,11 @@ class LocalPlaybackControllerTest {
         }
     }
 
-    @Test fun mediaFailureDoesNotSkipASuccessorWhoseBytesAreStillReportedPresent() = runTest {
+    @Test fun typedMediaFailureDoesNotSkipASuccessorWhoseBytesAreStillReportedPresent() = runTest {
         val h = Harness(this)
         h.controller.playCollection(playlist); runCurrent()
         h.audio.failPreparation = true
+        h.audio.failureEvidence = "media"
         h.audio.end(h.audio.starts.single()); runCurrent()
         assertEquals(listOf("a", "b", "b"), h.library.probes)
         assertEquals("b", h.state.current?.id)
@@ -563,6 +575,14 @@ class LocalPlaybackControllerTest {
         assertEquals(0.0, h.state.elapsed, 0.0)
         assertFalse(h.state.desiredPlaying)
         assertFalse(h.state.isPlaying)
+    }
+
+    @Test fun loadFailureWithoutNativeEvidenceIsNotAMediaFailure() = runTest {
+        val h = Harness(this)
+        h.audio.failPreparation = true
+        assertTrue(h.controller.playTrack(PlaybackTrackReference("a"))); runCurrent()
+        assertEquals("a", h.state.current?.id)
+        assertEquals("output", h.state.error)
     }
 
     @Test fun exhaustedFallbackRestoresSurvivingPlayNextPriorityAfterLiveEdits() = runTest {
@@ -768,6 +788,8 @@ class LocalPlaybackControllerTest {
         }
         var hold: Gate? = null
         var failPreparation = false
+        var failureEvidence = ""
+        var rejectPreparation = false
 
         override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double): AudioResult =
             error("Local preparation must also check authorization")
@@ -778,8 +800,11 @@ class LocalPlaybackControllerTest {
             attempts += Attempt(binding, elapsed, desiredPlaying, isAuthorized)
             actual = AudioFacts(binding, elapsed, nativeDuration, isLoading = true, isBuffering = true)
             hold?.await()
-            if (!isAuthorized()) return AudioResult.REJECTED
-            if (failPreparation) return AudioResult.MEDIA
+            if (!isAuthorized() || rejectPreparation) return AudioResult.REJECTED
+            if (failPreparation) {
+                actual = actual.copy(error = failureEvidence)
+                return AudioResult.MEDIA
+            }
             if (desiredPlaying && endsOnPlayAtDuration && elapsed >= nativeDuration) {
                 end(binding, elapsed)
                 return AudioResult.OK

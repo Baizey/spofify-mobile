@@ -26,7 +26,8 @@ internal class LocalMusicRanges(
         return try {
             choice.openLocal(installed.trackId, position, allowTemporary = allowTemporary,
                 onRecording = { installed.localRecording = it },
-                onChoice = { installed.downloadRetention = it }) ?: throw IOException("Song unavailable locally")
+                onChoice = { installed.downloadRetention = it }) ?: if (active()) throw OfflineAudioUnavailable()
+                else throw InterruptedIOException("Local audio source retired")
         } catch (e: IOException) { onReadFailure(); throw e }
     }
 

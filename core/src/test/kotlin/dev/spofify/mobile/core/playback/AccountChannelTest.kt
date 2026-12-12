@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.personal.PersonalUpdate
 import org.junit.Assert.*
 import org.junit.Test
@@ -591,6 +592,151 @@ class AccountChannelTest {
         assertTrue(f.view.localOutput)
         assertEquals(listOf(native), f.audio.starts)
         assertEquals(0, f.audio.pauses)
+    }
+
+    @Test fun survivingSocketReopensAfterActiveLeaseExpiryWithoutReloadingTheDuplicateRow() = runTest {
+        val f = Fixture(this)
+        val playing = AccountCursor(rows[1].key, "second-visit", 0, true)
+        f.connect(); f.snapshot(cursor = playing)
+        val native = f.audio.starts.single()
+        val recording = MusicRecording("same-digest", "pinned-instance")
+        // The decoder may be ahead of the paused app looper's last ticker sample.
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.25, localRecording = recording)
+        val oldSocket = f.socket
+        assertTrue(f.channel.jump(rows.first().key)) // Enqueued but not known to have committed.
+        val oldJump = oldSocket.commands().single()
+        val checkpoint = playing.copy(positionMs = 6_000, desiredPlaying = false)
+        f.snapshot(owner = null, generation = 2, revision = 2, cursor = checkpoint)
+        assertFalse(oldSocket.isOpen)
+        assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
+        assertTrue(f.view.isPlaying)
+        assertFalse(oldSocket.sent.any { (it.kind == "report" || it.kind == "refresh") && it.long("generation") == 2L })
+
+        f.socket = Socket(); f.connect()
+        f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
+        val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
+        val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+        assertEquals(playing.copy(positionMs = 7_250), cursor)
+        assertTrue(f.view.isolatedOutput)
+        f.snapshot(generation = 3, revision = 3, cursor = cursor, connection = "socket-2")
+        assertFalse(f.view.isolatedOutput)
+        assertTrue(f.view.isPlaying)
+        assertEquals(rows[1].key, f.view.current?.key)
+        assertEquals(recording, f.view.localRecording)
+        assertEquals(48.0, f.channel.liveLocalDurationFor(recording)!!, 0.0)
+        assertEquals(listOf(native), f.audio.starts)
+        assertEquals(0, f.audio.pauses)
+        assertEquals(listOf(oldJump), oldSocket.commands())
+        assertTrue(f.socket.commands().isEmpty())
+    }
+
+    @Test fun leaseRecoveryYieldsToCommittedHandoffAndDoesNotInterruptPendingSelect() = runTest {
+        val checkpoint = first.copy(positionMs = 5_000, desiredPlaying = false)
+        val recovering = Fixture(this)
+        recovering.connect(); recovering.snapshot()
+        val native = recovering.audio.guards.single()
+        recovering.snapshot(owner = null, generation = 2, revision = 2, cursor = checkpoint)
+        assertFalse(recovering.socket.isOpen)
+        assertTrue(native()) // Offline playback remains authorized until the new snapshot.
+        recovering.socket = Socket(); recovering.connect()
+        recovering.snapshot(owner = "other", generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
+        assertFalse(native())
+        assertFalse(recovering.audio.facts.isPlaying)
+        assertFalse(recovering.view.localOutput)
+        assertEquals("other", recovering.view.snapshot?.selectedDeviceId)
+        assertTrue(recovering.socket.sent.none { it.kind in setOf("command", "reconcileClaim", "report", "refresh") })
+
+        val selecting = Fixture(this)
+        selecting.connect(); selecting.snapshot()
+        assertTrue(selecting.channel.selectDevice("other"))
+        selecting.result(selecting.socket.commands().single(), "accepted", 1)
+        selecting.snapshot(owner = null, generation = 2, revision = 2, cursor = checkpoint)
+        assertTrue(selecting.socket.isOpen)
+        assertFalse(selecting.audio.facts.isPlaying)
+        assertEquals(1, selecting.socket.commands().size)
+    }
+
+    @Test fun aPendingStopOrHandoffIsNotReversedOnReconnectionAfterExpiry() = runTest {
+        for (command in listOf<(AccountChannel) -> Boolean>({ it.pause() }, { it.stop() }, { it.selectDevice("other") })) {
+            val f = Fixture(this)
+            f.connect(); f.snapshot()
+            assertTrue(command(f.channel))
+            val oldSocket = f.socket
+            val sent = oldSocket.commands().single()
+            f.disconnect()
+            f.connect(); f.snapshot(generation = 3, revision = 2, cursor = first.copy(desiredPlaying = false), connection = "socket-2")
+            assertFalse(f.view.isolatedOutput)
+            assertFalse(f.view.desiredPlaying)
+            assertFalse(f.audio.facts.isPlaying)
+            assertEquals(1, f.audio.starts.size)
+            assertTrue(f.socket.sent.none { it.kind in setOf("command", "reconcileClaim") })
+            assertEquals(listOf(sent), oldSocket.commands())
+            f.channel.close()
+        }
+    }
+
+    @Test fun rejectedOrUnansweredOpeningClaimDoesNotLeaveASelectedPrivateOutputForever() = runTest {
+        for (answered in listOf(true, false)) {
+            val f = Fixture(this)
+            f.connect(); f.snapshot()
+            val checkpoint = first.copy(desiredPlaying = false)
+            f.snapshot(owner = null, generation = 2, revision = 2, cursor = checkpoint)
+            f.socket = Socket(); f.connect()
+            f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
+            assertTrue(f.view.isolatedOutput)
+            if (answered) {
+                f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
+                assertFalse(f.view.isolatedOutput)
+                assertFalse(f.audio.facts.isPlaying)
+                assertTrue(f.socket.isOpen)
+            } else {
+                advanceTimeBy(5_001); runCurrent()
+                assertFalse(f.socket.isOpen)
+                assertTrue(f.view.offline)
+            }
+            assertEquals(1, f.socket.sent.count { it.kind == "reconcileClaim" })
+            assertTrue(f.socket.commands().isEmpty())
+            if (!answered) {
+                f.socket = Socket(); f.connect()
+                f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-3")
+                assertFalse(f.view.isolatedOutput)
+                assertFalse(f.audio.facts.isPlaying)
+                assertTrue(f.socket.sent.none { it.kind == "reconcileClaim" })
+            }
+            assertEquals(1, f.audio.starts.size)
+            f.channel.close()
+        }
+    }
+
+    @Test fun foregroundImmediatelyRefreshesOnlyABoundOwner() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val sent = f.socket.sent.size
+        f.channel.foregroundReturned()
+        assertEquals(listOf("refresh", "ping"), f.socket.sent.drop(sent).map { it.kind })
+        f.snapshot(owner = "other", generation = 2)
+        val following = f.socket.sent.size
+        f.channel.foregroundReturned()
+        assertEquals(listOf("ping"), f.socket.sent.drop(following).map { it.kind })
+        f.channel.setOffline(true)
+        val offline = f.socket.sent.size
+        f.channel.foregroundReturned()
+        assertEquals(offline, f.socket.sent.size)
+    }
+
+    @Test fun remoteFailureAndSelectionRejectionNeverAssertAMediaFailure() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = "other")
+        assertTrue(f.channel.selectDevice("self"))
+        f.result(f.socket.commands().single(), "unavailable", 1)
+        assertEquals("unavailable", f.view.error)
+        assertEquals("", f.view.playback?.error)
+        assertFalse(f.view.transferPending)
+        f.snapshot(owner = "other", observation = AccountObservation(first.key, first.occurrence, 0, WALL, "failed"))
+        assertEquals("output", f.view.playback?.error)
+        assertTrue(f.view.desiredPlaying)
+        assertFalse(f.view.isPlaying)
+        assertTrue(f.audio.starts.isEmpty())
     }
 
     @Test fun naturalAdvanceThroughDuplicateStartsImmediatelyAndEchoDoesNotRestart() = runTest {

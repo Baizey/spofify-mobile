@@ -99,12 +99,15 @@ class AudioLoadRecoveryTest {
     }
 
     @Test fun authorizationAndInvalidRangesAreNotTransient() = fixture { server, api ->
-        for (status in listOf(401, 403, 404, 416, 429)) {
+        for (status in listOf(401, 403, 404, 410, 416, 429)) {
             val observed = mutableListOf<Int>()
+            val before = server.requestCount
             server.enqueue(MockResponse().setResponseCode(status))
-            assertTrue(runCatching { api.open(4, headers = { code, _ -> observed.add(code) }) }
-                .exceptionOrNull() is AuthFailure)
+            val failure = runCatching { api.open(4, headers = { code, _ -> observed.add(code) }) }.exceptionOrNull()
+            val expected = if (status == 404 || status == 410) MissingTrackAudio::class.java else AuthFailure::class.java
+            assertEquals("failure classification for HTTP $status", expected, failure?.javaClass)
             assertEquals(listOf(status), observed)
+            assertEquals("no retry for HTTP $status", before + 1, server.requestCount)
         }
         for (invalid in listOf(
             response("efgh"), // ignored Range
@@ -113,10 +116,11 @@ class AudioLoadRecoveryTest {
             response("efgh").setResponseCode(206).setHeader("Content-Range", "bytes 4-7/8")
                 .setHeader("Content-Encoding", "gzip"),
         )) {
+            val before = server.requestCount
             server.enqueue(invalid)
             assertTrue(runCatching { api.open(4) }.exceptionOrNull() is AuthFailure)
+            assertEquals("no retry for an invalid range response", before + 1, server.requestCount)
         }
-        assertEquals(9, server.requestCount)
     }
 
     @Test fun retryRejectsChangedValidatorsLengthOrIncompleteSuffixBeforeUse() = fixture { server, api ->

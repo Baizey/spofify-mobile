@@ -50,7 +50,8 @@ internal fun Long.seconds() = this / 1_000.0
             shuffle = shuffle, elapsed = elapsedMs.seconds().let { if (duration > 0) minOf(it, duration) else it },
             desiredPlaying = cursor.desiredPlaying, isPlaying = fact?.status == "playing",
             isBuffering = fact?.status == "buffering", isLoading = fact?.status == "loading", duration = duration,
-            error = if (fact?.status == "failed") "media" else "",
+            // v3 reports failure without a cause. Only the executing device can identify a media error.
+            error = if (fact?.status == "failed") "output" else "",
             highKeys = buildList {
                 for (upcoming in queue.listIterator(pos + 1)) if (upcoming.intent != "low") add(upcoming.key)
             },

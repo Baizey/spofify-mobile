@@ -11,7 +11,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
-import dev.spofify.mobile.core.http.TransientAudioLoadFailure
 import dev.spofify.mobile.core.playback.*
 import java.io.Closeable
 import kotlinx.coroutines.*
@@ -578,10 +577,7 @@ internal class Media3AudioExecutor(
 
     private fun mediaError(): String {
         val error = player.playerError ?: return ""
-        val networkFailure = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            generateSequence<Throwable>(error) { it.cause }.any { it is TransientAudioLoadFailure }
-        return if (networkFailure) "connection" else "media"
+        return nativeAudioFailure(error.errorCode, error)
     }
 
     override fun facts(): AudioFacts {
@@ -601,7 +597,7 @@ internal class Media3AudioExecutor(
         Log.w("SpofifyPlayer", "Playback $stage failed: result=$result state=${player.playbackState} " +
             "playWhenReady=${player.playWhenReady} suppression=${player.playbackSuppressionReason} " +
             "mediaErrorCode=${player.playerError?.errorCode ?: 0}")
-        val failure = if (result == AudioResult.BLOCKED) "blocked" else mediaError().ifEmpty { "media" }
+        val failure = if (result == AudioResult.BLOCKED) "blocked" else mediaError().ifEmpty { "output" }
         pause(retireMedia = true)
         terminalError = failure
         return result

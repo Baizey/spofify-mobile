@@ -7,7 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** A terminal native failure cannot keep an unpromotable FGS alive on stale server intent. */
 private fun nativePlaybackFailedWithoutWork(facts: AudioFacts, localPlayWhenReady: Boolean): Boolean =
-    (facts.error == "media" || (facts.error == "blocked" && !localPlayWhenReady)) &&
+    (facts.error in setOf("media", "unavailable", "output") || (facts.error == "blocked" && !localPlayWhenReady)) &&
         !facts.isPlaying && !facts.isBuffering && !facts.isLoading
 
 /** Intent and native playWhenReady retain service lifetime; neither is presented as proof of sound. */

@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.MainActivity
 import dev.spofify.mobile.SpofifyApplication
 import dev.spofify.mobile.core.auth.AuthState
+import dev.spofify.mobile.core.playback.AudioBinding
 import dev.spofify.mobile.core.playback.PlaybackConnectionState
 import dev.spofify.mobile.core.playback.PlaybackContext
 import dev.spofify.mobile.core.playback.PlaybackTrack
@@ -105,12 +106,40 @@ class BackgroundPlaybackAdmissionTest {
                         shell("input keyevent KEYCODE_SLEEP")
                         await("screen off", diagnostics) { !power.isInteractive }
                         val refreshes = origin.refreshes.get()
-                        val position = main { requireNotNull(app.playback.current).audio.player.currentPosition }
-                        await("playing and refreshing the device lease with the screen off", diagnostics) {
-                            val phone = app.playback.current ?: return@await false
-                            !power.isInteractive && phone.view?.localOutput == true && phone.audio.player.isPlaying &&
-                                phone.audio.player.currentPosition > position && origin.refreshes.get() > refreshes
+                        val reads = origin.audioReads()
+                        val before = main {
+                            val phone = requireNotNull(app.playback.current)
+                            val view = requireNotNull(phone.view)
+                            val snapshot = requireNotNull(view.snapshot)
+                            DarkPlayback(view.connectionId, snapshot.outputVersion,
+                                requireNotNull(snapshot.state.occurrence).eventId,
+                                requireNotNull(phone.audio.facts().binding), phone.audio.player.currentPosition)
                         }
+                        // No polling or wake input during the window. Screen off is not a claim of Doze.
+                        val darkSince = SystemClock.elapsedRealtime()
+                        SystemClock.sleep(DARK_PLAYBACK_MS)
+                        val darkMs = SystemClock.elapsedRealtime() - darkSince
+                        main {
+                            val phone = requireNotNull(app.playback.current)
+                            val view = requireNotNull(phone.view)
+                            assertFalse("display must still be off", power.isInteractive)
+                            assertTrue("screen dark beyond the 10s owner lease", darkMs >= DARK_PLAYBACK_MS)
+                            assertTrue("real Media3 and its foreground service are active", phone.audio.player.isPlaying && isMediaForeground())
+                            assertTrue("audio clock advanced across lease window", phone.audio.player.currentPosition >= before.position + 9_000)
+                            assertTrue(view.localOutput)
+                            assertEquals(PlaybackConnectionState.READY, view.connection)
+                            assertEquals(before.connectionId, view.connectionId)
+                            assertEquals(before.generation, view.snapshot?.outputVersion)
+                            assertEquals(before.eventId, view.snapshot?.state?.occurrence?.eventId)
+                            assertEquals(before.binding, phone.audio.facts().binding)
+                            assertTrue(view.playback?.error.isNullOrEmpty())
+                        }
+                        assertTrue("lease refreshes continued while dark", origin.refreshes.get() - refreshes >= 2)
+                        assertEquals("no media reopen while dark", reads, origin.audioReads())
+                        instrumentation.sendStatus(2, Bundle().apply {
+                            putLong("screen_dark_playback_ms", darkMs)
+                            putInt("screen_dark_refreshes", origin.refreshes.get() - refreshes)
+                        })
                     } finally {
                         shell("input keyevent KEYCODE_WAKEUP")
                         shell("wm dismiss-keyguard")
@@ -187,6 +216,9 @@ class BackgroundPlaybackAdmissionTest {
             }
         }
     }
+
+    private data class DarkPlayback(val connectionId: String, val generation: Long, val eventId: String,
+        val binding: AudioBinding, val position: Long)
 
     private fun assertHeldSource() = main {
         val player = requireNotNull(app.playback.current?.audio?.player)
@@ -329,6 +361,7 @@ class BackgroundPlaybackAdmissionTest {
     }
 
     private companion object {
+        const val DARK_PLAYBACK_MS = 12_000L
         const val TRACK = "background-wave"
         // Received auth cookies need an absolute expiry (as in OkHttpAuthApiTest).
         const val COOKIE = "spofify_session=synthetic; Path=/; HttpOnly; Max-Age=3600; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
