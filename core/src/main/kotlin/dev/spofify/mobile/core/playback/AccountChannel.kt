@@ -36,7 +36,11 @@ class AccountChannel(
     private var superseded = false
     private var online = false
     private var retainedLocal = false
-    private var openingCursor: AccountCursor? = null
+    private data class OpeningClaim(val cursor: AccountCursor, val deadline: Long)
+    private var openingClaim: OpeningClaim? = null
+    // A validated expiry or an interrupted opening claim must yield to the next canonical snapshot.
+    private var recoveringExpiredLease = false
+    private var stopOrHandoffPendingOnLoss = false
     @Volatile private var localAuthority = true
     private var deviceId = ""
     private var connectionId = ""
@@ -49,6 +53,7 @@ class AccountChannel(
     private var nativeCursor = AccountCursor.Empty
     private var exhaustedVisit: Pair<String, Long>? = null
     private var nativeFact: AccountObservation? = null
+    private var carriedAudioBinding: AudioBinding? = null
     private var nativeRevision = 0L
     private var execution = 0L
     private data class AdvanceReport(val advance: AccountAdvance, var observation: AccountObservation? = null,
@@ -105,6 +110,10 @@ class AccountChannel(
                 val now = clock.monotonicMs()
                 playStart?.let { if (!validStart(it)) discardPlayStart(restore = startOwner()) }
                 if (pauseOnEcho?.let { now >= it.deadline } == true) pauseOnEcho = null
+                if (openingClaim?.let { now >= it.deadline } == true) {
+                    socket?.close()
+                    continue
+                }
                 val repair = syncRepair
                 if (repair != null && repair.life == life && repair.socket === socket && now >= repair.deadline) {
                     // READY alone cannot wake reconnect. Retire only the binding which failed
@@ -169,7 +178,8 @@ class AccountChannel(
         val facts = engine.samplePrepared(row.key, visit.eventId)
             ?.takeUnless { it.ended || it.error.isNotEmpty() } ?: return null
         val binding = facts.binding ?: return null
-        if ((!privateOutput && binding.outputVersion != owner.generation) || binding.trackId != row.id) return null
+        if ((!privateOutput && binding.outputVersion != owner.generation && binding != carriedAudioBinding) ||
+            binding.trackId != row.id) return null
         // A private output may be draining unversioned HTTP samples after loss. Do not bind extras to it.
         return facts.takeUnless { privateOutput && it.localRecording == null }
     }
@@ -203,7 +213,7 @@ class AccountChannel(
             val extrapolate = if (!isOwner() && compatible?.status == "playing") (age ?: 0).coerceIn(0, 10_000) else 0
             val pos = fact?.let { (it.positionMs + extrapolate).coerceAtMost(MAX_SAFE_INTEGER) } ?: projected.cursor.positionMs
             q = projected.presentation(fact, pos).let { p ->
-                if (isOwner() && fact?.status == "failed") p.copy(error = engine.state.value.error.ifEmpty { "media" }) else p
+                if (isOwner() && fact?.status == "failed") p.copy(error = engine.state.value.error.ifEmpty { "output" }) else p
             }
         }
         val outputVersion = owner.generation
@@ -227,6 +237,7 @@ class AccountChannel(
     fun setOffline(manual: Boolean) {
         if (connection == PlaybackConnectionState.CLOSED || !current()) return
         this.manual = manual
+        if (manual) recoveringExpiredLease = false
         if (!manual) {
             if (superseded) { superseded = false; localAuthority = true; publish() }
             return
@@ -245,6 +256,11 @@ class AccountChannel(
         socket?.close()
     }
 
+    /** The main-looper pulse may have been delayed while the phone was asleep. */
+    fun foregroundReturned() {
+        if (hasOpenPlaybackConnection) pulse()
+    }
+
     fun connect(name: String, deviceId: String, personalGrant: OnlineGrant? = null): Job {
         if (!current() || manual || superseded || connection == PlaybackConnectionState.CLOSED) return scope.launch { }
         val attempt = ++life
@@ -260,7 +276,7 @@ class AccountChannel(
         return scope.launch {
             if (attempt != life || !current() || manual) return@launch
             var conn: PlaybackConnection? = null
-            var pulse: Job? = null
+            var pulser: Job? = null
             var handshake: Job? = null
             try {
                 val started = clock.monotonicMs()
@@ -285,10 +301,9 @@ class AccountChannel(
                             if (initial) {
                                 initial = false
                                 handshake.cancel()
-                                pulse = launch {
+                                pulser = launch {
                                     while (isActive && life == attempt && current()) {
-                                        if (isOwner()) send(fields("type" to "refresh", "generation" to owner.generation))
-                                        ping()
+                                        pulse()
                                         delay(2_000)
                                     }
                                 }
@@ -316,7 +331,7 @@ class AccountChannel(
                 // Invalid transport or frame. Isolate this binding rather than mutating the next one.
             } finally {
                 handshake?.cancel()
-                pulse?.cancel()
+                pulser?.cancel()
                 conn?.close()
                 if (life == attempt && connection != PlaybackConnectionState.CLOSED) {
                     socket = null
@@ -327,7 +342,11 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
-        openingCursor = null
+        if (replaced || manual) recoveringExpiredLease = false
+        else if (openingClaim != null) recoveringExpiredLease = true
+        if (replaced || manual) stopOrHandoffPendingOnLoss = false
+        else if (online) stopOrHandoffPendingOnLoss = stopOrHandoffPending()
+        openingClaim = null
         discardPlayStart(restore = false)
         pauseOnEcho = null
         retiredStarts.clear()
@@ -382,6 +401,21 @@ class AccountChannel(
         // Only a validated snapshot for this binding can fence its old authority. A late reply
         // still proves revocation, but must not be used to recover the expired binding.
         if (repair != null) require(repair.life == life && repair.socket === socket && sameBinding)
+        // Go checkpoints and pauses the exact visit at expiry, advancing the revision once.
+        // A surviving socket cannot regain an ordinary claim on its own.
+        val expiryCheckpoint = nextSession == sessionId && nextRevision == revision + 1 &&
+            confirmed.sameTraversal(next) && confirmed.collectionFirst == next.collectionFirst &&
+            confirmed.cursor.sameVisit(next.cursor) &&
+            confirmed.cursor.desiredPlaying && !next.cursor.desiredPlaying
+        if (sameBinding && repair == null && isOwner() && expiryCheckpoint &&
+            nextOwner == AccountOwner(owner.generation + 1) &&
+            (engine.state.value.desiredPlaying || engine.state.value.error == "connection") && !stopOrHandoffPending()) {
+            // Stop the old binding, not the decoder. Only the server can award the new claim.
+            // Do not issue a select: a concurrent handoff must be allowed to win.
+            recoveringExpiredLease = true
+            socket?.close()
+            return
+        }
         if (sameBinding) witnessGeneration(nextOwner.generation)
         if (repair != null && clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
         if (online && nextSession == sessionId && (nextOwner.generation < witnessedGeneration ||
@@ -393,7 +427,7 @@ class AccountChannel(
         val previouslyOwner = isOwner()
         val old = confirmed
         val generationChanged = nextSession != sessionId || nextOwner.generation != owner.generation
-        val routineSync = personalSync && !desynced && previouslyOnline && !generationChanged &&
+        val routineSync = personalSync && openingClaim == null && !desynced && previouslyOnline && !generationChanged &&
             nextRevision == revision && next == old && nextOwner == owner && bindingId == connectionId
         personalSync = false
         orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
@@ -414,26 +448,38 @@ class AccountChannel(
         val localFailure = engine.state.value.error
         // A brief transport loss does not create a private visit. Rejoin only when the
         // room still recognizes this output and both traversals still describe the same work.
-        val sameTraversal = local.queue == next.queue && local.repeat == next.repeat && local.shuffle == next.shuffle
+        val sameTraversal = local.sameTraversal(next)
         val continuing = local.cursor.desiredPlaying || localFailure == "connection"
-        val sameOutput = !previouslyOnline && localAuthority && !interruptedByStart && sameTraversal && continuing &&
+        val sameOutput = !previouslyOnline && localAuthority && !interruptedByStart && sameTraversal &&
             nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId
-        val rebind = sameOutput && !generationChanged && next.cursor.desiredPlaying &&
-            old.cursor.sameVisit(next.cursor) && local.cursor.sameVisit(next.cursor) &&
+        val sameVisit = local.cursor.sameVisit(next.cursor)
+        val rebind = sameOutput && continuing && !generationChanged && next.cursor.desiredPlaying &&
+            old.cursor.sameVisit(next.cursor) && sameVisit &&
             (old.cursor.positionMs == next.cursor.positionMs || local.cursor.positionMs == next.cursor.positionMs)
-        // Expiry checkpoints and pauses the room, then a new grant increments the generation
-        // a second time. Reconcile only that transition, using the server's one-shot opening basis.
-        val expiredLease = sameOutput && nextOwner.generation == owner.generation + 2 && nextRevision == revision + 1 &&
-            old.cursor.desiredPlaying && !next.cursor.desiredPlaying && old.cursor.sameVisit(next.cursor) &&
-            old.queue == next.queue && old.repeat == next.repeat && old.shuffle == next.shuffle
+        // An ordinary claim after expiry increments generation again. Reconcile only an
+        // unchanged shared basis and the same exact local row/visit, never an old command.
+        val respectStopOrHandoff = stopOrHandoffPendingOnLoss
+        val expiredLease = sameOutput && expiryCheckpoint && sameVisit && continuing &&
+            !respectStopOrHandoff && nextOwner.generation == owner.generation + 2
+        val opening = openingClaim
         val acceptedCursor = sameBinding && !generationChanged && nextOwner.deviceId == deviceId &&
-            openingCursor == next.cursor && local.cursor.sameVisit(next.cursor) && sameTraversal && continuing
-        openingCursor = null
+            opening?.cursor == next.cursor && sameVisit && sameTraversal && continuing == next.cursor.desiredPlaying
+        openingClaim = null
+        val wasRecovering = recoveringExpiredLease
+        if (initial) {
+            recoveringExpiredLease = false
+            stopOrHandoffPendingOnLoss = false
+        }
         val reattached = rebind || acceptedCursor
-        if (reattached) retainedLocal = false
-        else if (!previouslyOnline && localAuthority && continuing) retainedLocal = true
-        val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
-            local.cursor.occurrence != null && local.cursor.occurrence == next.cursor.occurrence && !local.cursor.desiredPlaying
+        retainedLocal = when {
+            reattached -> false
+            expiredLease -> true
+            opening != null || wasRecovering || respectStopOrHandoff -> false
+            !previouslyOnline -> localAuthority && continuing
+            else -> retainedLocal
+        }
+        val pausedAfterLoss = !reattached && (!previouslyOnline || opening != null) && nextOwner.deviceId == deviceId &&
+            local.cursor.occurrence != null && sameVisit && !continuing
         if (generationChanged) {
             pauseOnEcho = null
             if (!previouslyOnline || nextSession != sessionId) clearPending()
@@ -474,11 +520,15 @@ class AccountChannel(
             if (expiredLease) {
                 val id = newCommandId()
                 if (id != null) {
-                    val cursor = local.cursor.copy(desiredPlaying = true)
+                    val measured = engine.sampleCurrent()?.elapsed?.takeIf(::safeSeconds)?.let(::secondsMs)
+                        ?: local.cursor.positionMs
+                    val cap = engine.state.value.current?.duration?.takeIf { it > 0 }?.let(::secondsMs)
+                    val desiredCursor = local.cursor.copy(positionMs = cap?.let { minOf(it, measured) } ?: measured,
+                        desiredPlaying = true)
                     val basis = AccountBasis(sessionId, owner.generation, revision, next.cursor.occurrence)
-                    openingCursor = cursor
-                    send(fields("type" to "reconcileClaim", "id" to id, "basis" to playbackJson.encodeToJsonElement(basis),
-                        "cursor" to playbackJson.encodeToJsonElement(cursor)))
+                    openingClaim = OpeningClaim(desiredCursor, clock.monotonicMs() + SYNC_REPAIR_MS)
+                    if (!send(fields("type" to "reconcileClaim", "id" to id, "basis" to playbackJson.encodeToJsonElement(basis),
+                        "cursor" to playbackJson.encodeToJsonElement(desiredCursor)))) socket?.close()
                 }
             }
             publish()
@@ -496,21 +546,40 @@ class AccountChannel(
             val keep = reattached && localFailure.isEmpty() || !interruptedByStart && previouslyOwner && !generationChanged &&
                 (if (awaitingTransport != null) committedTransport else old.cursor == next.cursor) &&
                 existingVisit.sameVisit(next.cursor) && existingVisit.desiredPlaying == next.cursor.desiredPlaying
-            if (!keep) { nativeFact = null; clearExecution() }
+            if (!keep) {
+                carriedAudioBinding = null
+                nativeFact = null
+                clearExecution()
+            } else if (reattached) carriedAudioBinding = engine.sampleCurrent()?.binding
             nativeRevision = revision
             nativeCursor = next.cursor
             val operation = ++execution
             publish() // FGS admission must see this device as current before the native start.
             if (execution != operation || !isOwner()) return
-            engine.adopt(next.presentation().let { if (pausedAfterLoss) it.copy(desiredPlaying = false,
+            val display = next.presentation().let { if (pausedAfterLoss) it.copy(desiredPlaying = false,
                 elapsed = local.cursor.positionMs.seconds(), error = localFailure) else if (reattached && localFailure == "connection") it.copy(elapsed = local.cursor.positionMs.seconds())
                 else if (keep) it.copy(elapsed = local.cursor.positionMs.seconds(),
                 isPlaying = engine.state.value.isPlaying, error = localFailure,
-                desiredPlaying = it.desiredPlaying && localFailure.isEmpty()) else it }, !keep)
-            if (keep) syncLocalMeasurements()
+                desiredPlaying = it.desiredPlaying && localFailure.isEmpty()) else it }
+            // A rejected/interrupted claim with a paused canonical cursor is not a request
+            // to prepare audio. Stop the old visit without opening a different source.
+            if ((opening != null || wasRecovering || respectStopOrHandoff) && !display.desiredPlaying) {
+                engine.pauseAt(display)
+                observed(AudioFacts(elapsed = display.elapsed))
+            } else {
+                engine.adopt(display, !keep)
+                if (keep) syncLocalMeasurements()
+            }
         }
         publish()
     }
+
+    private fun stopOrHandoffPending() = pending.values.any {
+        it.command.action.kind in setOf("pause", "close", "select")
+    }
+
+    private fun AccountState.sameTraversal(other: AccountState) =
+        queue == other.queue && repeat == other.repeat && shuffle == other.shuffle
 
     private fun syncLocalMeasurements() {
         val q = engine.state.value
@@ -1006,6 +1075,11 @@ class AccountChannel(
             if (settlements.isNotEmpty()) put("settlements", playbackJson.encodeToJsonElement(settlements.toList()))
         }
         if (send(frame)) settlements.clear()
+    }
+
+    private fun pulse() {
+        if (isOwner()) send(fields("type" to "refresh", "generation" to owner.generation))
+        ping()
     }
 
     private fun ping() {

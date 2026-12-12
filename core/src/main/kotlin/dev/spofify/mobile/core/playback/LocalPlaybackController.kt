@@ -519,16 +519,17 @@ class LocalPlaybackController(
                             if (keep(op)) onUnavailable()
                         } else if (keep(op)) {
                             val facts = audio.facts()
-                            fail(op, if (facts.binding == op.binding && facts.error == "connection") "connection" else "media", facts)
+                            fail(op, failureOf(op, facts), facts)
                         }
                     }
-                    AudioResult.REJECTED -> if (onUnavailable != null) onUnavailable() else fail(op, "unavailable")
+                    // Refusal says nothing about the recording. Do not skip to another row.
+                    AudioResult.REJECTED -> fail(op, "output")
                 }
             } catch (cancelled: CancellationException) {
-                if (scope.isActive && keep(op)) fail(op, audio.facts().takeIf { it.binding == op.binding }?.error.orEmpty())
+                if (scope.isActive && keep(op)) failFromNative(op)
                 throw cancelled
             } catch (_: Exception) {
-                if (keep(op)) fail(op, "media")
+                if (keep(op)) failFromNative(op)
             }
         }
         mutableState.value = next.copy(isPlaying = false, error = "")
@@ -582,13 +583,21 @@ class LocalPlaybackController(
         else advanceAvailable(previous)
     }
 
+    private fun failureOf(op: Operation, facts: AudioFacts) =
+        facts.error.takeIf { facts.binding == op.binding && it.isNotEmpty() } ?: "output"
+
+    private fun failFromNative(op: Operation) {
+        val facts = audio.facts()
+        fail(op, failureOf(op, facts), facts)
+    }
+
     private fun fail(op: Operation, error: String, native: AudioFacts = audio.facts()) {
         if (active !== op) return
         val observed = native.takeIf { it.binding == op.binding }
         val stoppedByRefusal = observed?.let { error == "blocked" && it.error == "blocked" && it.stoppedByRefusal } == true
         val failure = when (error) {
-            "unavailable", "blocked", "connection" -> error
-            else -> "media"
+            "media", "unavailable", "blocked", "connection" -> error
+            else -> "output"
         }
         invalidate(pauseNative = !stoppedByRefusal)
         val previous = state.value

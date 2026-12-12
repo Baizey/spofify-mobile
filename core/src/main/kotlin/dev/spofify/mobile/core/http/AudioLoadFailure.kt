@@ -8,6 +8,9 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+/** The authenticated audio endpoint explicitly said the requested track's audio is absent. */
+class MissingTrackAudio : IOException("Track audio missing")
+
 /** A transport failure safe to retry at the loader's requested byte offset, not an auth failure. */
 class TransientAudioLoadFailure internal constructor(cause: IOException? = null) :
     IOException("Audio transfer interrupted", cause)

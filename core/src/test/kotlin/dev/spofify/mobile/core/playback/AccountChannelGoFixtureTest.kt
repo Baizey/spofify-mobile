@@ -1,6 +1,7 @@
 package dev.spofify.mobile.core.playback
 
 import dev.spofify.mobile.core.auth.*
+import dev.spofify.mobile.core.http.MissingTrackAudio
 import dev.spofify.mobile.core.http.OkHttpAuthApi
 import java.net.URI
 import java.nio.file.Files
@@ -26,6 +27,7 @@ class AccountChannelGoFixtureTest {
         val track = System.getenv("SPOFIFY_V3_FIXTURE_TRACK") ?: ready?.getValue("trackIds")?.jsonArray?.first()?.jsonPrimitive?.content
         val device = System.getenv("SPOFIFY_V3_FIXTURE_DEVICE")
         val externalPeer = System.getenv("SPOFIFY_V3_FIXTURE_PEER")
+        val expiryCheck = System.getenv("SPOFIFY_V3_FIXTURE_LEASE_EXPIRY") == "1"
         require((device == null) == (externalPeer == null))
         assumeTrue("Requires an isolated Go server and local fixture account/track", listOf(origin, username, password, track).all { !it.isNullOrBlank() })
         val url = URI(requireNotNull(origin))
@@ -49,9 +51,10 @@ class AccountChannelGoFixtureTest {
             val instance = "android-v3-${UUID.randomUUID()}"
             val first = "$instance-a"
             val second = "$instance-b"
-            fun phone(name: String, id: String): Pair<AccountChannel, FixtureAudio> {
+            fun phone(name: String, id: String, afterConnect: (PlaybackConnection) -> PlaybackConnection = { it }): Pair<AccountChannel, FixtureAudio> {
                 val audio = FixtureAudio()
-                val channel = AccountChannel(sessions.playbackTransport(identity), audio, scope)
+                val transport = sessions.playbackTransport(identity)
+                val channel = AccountChannel(PlaybackTransport { n, d -> afterConnect(transport.connect(n, d)) }, audio, scope)
                 channels += channel
                 channel.connect(name, id)
                 return channel to audio
@@ -76,6 +79,10 @@ class AccountChannelGoFixtureTest {
                     while (!Files.isRegularFile(control.resolve("cross-rust-asserted"))) delay(25)
                 }
                 return@runBlocking
+            }
+            if (expiryCheck) {
+                val absent = runCatching { sessions.audio(identity, "missing-${UUID.randomUUID()}", 0, null).close() }.exceptionOrNull()
+                assertTrue("Only an authoritative missing-audio response gives positive media evidence", absent is MissingTrackAudio)
             }
             val (owner, ownerAudio) = phone("Fixture phone A", first)
             val initial = owner.await { it.localOutput && it.snapshot?.selectedDeviceId == first }
@@ -141,13 +148,52 @@ class AccountChannelGoFixtureTest {
             owner.await { it.snapshot?.selectedDeviceId == second && !it.localOutput }
             assertFalse(ownerAudio.facts().isPlaying)
             assertEquals(nextVisit, selected.snapshot?.state?.occurrence?.eventId)
-            val (replacement, replacementAudio) = phone("Fixture phone B", second)
+            var ownerSockets = 0
+            var droppedRefreshes = 0
+            var reconcileAttempts = 0
+            val (replacement, replacementAudio) = phone("Fixture phone B", second) { current ->
+                val binding = ++ownerSockets
+                object : PlaybackConnection by current {
+                    override fun send(text: String): Boolean {
+                        val kind = playbackJson.parseToJsonElement(text).jsonObject.kind
+                        if (expiryCheck && binding == 1 && kind == "refresh") {
+                            droppedRefreshes++ // Simulate a missed lease pulse, not a closed transport.
+                            return true
+                        }
+                        if (kind == "reconcileClaim") reconcileAttempts++
+                        return current.send(text)
+                    }
+                }
+            }
             val rebound = replacement.await { it.snapshot?.selectedDeviceId == second && it.localOutput && it.isPlaying }
             controller.await { it.superseded && !it.localOutput }
             assertFalse(controllerAudio.facts().isPlaying)
             assertEquals(selected.snapshot?.outputVersion, rebound.snapshot?.outputVersion)
             assertEquals(nextVisit, rebound.snapshot?.state?.occurrence?.eventId)
             assertEquals(1, replacementAudio.starts)
+            if (expiryCheck) {
+                val original = replacementAudio.facts().binding
+                withTimeout(15_000) { replacement.state.first { it.connection == PlaybackConnectionState.DISCONNECTED } }
+                val oldGeneration = requireNotNull(rebound.snapshot).outputVersion
+                val checkpoint = owner.await("Go published the paused ownerless checkpoint") {
+                    it.snapshot?.outputVersion == oldGeneration + 1 && it.snapshot.selectedDeviceId.isEmpty()
+                }
+                assertFalse(checkpoint.desiredPlaying)
+                assertTrue(replacementAudio.facts().isPlaying)
+                replacement.connect("Fixture phone B", second)
+                val recovered = replacement.await("Go accepted the exact continuing cursor") {
+                    it.snapshot?.outputVersion == oldGeneration + 2 && it.localOutput && !it.isolatedOutput && it.isPlaying
+                }
+                owner.await { it.snapshot?.outputVersion == oldGeneration + 2 && it.isPlaying }
+                assertEquals(next.current?.key, recovered.current?.key)
+                assertEquals(nextVisit, recovered.snapshot?.state?.occurrence?.eventId)
+                assertTrue(droppedRefreshes > 0)
+                assertEquals(1, reconcileAttempts)
+                assertEquals(2, ownerSockets)
+                assertEquals(original, replacementAudio.facts().binding)
+                assertEquals(1, replacementAudio.starts)
+                assertFalse(ownerAudio.facts().isPlaying)
+            }
             replacementAudio.finish()
             val stopped = owner.await { !it.desiredPlaying && it.snapshot?.state?.occurrence?.eventId == nextVisit }
             assertFalse(stopped.isPlaying)

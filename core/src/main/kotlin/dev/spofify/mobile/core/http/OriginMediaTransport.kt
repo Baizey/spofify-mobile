@@ -171,8 +171,11 @@ internal class OriginMediaTransport(
                         if (authority.isCurrent && !call.isCanceled()) {
                             if (media != null && !response.isSuccessful) {
                                 offlineAudioBackpressure(response.code, response.headers.retryAfterMs())?.let { throw it }
-                            } else if (media == null && response.code.isTransientAudioStatus()) {
-                                throw TransientAudioLoadFailure()
+                            } else if (media == null) {
+                                when {
+                                    response.code == 404 || response.code == 410 -> throw MissingTrackAudio()
+                                    response.code.isTransientAudioStatus() -> throw TransientAudioLoadFailure()
+                                }
                             }
                         }
                         require(response.code == if (ranged) 206 else 200)
@@ -214,7 +217,7 @@ internal class OriginMediaTransport(
                     } catch (failure: Exception) {
                         closeAudio(call, response)
                         if (continuation.isActive) continuation.resumeWithException(when (failure) {
-                            is TransientAudioLoadFailure, is OfflineException -> failure
+                            is MissingTrackAudio, is TransientAudioLoadFailure, is OfflineException -> failure
                             else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
                         })
                     }
