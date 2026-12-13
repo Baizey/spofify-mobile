@@ -38,6 +38,7 @@ internal fun PlaylistsScreen(
     api: LivePersonal,
     playback: AppPlayback?,
     music: AccountMusic?,
+    onRules: (String?) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
@@ -47,6 +48,7 @@ internal fun PlaylistsScreen(
     val offlineStatuses = music?.offlinePlaylistStatuses?.collectAsStateWithLifecycle()?.value.orEmpty()
     val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
+    var chooseType by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
     val queue: (PersonalPlaylistSummary) -> Unit = { summary ->
@@ -59,7 +61,7 @@ internal fun PlaylistsScreen(
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("Playlists", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            IconButton({ creating = true }, enabled = state.canCreate, modifier = Modifier.size(48.dp)) {
+            IconButton({ chooseType = true }, enabled = state.canCreate, modifier = Modifier.size(48.dp)) {
                 SpofifyIcon(SpofifyGlyph.Plus, "Create playlist", Modifier.size(24.dp))
             }
         }
@@ -83,13 +85,26 @@ internal fun PlaylistsScreen(
             }
         }
     }
+    if (chooseType) SpofifySheet({ chooseType = false }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            SheetHeading("New playlist")
+            SheetAction("Manual playlist", SpofifyGlyph.Playlists, state.canCreate) {
+                chooseType = false
+                creating = true
+            }
+            SheetAction("Rule playlist", SpofifyGlyph.Edit, state.canCreate && api.rules != null) {
+                chooseType = false
+                onRules(null)
+            }
+        }
+    }
     if (creating) PlaylistNameSheet("New playlist", onDismiss = { creating = false }) { name, description ->
         creating = false
         model.create(name, description)
     }
     more?.let { selection ->
         state.items.firstOrNull { it.id == selection.id }?.let { summary ->
-            PlaylistSummaryActions(api, summary, playback, music, onDismiss = { more = null })
+            PlaylistSummaryActions(api, summary, playback, music, onRules = { onRules(it) }, onDismiss = { more = null })
         }
     }
 }
@@ -115,7 +130,7 @@ internal fun PlaylistSummaryRow(
                 Column(Modifier.weight(1f)) {
                     Text(summary.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.11.sp, fontWeight = FontWeight(560)))
-                    Text(playlistCount(summary), Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(playlistSubtitle(summary), Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.8.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

@@ -18,6 +18,7 @@ data class PersonalIntent(
     val description: String? = null,
     val known: String? = null,
     val offset: Int? = null,
+    val definition: RuleDefinition? = null,
 )
 
 @Serializable
@@ -109,6 +110,7 @@ data class PersonalReplicaView(
     val sharedPlayablePlaylistIds: Set<String> = emptySet(),
     val personalUnavailable: Boolean = false,
     val revalidatableManualPlaylistIds: Set<String> = emptySet(),
+    val definitions: Map<String, RuleDefinition> = emptyMap(),
 )
 
 /** Player-looper reducer. Only complete scoped reads replace accepted rows; versions fence
@@ -131,10 +133,16 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     }
     private var offlineMembership: OfflineMembership = OfflineMembership.Pending
     private val versions = mutableMapOf<String, Long>()
+    // Definitions belong to completed live transfers. Retained playback rows, especially
+    // while reevaluating a playlist, can belong to a different revision.
+    private val definitions = mutableMapOf<String, RuleDefinition>()
     private val historyOrder = compareByDescending<PersonalHistoryEntry> { Instant.parse(it.playedAt) }
         .thenBy { it.id }.thenBy { it.origin.orEmpty() }
     fun version(id: String) = versions[id] ?: 0L
-    private fun changed(id: String) { versions[id] = version(id) + 1 }
+    private fun changed(id: String) {
+        versions[id] = version(id) + 1
+        definitions.remove(id)
+    }
 
     fun restore(data: PersonalCacheSnapshot) { check(!ready); ready = true; publish(data) }
 
@@ -153,12 +161,16 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         connected = false
         this.unavailable = unavailable
         confirmed = emptySet()
+        definitions.clear()
         publish(durable.value)
     }
 
     private fun stale(at: Long?) = at == null || clock.millis() - at !in 0 until freshnessMs
     fun accountStale() = durable.value.let { stale(it.listsAt) || stale(it.recentAt) }
     fun detailStale(id: String) = stale(durable.value.details[id]?.takeIf { it.hasContinuity }?.refreshedAt)
+    fun needsRuleDefinition(id: String) = id !in definitions && durable.value.playlists.any {
+        it.id == id && it.kind == PersonalPlaylistKind.DERIVED && it.capabilities.editDefinition && !it.invalidRecipe
+    }
     fun confirmsPlaylist(id: String) = id in confirmed
 
     fun canPlaySharedPlaylist(id: String): Boolean {
@@ -188,7 +200,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             summary.projection() == PlaylistProjection.CURRENT && detail?.revision == summary.revision && detail.hasContinuity)
 
     /** Temporary evaluation failures may retain continuity rows; invalid rules may not. */
-    fun replaceDetail(version: Long, summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>) {
+    fun replaceDetail(version: Long, summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>,
+        definition: JsonObject? = null) {
         val id = summary.id
         if (!confirmsPlaylist(id) || version != version(id)) return
         val data = durable.value
@@ -196,6 +209,10 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         if (summary.revision < prior.revision || summary.kind != prior.kind) return
         val projection = summary.projection() ?: return
         if (rows.size.toLong() != (summary.trackCount ?: 0L)) return
+        definitions.remove(id)
+        if (summary.kind == PersonalPlaylistKind.DERIVED && !summary.invalidRecipe && definition != null) {
+            readRuleDefinition(definition)?.let { definitions[id] = it }
+        }
         val old = data.details[id]
         val detail = when (projection) {
             PlaylistProjection.CURRENT -> ReplicaPlaylist(summary.revision, rows, clock.millis())
@@ -325,6 +342,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
                 ?.takeIf { it.size.toLong() == summary.trackCount }
             if (rows != null) {
                 next = next.copy(details = next.details + (id to old.copy(revision = summary.revision, rows = rows)))
+                if (summary.kind == PersonalPlaylistKind.DERIVED && summary.capabilities.editDefinition) repair = id
             } else {
                 if (old != null) next = next.copy(details = next.details + (id to old.copy(invalidated = true)))
                 repair = id
@@ -357,7 +375,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
             data.listsComplete, data.deletedPlaylists, shared - saved.keys, personalUnavailable = unavailable,
-            revalidatableManualPlaylistIds = revalidatable)
+            revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap())
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {

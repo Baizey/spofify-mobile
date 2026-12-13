@@ -20,6 +20,7 @@ internal data class PlaylistDetailState(
     val message: String? = null,
     val deleted: Boolean = false,
     val canRevalidateOnlineRow: Boolean = false,
+    val canEditRules: Boolean = false,
 ) {
     val visibleRows: List<PlaylistSong> by lazy(LazyThreadSafetyMode.NONE) {
         val query = filter.trim()
@@ -27,7 +28,7 @@ internal data class PlaylistDetailState(
             row.track.artists.any { it.name.contains(query, ignoreCase = true) } }
     }
     val noMatches: Boolean get() = loaded && filter.isNotBlank() && visibleRows.isEmpty()
-    val canEdit: Boolean get() = summary != null && (loaded || summary.invalidRecipe) && !deleted
+    val canEdit: Boolean get() = summary != null && (loaded || summary.invalidRecipe || canEditRules) && !deleted
 }
 
 internal class PlaylistDetailViewModel(private val source: LivePersonal, private val id: String) : ViewModel() {
@@ -52,11 +53,15 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 }
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
                     canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
+                    canEditRules = snapshot.connected && !snapshot.personalUnavailable && id in snapshot.definitions,
                     canRevalidateOnlineRow = id in snapshot.revalidatableManualPlaylistIds,
                     showEmpty = detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
                     message = when {
                         summary.invalidRecipe -> "This playlist’s rules are no longer valid."
                         snapshot.personalUnavailable -> "Account library unavailable."
+                        derived && snapshot.connected && summary.evaluationState == PersonalEvaluationState.ERROR ->
+                            "Playlist update unavailable."
+                        derived && snapshot.connected && detail == null -> "Updating playlist…"
                         snapshot.ready && detail == null -> "Not saved on this device."
                         else -> null
                     },

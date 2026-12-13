@@ -47,6 +47,7 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
+import dev.spofify.mobile.feature.personal.RuleEditorScreen
 import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
@@ -176,13 +177,22 @@ internal fun MusicRoot(
                     onMore = { openActions(it, null) }, onNavigate = navigate)
             }
             composable("playlists") {
-                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
+                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music,
+                    onRules = { id -> navigation.navigate(if (id == null) "new-rules" else "rules/${Uri.encode(id)}") }) { id ->
                     navigation.navigate("playlist/${Uri.encode(id)}")
                 }
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,
-                    currentController.value, currentPlayer.value.music, { navigation.popBackStack() }, navigate)
+                    currentController.value, currentPlayer.value.music, { navigation.popBackStack() }, navigate,
+                    onRules = { id -> navigation.navigate("rules/${Uri.encode(id)}") })
+            }
+            composable("new-rules") {
+                RuleEditorScreen(currentSource, null, currentLoader, currentOpen, navigate) { navigation.popBackStack() }
+            }
+            composable("rules/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
+                RuleEditorScreen(currentSource, requireNotNull(owner.arguments?.getString("id")), currentLoader,
+                    currentOpen, navigate) { navigation.popBackStack() }
             }
             composable("music/{kind}/{id}", arguments = listOf(
                 navArgument("kind") { type = NavType.StringType }, navArgument("id") { type = NavType.StringType },
