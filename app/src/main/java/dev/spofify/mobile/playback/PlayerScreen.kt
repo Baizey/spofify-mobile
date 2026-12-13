@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -151,11 +152,16 @@ internal fun FullPlayer(
                         .padding(start = horizontal, end = horizontal, top = 16.dp, bottom = 18.dp)
                         .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { onDismiss(); true }) },
                     header = {
-                        val header = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        val album = albumCredit(track.albumName, track.albumId, fallbackLabel = "Open album")
-                        if (album == null) Spacer(header)
-                        else MusicCreditLabel(album, headerNavigation, header,
-                            style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val header = Modifier.weight(1f).heightIn(min = 48.dp)
+                            val album = albumCredit(track.albumName, track.albumId, fallbackLabel = "Open album")
+                            if (album == null) Spacer(header)
+                            else MusicCreditLabel(album, headerNavigation, header,
+                                style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
+                            IconButton(onDismiss, Modifier.size(48.dp)) {
+                                SpofifyIcon(SpofifyGlyph.Down, "Collapse player")
+                            }
+                        }
                     },
                     artwork = { size ->
                         // Keep the swipe region's original corners; MusicArtwork paints the shared tile.
@@ -171,7 +177,7 @@ internal fun FullPlayer(
                     controls = { Column(Modifier.fillMaxWidth()) {
                         val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
                         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(track.name, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp,
+                            Text(track.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp,
                                 lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))
                             if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, headerNavigation, Modifier.fillMaxWidth().padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
@@ -273,8 +279,13 @@ private fun TransportSlot(modifier: Modifier, label: String, glyph: SpofifyGlyph
     Box(modifier, contentAlignment = Alignment.Center) {
         IconButton(onClick, Modifier.size(48.dp).semantics { if (label == "Shuffle") stateDescription = if (active) "On" else "Off" }, enabled = enabled) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                SpofifyIcon(glyph, label, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                if (active) Box(Modifier.align(Alignment.BottomCenter).size(4.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                val tint = when {
+                    !enabled -> LocalContentColor.current
+                    active -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                SpofifyIcon(glyph, label, tint = tint)
+                if (active) Box(Modifier.align(Alignment.BottomCenter).size(4.dp).background(tint, CircleShape))
             }
         }
     }

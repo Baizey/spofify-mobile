@@ -162,7 +162,7 @@ internal fun CalendarTopContent(
     val result = view.result
     val selected = view.selection
     val listState = key(selected.tab, view.period, selected.kind, view.timeZone) { rememberLazyListState() }
-    val player = playback?.observe()
+    val player = playback?.observeRows()
     var actionError by remember(result, playback, access) { mutableStateOf<String?>(null) }
     var rankSheet by remember(selected.tab) { mutableStateOf(false) }
     var dateSheet by remember(selected.tab) { mutableStateOf(false) }
@@ -324,7 +324,7 @@ private fun HistoryStatus(text: String) {
 @Composable
 internal fun RankedMusicRow(
     row: HistoryTopRow, result: HistoryTopResult, trackIds: List<String>, loader: ImageLoader,
-    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: PlayerPresentation?,
+    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: RowPlayback?,
     largeText: Boolean, rowGutter: Int = MusicRowGeometry.EDGE_GUTTER, notice: (String?) -> Unit,
 ) {
     val locale = LocalConfiguration.current.locales[0]
@@ -339,7 +339,7 @@ internal fun RankedMusicRow(
             playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, notice, access, player)
         }) else details
         fun queue(next: Boolean) {
-            if (access.canPlay(row.id, item.hasAudio, playback?.presentation)) {
+            if (access.canPlay(row.id, item.hasAudio, playback?.presentation?.forRows())) {
                 notice(if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
                     else PLAYBACK_ACTION_UNAVAILABLE)
             }
@@ -350,7 +350,7 @@ internal fun RankedMusicRow(
             onQueue = if (playable) ({ queue(false) }) else null,
             onPlayNext = if (playable) ({ queue(true) }) else null,
             onMenuPlay = open.takeIf { playable },
-            menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player?.view),
+            menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player),
             onOpen = open)
     } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
         plays, result.key.kind.musicKind, stackAvailability = largeText)

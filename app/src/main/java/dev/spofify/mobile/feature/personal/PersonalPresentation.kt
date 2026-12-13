@@ -6,7 +6,7 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.PlaybackContext
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
-import dev.spofify.mobile.core.playback.PlaybackView
+import dev.spofify.mobile.feature.library.RowPlayback
 import java.text.Collator
 import java.util.Locale
 
@@ -27,9 +27,9 @@ internal data class PersonalGestureBinding(
     val offline: Boolean?,
 )
 
-internal fun personalGestureBinding(source: Any, context: PlaybackContext?, view: PlaybackView?) = PersonalGestureBinding(
-    source, context, view?.sessionId, view?.snapshot?.stateVersion, view?.snapshot?.outputVersion,
-    view?.connectionId, view?.offline,
+internal fun personalGestureBinding(source: Any, context: PlaybackContext?, player: RowPlayback?) = PersonalGestureBinding(
+    source, context, player?.gestureContext?.session, player?.stateVersion, player?.gestureContext?.generation,
+    player?.gestureContext?.connection, player?.offline,
 )
 
 internal data class PlaylistSong(

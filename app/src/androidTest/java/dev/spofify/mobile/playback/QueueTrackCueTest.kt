@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
@@ -38,6 +39,12 @@ class QueueTrackCueTest {
             val duplicate = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Same song as the current track")
             val copies = hasText("Repeated song") and duplicate
             compose.onAllNodes(copies).assertCountEquals(2)
+            val menu = compose.onNodeWithContentDescription("More actions for Other song")
+            menu.assertIsDisplayed().assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+            val rowBounds = compose.onNode(hasText("Other song") and hasClickAction()).fetchSemanticsNode().boundsInWindow
+            val menuBounds = menu.fetchSemanticsNode().boundsInWindow
+            assertTrue(rowBounds.right <= menuBounds.left)
+            assertEquals(rowBounds.center.y, menuBounds.center.y, 1f)
             val secondKey = compose.runOnIdle { controller.presentation.queue!!.queue[1].key }
             compose.onAllNodes(copies)[0].performClick()
             compose.onAllNodes(copies).assertCountEquals(1)

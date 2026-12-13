@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -15,6 +16,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.designsystem.SpofifyGlyph
+import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.library.PageTitle
 import dev.spofify.mobile.playback.MusicStorageStatus
 import kotlinx.coroutines.flow.StateFlow
@@ -103,7 +106,8 @@ private fun SettingsRow(label: String, value: String?, onClick: (() -> Unit)? = 
                 if (!value.isNullOrBlank()) Text(value, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (onClick != null) Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onClick != null) SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(20.dp).rotate(-90f),
+                MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }

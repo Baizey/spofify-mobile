@@ -15,6 +15,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -33,20 +35,33 @@ import dev.spofify.mobile.feature.library.artistCredits
 
 private val PlayerTouchTarget = 48.dp
 
+/** Only the visible identity and its swipe neighbours affect the mini-player layout. */
+internal data class MiniPlayerState(
+    val context: PlaybackGestureContext, val position: Int, val track: PlaybackTrack?,
+    val previous: PlaybackTrack?, val next: PlaybackTrack?, val ready: Boolean, val wantsPause: Boolean,
+    val cover: TrackCoverPreference.Installed,
+)
+
+internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
+    val queue = this.queue
+    val position = queue?.position ?: -1
+    return MiniPlayerState(gestureContext, position, queue?.current, queue?.queue?.getOrNull(position - 1),
+        queue?.queue?.getOrNull(position + 1), ready, wantsPause, playingCover)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
 ) {
     val playback = controller.observeState()
-    val state = playback.value
-    val actionContext = state.gestureContext
-    val queue = state.queue
-    val track = queue?.current
+    val state = playback.project { it.miniPlayerState() }.value
+    val actionContext = state.context
+    val track = state.track
     val ready = state.ready
-    val position = queue?.position ?: -1
-    val previous = queue?.queue?.getOrNull(position - 1)
-    val next = queue?.queue?.getOrNull(position + 1)
+    val position = state.position
+    val previous = state.previous
+    val next = state.next
     fun swipe(neighbour: PlaybackTrack?, step: Int): (() -> Unit)? {
         if (!ready || neighbour == null) return null
         return {
@@ -63,10 +78,12 @@ internal fun MiniPlayer(
     var actions by remember(controller) { mutableStateOf(false) }
     LaunchedEffect(binding) { actions = false }
     val colors = MaterialTheme.colorScheme
-    val progress = track?.let { miniPlayerProgress(state.elapsed, state.duration) }
     Surface(color = colors.surfaceContainerLow) {
         Column(Modifier.drawWithContent {
             drawContent()
+            // Read clock samples in draw only, without recomposing the artwork, links or swipe targets.
+            val frame = playback.value
+            val progress = frame.queue?.current?.let { miniPlayerProgress(frame.elapsed, frame.duration) }
             if (progress != null) {
                 val height = 2.dp.toPx()
                 val bottomEdge = Offset(0f, size.height - height)
@@ -89,18 +106,19 @@ internal fun MiniPlayer(
                         modifier = Modifier.weight(1f), excludeEnd = 0.dp, slideOutOnCommit = true,
                         background = { offset, width ->
                             val neighbour = if (offset > 0) previous else next
-                            if (neighbour != null) Box(Modifier.matchParentSize().graphicsLayer {
+                            if (neighbour != null) Box(Modifier.matchParentSize().clearAndSetSemantics { }.graphicsLayer {
                                 translationX = if (offset > 0) -width + offset else width + offset
                             }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize(),
-                                cover = TrackCoverPreference.Retained(state.requiresDownloadedRecording)) }
+                                cover = TrackCoverPreference.Retained(state.cover.downloadOnly)) }
                         }) {
                         MiniIdentity(track, loader, Modifier.fillMaxWidth()
                             .semantics {
                                 contentDescription = "Open player for ${track.name}"
                             }
                             .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
-                            .combinedClickable(onClick = onExpand, onLongClick = { actions = true }), onNavigate,
-                            cover = state.playingCover)
+                            .combinedClickable(role = Role.Button, onClick = onExpand,
+                                onLongClickLabel = "Playback actions", onLongClick = { actions = true }), onNavigate,
+                            cover = state.cover)
                     }
                 }
                 PlayerOutputButton(playback, onDevices)

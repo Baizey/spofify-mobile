@@ -58,10 +58,14 @@ internal fun CurrentTrackMarker(cue: TrackRowCue, modifier: Modifier = Modifier)
     Canvas(modifier.size(16.dp)) {
         if (phase == null) drawCircle(color, radius = 3.dp.toPx())
         else {
-            val frame = phase.value.toInt().coerceIn(0, 7)
+            val progress = phase.value
+            val frame = progress.toInt().coerceIn(0, 7)
+            val fraction = progress - frame
             val unit = size.width / 24f
             bars.forEachIndexed { index, heights ->
-                val height = (heights[frame] + 2) * unit
+                val from = heights[frame]
+                val to = heights[(frame + 1) % heights.size]
+                val height = (from + (to - from) * fraction + 2f) * unit
                 drawRoundRect(color, Offset((4 + index * 5) * unit, 20 * unit - height),
                     Size(2 * unit, height), CornerRadius(unit))
             }

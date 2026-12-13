@@ -19,7 +19,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import dev.spofify.mobile.feature.library.MusicQueryField
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +29,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalTrack
@@ -60,31 +64,15 @@ internal fun PersonalSongRow(
 @Composable
 internal fun PersonalStatus(loading: Boolean, error: String?) {
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
-    if (error != null) Column(Modifier.padding(vertical = 12.dp)) {
+    if (error != null) Column(Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
         Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 internal fun PersonalSongFilter(value: String, onChange: (String) -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
-    val amount by animateFloatAsState(if (focused) 1f else 0f, tween(240), label = "filter illumination")
-    val colors = MaterialTheme.colorScheme
-    val glow = colors.primary.copy(alpha = .16f * amount)
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp)
-        .spofifyField(focused, illumination = Brush.verticalGradient(0f to glow, .8f to Color.Transparent, 1f to Color.Transparent))) {
-        BasicTextField(value, onChange, Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .onFocusChanged { focused = it.isFocused }.padding(horizontal = 20.dp, vertical = 12.dp)
-            .semantics { contentDescription = "Filter songs" },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface), singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-            cursorBrush = SolidColor(colors.primary),
-            decorationBox = { field ->
-                if (value.isEmpty()) Text("Filter songs", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                field()
-            })
+    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp)) {
+        MusicQueryField(value, onChange, label = "Filter songs", filter = true)
     }
 }
 
@@ -121,12 +109,17 @@ internal fun PlaylistNameSheet(
     var name by remember(initialName) { mutableStateOf(initialName) }
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
-    val valid = name.isNotBlank() && name.codePointCount(0, name.length) <= 100 && name.none(Char::isISOControl)
+    val problem = when {
+        name.codePointCount(0, name.length) > 100 -> "Use 100 characters or fewer."
+        name.any(Char::isISOControl) -> "Remove line breaks and control characters."
+        else -> null
+    }
+    val valid = name.isNotBlank() && problem == null
     val colors = MaterialTheme.colorScheme
     val amount by animateFloatAsState(if (focused) 1f else 0f, tween(240), label = "name illumination")
     val glow = colors.tertiary.copy(alpha = .16f * amount)
-    LaunchedEffect(Unit) { requester.requestFocus() }
     SpofifySheet(onDismiss) {
+        LaunchedEffect(requester) { requester.requestFocus() }
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
             Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading(title) }
             Text("Name", Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 9.dp),
@@ -140,6 +133,8 @@ internal fun PlaylistNameSheet(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) onSave(name, initialDescription) }),
                 cursorBrush = SolidColor(colors.tertiary))
+            if (problem != null) Text(problem, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = MaterialTheme.typography.bodySmall)
             Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
                 PersonalSheetButtons(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss) { onSave(name, initialDescription) }
             }
@@ -165,8 +160,7 @@ internal fun PersonalSongActions(
     onPlayNext: (() -> Unit)? = null,
 ) {
     var adding by remember(track.id) { mutableStateOf(false) }
-    val personal by api.replica.view.collectAsState()
-    val connected = personal.connected
+    val connected by api.replica.view.collectAsStateWithLifecycle().project { it.connected }
     val credits = track.musicItem().artistCredits()
     val album = albumCredit(track.albumName, track.albumId)
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }

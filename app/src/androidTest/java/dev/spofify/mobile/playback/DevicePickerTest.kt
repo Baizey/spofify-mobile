@@ -99,9 +99,17 @@ class DevicePickerTest {
         compose.onNodeWithText("Rename device").assertIsDisplayed()
         val editor = compose.onNode(hasSetTextAction())
         editor.assertTextEquals("Desktop")
+        val saveButton = compose.onNodeWithText("Save")
+        saveButton.assertIsNotEnabled()
         save("device-picker-rename.png", captureSettledWindow())
+        editor.performTextReplacement(" ")
+        compose.onNodeWithText("Enter a device name").assertIsDisplayed()
+        saveButton.assertIsNotEnabled()
+        editor.performTextReplacement("x".repeat(65))
+        saveButton.assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(socket.writes.isEmpty()) }
         editor.performTextReplacement("Studio")
-        compose.onNodeWithText("Save").assertIsEnabled().performClick()
+        saveButton.assertIsEnabled().performClick()
         compose.runOnIdle {
             val rename = socket.writes.single()
             assertEquals(setOf("type", "name", "deviceId"), rename.keys().asSequence().toSet())

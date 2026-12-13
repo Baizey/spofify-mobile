@@ -32,6 +32,7 @@ internal fun ListRowIndication(
     onClick: (() -> Unit)?,
     enabled: Boolean = true,
     role: Role? = null,
+    modifier: Modifier = Modifier,
     content: @Composable BoxScope.(primaryTarget: Modifier) -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -42,7 +43,7 @@ internal fun ListRowIndication(
     val target = if (onClick == null) Modifier else Modifier
         .onGloballyPositioned { paint.targetOrigin = it.positionInRoot() }
         .clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClick = onClick)
-    Box(Modifier.fillMaxWidth().then(row)) { content(target) }
+    Box(modifier.fillMaxWidth().then(row)) { content(target) }
 }
 
 // Retain the theme's native press/focus/hover indication. Only the paint bounds and the

@@ -91,7 +91,7 @@ private fun LoginFields(
         Column {
             val passwordLabel = stringResource(R.string.password)
             Text(passwordLabel, style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = Spacing.page))
+                modifier = Modifier.padding(horizontal = Spacing.page).padding(bottom = 6.dp))
             TextField(
                 value = inputs.password, onValueChange = onPassword, enabled = !busy,
                 modifier = Modifier.fillMaxWidth().loginFieldSurface(enabled = !busy).semantics { contentDescription = passwordLabel },
@@ -125,7 +125,7 @@ private fun LoginField(
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = Spacing.page))
+            modifier = Modifier.padding(horizontal = Spacing.page).padding(bottom = 6.dp))
         TextField(value, change, enabled = !busy, singleLine = true,
             modifier = Modifier.fillMaxWidth().loginFieldSurface(enabled = !busy).semantics { contentDescription = label },
             keyboardOptions = keyboard, shape = SpofifySurfaces.control, colors = loginFieldColors())
@@ -157,7 +157,12 @@ private fun LoginActions(busy: Boolean, notice: AuthNotice?, inputs: LoginInputs
             inputs.username.isNotEmpty() && inputs.password.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.action),
             shape = SpofifySurfaces.control) {
-            Text(stringResource(if (busy) R.string.signing_in else R.string.sign_in))
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(stringResource(if (busy) R.string.signing_in else R.string.sign_in),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
     }
 }

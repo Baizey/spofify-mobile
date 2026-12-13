@@ -21,10 +21,9 @@ internal data class PlaylistDetailState(
     val deleted: Boolean = false,
     val canRevalidateOnlineRow: Boolean = false,
 ) {
-    val visibleRows: List<PlaylistSong> get() {
+    val visibleRows: List<PlaylistSong> by lazy(LazyThreadSafetyMode.NONE) {
         val query = filter.trim()
-        if (query.isEmpty()) return rows
-        return rows.filter { row -> row.track.name.contains(query, ignoreCase = true) ||
+        if (query.isEmpty()) rows else rows.filter { row -> row.track.name.contains(query, ignoreCase = true) ||
             row.track.artists.any { it.name.contains(query, ignoreCase = true) } }
     }
     val noMatches: Boolean get() = loaded && filter.isNotBlank() && visibleRows.isEmpty()

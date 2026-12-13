@@ -24,6 +24,8 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.feature.library.observeRows
+import dev.spofify.mobile.feature.library.forRows
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.MusicRowGeometry
@@ -45,12 +47,12 @@ internal fun PlaylistDetailScreen(
     val model: PlaylistDetailViewModel = viewModel(owner, key = "playlist-${System.identityHashCode(api)}-$id",
         factory = viewModelFactory { initializer { PlaylistDetailViewModel(api, id) } })
     val state by model.state.collectAsStateWithLifecycle()
-    val player = playback?.observe()
+    val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     val context = state.context
     val summary = state.summary
-    val playable = ready && context != null &&
-        summary?.capabilities?.play == true && state.rows.any { it.track.hasAudio }
+    val hasAudio = remember(state.rows) { state.rows.any { it.track.hasAudio } }
+    val playable = ready && context != null && summary?.capabilities?.play == true && hasAudio
     val offlineStatus = music?.offlinePlaylistStatuses?.collectAsStateWithLifecycle()?.value?.get(id)
     val downloaded = music?.downloadedIds?.collectAsStateWithLifecycle()?.value.orEmpty()
     val direct = music?.directDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
@@ -63,19 +65,21 @@ internal fun PlaylistDetailScreen(
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
     // A refusal only describes the playlist, connection, and local inventory seen at that tap.
     var actionError by remember(model, state.context, state.rows, state.message, summary?.capabilities?.play, state.canRevalidateOnlineRow,
-        player?.view?.connectionId, player?.view?.offline, ready, downloaded) { mutableStateOf<String?>(null) }
+        player?.gestureContext?.connection, player?.offline, ready, downloaded) { mutableStateOf<String?>(null) }
     val send: (() -> Boolean?) -> Unit = { action ->
         actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
     }
     val playRow: (PlaylistSong) -> Unit = { row ->
-        actionError = activatePlaylistRow(state, row, playback?.presentation,
+        actionError = activatePlaylistRow(state, row, playback?.presentation?.forRows(),
             downloaded = music?.hasDownloadedTrack(row.track.id),
             play = { track, playlist -> playback?.playTrack(track, playlist) == true },
             openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) })
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
         send {
-            canQueuePlaylistRow(state, row, playback?.presentation, music?.hasDownloadedTrack(row.track.id)) &&
+            val current = model.state.value
+            current.context == context &&
+                canQueuePlaylistRow(current, row, playback?.presentation?.forRows(), music?.hasDownloadedTrack(row.track.id)) &&
                 row.reference(context)?.let { playback?.queueTrack(it, context) } == true
         }
     }
@@ -103,10 +107,12 @@ internal fun PlaylistDetailScreen(
                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary?.name ?: "playlist"}", Modifier.size(24.dp))
             }
         }
-        val refusal = player?.view?.error in setOf("unavailable", "failed")
+        val refusal = player?.commandError == "unavailable" || player?.commandError == "failed"
         val failure = playlistPlaybackNotice(state, actionError,
             if (refusal) PLAYBACK_ACTION_UNAVAILABLE else player?.error)
-        if (failure != null) Box(Modifier.padding(horizontal = 20.dp)) { PersonalStatus(false, failure) }
+        Box(Modifier.padding(horizontal = 20.dp)) {
+            PersonalStatus(!state.loaded && failure == null && !state.deleted, failure)
+        }
         if (state.rows.isNotEmpty() || state.filter.isNotBlank()) PersonalSongFilter(state.filter, model::filter)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val emptyMessage = when {
@@ -120,9 +126,9 @@ internal fun PlaylistDetailScreen(
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(visibleRows.asReversed(), key = { it.identity }) { row ->
                     PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
-                        onQueue = if (canQueuePlaylistRow(state, row, player, music?.let { row.track.id in downloaded }))
+                        onQueue = if (canQueueVisibleRow(state, row, player, music?.let { row.track.id in downloaded }))
                             ({ queueRow(row) }) else null,
-                        gestureBinding = playback to personalGestureBinding(row, context, player?.view))
+                        gestureBinding = playback to personalGestureBinding(row, context, player))
                 }
             }
         }
