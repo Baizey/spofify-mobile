@@ -6,6 +6,8 @@ import dev.spofify.mobile.core.personal.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
+internal const val QUICK_ADD_TIMEOUT_MS = 30_000L
+
 internal enum class AddStatus { CHECKING, READY, PENDING, PRESENT, UNCONFIRMED, NOT_SENT }
 
 /** Each selection owns its callbacks, including picking the same playlist again. */
@@ -16,11 +18,13 @@ internal data class QuickAddState(
     val pin: PlaylistPin? = null,
     val destination: PersonalPlaylistSummary? = null,
     val members: Set<String>? = null,
-    val attempts: Map<String, AddStatus> = emptyMap(),
+    val attempts: Map<String, Map<String, AddStatus>> = emptyMap(),
 ) {
+    val pinnedAttempts get() = pin?.let { attempts[it.id] }.orEmpty()
+
     fun status(id: String): AddStatus = when {
         members?.contains(id) == true -> AddStatus.PRESENT
-        attempts.containsKey(id) -> attempts.getValue(id)
+        id in pinnedAttempts -> pinnedAttempts.getValue(id)
         members == null || !online -> AddStatus.CHECKING
         else -> AddStatus.READY
     }
@@ -36,6 +40,10 @@ private fun PersonalReplicaView.entries(list: PersonalPlaylistSummary): List<Per
         it.hasContinuity && it.revision == list.revision && it.rows.size.toLong() == list.trackCount
     }?.rows
 
+/** Read known membership only. A picker must never fetch every playlist on the account. */
+internal fun PersonalReplicaView.includes(id: String, trackId: String): Boolean? =
+    writable(id)?.let { list -> entries(list)?.any { it.track.id == trackId } }
+
 /**
  * One per authenticated account on the player looper. A successful send is not a receipt.
  * Retain uncertain writes across Search re-entry, destination switches and reconnections.
@@ -45,20 +53,26 @@ internal class PlaylistQuickAdd(val source: LivePersonal, private val scope: Cor
     private val replica get() = source.replica.view
     private val mutable = MutableStateFlow(QuickAddState())
     val state = mutable.asStateFlow()
-    private val attempts = mutableMapOf<String, MutableMap<String, AddStatus>>()
+    private class Write(var status: AddStatus = AddStatus.PENDING)
+    private val attempts = mutableMapOf<String, MutableMap<String, Write>>()
+    private val checkedRevision = mutableMapOf<String, Long>()
+    private var connection = 0L
     private var selected: PlaylistPin? = null
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             replica.collect { view ->
                 if (!view.connected) {
-                    for (tracks in attempts.values) tracks.replaceAll { _, s ->
-                        if (s == AddStatus.PENDING) AddStatus.UNCONFIRMED else s
+                    for (tracks in attempts.values) for (write in tracks.values) {
+                        if (write.status == AddStatus.PENDING) write.status = AddStatus.UNCONFIRMED
                     }
                     // A callback that predates a disconnect cannot send on the replacement link.
-                    if (mutable.value.online) selected = selected?.let { PlaylistPin(it.id) }
+                    if (mutable.value.online) {
+                        connection++
+                        selected = selected?.let { PlaylistPin(it.id) }
+                    }
                 }
-                view.deletedPlaylists.forEach { attempts.remove(it) }
+                view.deletedPlaylists.forEach { attempts.remove(it); checkedRevision.remove(it) }
                 refresh()
             }
         }
@@ -77,7 +91,21 @@ internal class PlaylistQuickAdd(val source: LivePersonal, private val scope: Cor
                 else rows.mapTo(hashSetOf()) { it.track.id }
             }
         }
-        val visible = selected?.let { attempts[it.id]?.toMap() }.orEmpty()
+        // Retire confirmed operations so a later removal makes the song addable again.
+        // For a non-pinned list, consult only a new, complete revision with outstanding writes.
+        for ((id, tracks) in attempts) {
+            if (tracks.isEmpty()) continue
+            if (list?.id == id && members != null) {
+                tracks.keys.removeAll { it in members }
+            } else {
+                val target = view.writable(id) ?: continue
+                if (checkedRevision[id] == target.revision) continue
+                val rows = view.entries(target) ?: continue
+                checkedRevision[id] = target.revision
+                for (row in rows) tracks.remove(row.track.id)
+            }
+        }
+        val visible = attempts.mapValues { (_, tracks) -> tracks.mapValues { it.value.status } }
         val next = QuickAddState(view.connected, selected, list, members, visible)
         mutable.value = next
         return next
@@ -102,38 +130,50 @@ internal class PlaylistQuickAdd(val source: LivePersonal, private val scope: Cor
     /** The mini-player never changes the Search destination. Only watch a chosen list. */
     suspend fun addOnce(id: String, trackId: String): AddStatus {
         if (trackId.isBlank() || replica.value.writable(id) == null) return AddStatus.NOT_SENT
+        val start = connection
         val watch = source.watch(id)
         try {
-            withTimeoutOrNull(30_000) {
+            withTimeoutOrNull(QUICK_ADD_TIMEOUT_MS) {
                 replica.first { snapshot ->
                     val target = snapshot.writable(id)
                     target == null || snapshot.entries(target) != null
                 }
             } ?: return AddStatus.NOT_SENT
             currentCoroutineContext().ensureActive()
-            val view = replica.value
-            val list = view.writable(id) ?: return AddStatus.NOT_SENT
-            val rows = view.entries(list) ?: return AddStatus.NOT_SENT
-            if (rows.any { it.track.id == trackId }) return AddStatus.PRESENT
-            return send(id, trackId)
+            if (connection != start) return AddStatus.NOT_SENT
+            return when (replica.value.includes(id, trackId)) {
+                true -> AddStatus.PRESENT
+                false -> send(id, trackId)
+                null -> AddStatus.NOT_SENT
+            }
+        } finally { watch.close() }
+    }
+
+    /** Hold a watch while the mini-player shows progress, even after its picker closes. */
+    suspend fun receipt(id: String, track: String): AddStatus {
+        val watch = source.watch(id)
+        try {
+            state.first { it.attempts[id]?.get(track) != AddStatus.PENDING }
+            return if (replica.value.includes(id, track) == true) AddStatus.PRESENT else AddStatus.UNCONFIRMED
         } finally { watch.close() }
     }
 
     private fun send(id: String, track: String): AddStatus {
         if (!scope.isActive || replica.value.writable(id) == null) return AddStatus.NOT_SENT
         val tracks = attempts.getOrPut(id) { mutableMapOf() }
-        tracks[track]?.takeUnless { it == AddStatus.NOT_SENT }?.let { return it }
-        tracks[track] = AddStatus.PENDING
+        tracks[track]?.status?.takeUnless { it == AddStatus.NOT_SENT }?.let { return it }
+        val write = Write()
+        tracks[track] = write
         val sent = source.command(PersonalIntent("addEntry", playlistId = id, trackId = track))
-        if (!sent) tracks[track] = AddStatus.NOT_SENT
+        if (!sent) write.status = AddStatus.NOT_SENT
         refresh()
         if (sent) scope.launch {
-            delay(30_000)
-            if (tracks[track] == AddStatus.PENDING) {
-                tracks[track] = AddStatus.UNCONFIRMED
+            delay(QUICK_ADD_TIMEOUT_MS)
+            if (tracks[track] === write && write.status == AddStatus.PENDING) {
+                write.status = AddStatus.UNCONFIRMED
                 refresh()
             }
         }
-        return tracks.getValue(track)
+        return write.status
     }
 }

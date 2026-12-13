@@ -23,6 +23,7 @@ import dev.spofify.mobile.designsystem.spofifyField
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -119,7 +120,18 @@ internal fun SearchScreen(
         picking = true
     }
     Column(Modifier.fillMaxSize()) {
-        if (!editing) Box(Modifier.padding(horizontal = 20.dp)) { PageTitle(if (artistsOnly) "Search artists" else "Search") }
+        if (!editing) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { PageTitle(if (artistsOnly) "Search artists" else "Search") }
+            if (quick != null && pin == null) TextButton(onClick = choose, enabled = addState?.online == true,
+                modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp)) {
+                SpofifyIcon(SpofifyGlyph.PlaylistAdd, "Pin a playlist")
+                if (LocalDensity.current.fontScale < 1.4f) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("Quick add")
+                }
+            }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, reverseLayout = true,
             contentPadding = PaddingValues(top = 8.dp)) {
             items(state.items, key = MusicItem::key) { item ->
@@ -165,7 +177,7 @@ internal fun SearchScreen(
                     onFocus = { editing = it },
                 )
             }
-            if (quick != null && pin == null) IconButton(onClick = choose, enabled = addState?.online == true,
+            if (editing && quick != null && pin == null) IconButton(onClick = choose, enabled = addState?.online == true,
                 modifier = Modifier.size(48.dp)) {
                 SpofifyIcon(SpofifyGlyph.PlaylistAdd, "Pin a playlist")
             }

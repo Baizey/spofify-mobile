@@ -67,6 +67,27 @@ class PlaylistQuickAddTest {
         assertEquals(1, source.commands.size)
     }
 
+    @Test fun anAcknowledgedSongCanBeAddedAgainAfterRemoval() = runTest {
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(other), emptyList()))
+        val quick = PlaylistQuickAdd(source, backgroundScope)
+        assertEquals(AddStatus.PENDING, quick.addOnce(other.id, song.id))
+        val receipt = async { quick.receipt(other.id, song.id) }
+        runCurrent()
+        val updated = other.copy(revision = 2, trackCount = 1, availableCount = 1)
+        source.replica.receiveChange(PersonalChange(playlist = updated))
+        source.replica.replaceDetail(source.replica.version(other.id), updated, listOf(entry.copy(track = entry.track.copy(id = song.id))))
+        runCurrent()
+        assertTrue(receipt.isCompleted)
+        assertEquals(AddStatus.PRESENT, receipt.await())
+        assertNull(source.watching)
+        source.replica.receiveChange(PersonalChange(playlist = other.copy(revision = 3)))
+        runCurrent()
+        quick.pin(other.id)
+        assertEquals(AddStatus.READY, quick.state.value.status(song.id))
+        quick.add(requireNotNull(quick.state.value.pin), song)
+        assertEquals(2, source.commands.size)
+    }
+
     @Test fun lostConnectionAndAChangedSelectionInvalidateOldButtons() = runTest {
         val snapshot = PersonalSnapshot(listOf(list, other), emptyList())
         source.replica.receiveSnapshot(snapshot)

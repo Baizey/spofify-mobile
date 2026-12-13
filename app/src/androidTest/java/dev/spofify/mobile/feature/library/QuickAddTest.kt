@@ -2,7 +2,7 @@ package dev.spofify.mobile.feature.library
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
@@ -13,6 +13,9 @@ import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.core.playback.PlaybackTrackReference
+import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import dev.spofify.mobile.feature.personal.captureSettledWindow
 import dev.spofify.mobile.core.search.SearchApi
 import dev.spofify.mobile.core.search.SearchPage
 import dev.spofify.mobile.designsystem.SpofifyTheme
@@ -30,18 +33,22 @@ import org.junit.Test
 class QuickAddTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    @After fun finish() { scope.cancel() }
+    private var player: OfflineHistoryPlayback? = null
+    @After fun finish() {
+        compose.runOnIdle { player?.close(); scope.cancel() }
+    }
 
     @Test fun pinAddAndDoneLeaveTheSongAndMoreTargetsIntact() {
         val list = PersonalPlaylistSummary("list", "Night drive", "", PersonalPlaylistKind.MANUAL,
             PersonalCountState.EXACT, 1, 1, PersonalPlaylistCapabilities(true, true, false, true, false, true, true), 1, "", "")
+        val other = list.copy(id = "other", name = "Long walks", trackCount = 0, availableCount = 0)
         val member = PersonalTrack("track", "1", "Blue hour", true, PersonalCoverage(1, 1, 1))
         val commands = mutableListOf<PersonalIntent>()
         val quick = PlaylistQuickAdd(object : LivePersonal {
             override val replica = AccountPersonalReplica().apply {
                 restore(PersonalCacheSnapshot())
                 availability(true, emptySet())
-                receiveSnapshot(PersonalSnapshot(listOf(list), emptyList()))
+                receiveSnapshot(PersonalSnapshot(listOf(list, other), emptyList()))
                 replaceDetail(version(list.id), list, listOf(PersonalManualEntry("entry", 0, member)))
             }
             override val recent = MutableStateFlow(RecentHistoryView())
@@ -59,13 +66,24 @@ class QuickAddTest {
             override suspend fun next(cursor: String): SearchPage = error("No next page")
         }, initialQuery = "Vera North")
         val loader = ImageLoader(compose.activity)
+        val playback = compose.runOnIdle {
+            OfflineHistoryPlayback(setOf("Lakeside")).also { player = it }.playback.apply {
+                check(playTrack(PlaybackTrackReference("Lakeside")))
+            }
+        }
         var opened = 0
         var more = 0
         compose.setContent {
             SpofifyTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    SearchScreen(model, loader, 0, onOpen = { opened++ }, onMore = { more++ },
-                        onNavigate = {}, quickAdd = quick)
+                    Column {
+                        Box(Modifier.weight(1f)) {
+                            SearchScreen(model, loader, 0, onOpen = { opened++ }, onMore = { more++ },
+                                onNavigate = {}, quickAdd = quick)
+                        }
+                        MiniPlayer(playback, loader, {}, {}, {}, quickAdd = quick)
+                        MusicNavigationBar(MusicTab.SEARCH) {}
+                    }
                 }
             }
         }
@@ -100,6 +118,19 @@ class QuickAddTest {
             assertEquals(1, commands.size)
             assertEquals(0, opened)
             assertEquals(1, more)
+        }
+        compose.onNodeWithContentDescription("Add Lakeside to playlist").assertWidthIsEqualTo(48.dp)
+            .assertHeightIsEqualTo(48.dp).performClick()
+        compose.onNodeWithText("Add to playlist").assertIsDisplayed()
+        val picker = captureSettledWindow()
+        File(compose.activity.cacheDir, "quick-add-picker.png").outputStream().use {
+            check(picker.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        compose.onNodeWithText("Long walks").performClick()
+        compose.waitUntil(5_000) { commands.size == 2 }
+        compose.runOnIdle {
+            assertEquals(PersonalIntent("addEntry", playlistId = other.id, trackId = "Lakeside"), commands.last())
+            assertEquals(list.id, quick.state.value.pin?.id)
         }
         compose.onNodeWithText("Done").performClick()
         added.assertDoesNotExist()

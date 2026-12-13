@@ -18,7 +18,9 @@ import dev.spofify.mobile.feature.personal.naturalPlaylistOrder
 import dev.spofify.mobile.feature.personal.playlistCount
 import dev.spofify.mobile.playback.*
 import dev.spofify.mobile.core.personal.PersonalIntent
+import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
 import dev.spofify.mobile.core.playback.PlaybackTrack
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, onPick: () -> Unit) {
@@ -29,11 +31,17 @@ internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, onPick:
     }
     val colors = MaterialTheme.colorScheme
     val summary = state.destination
+    var unavailable by remember(pin, state.members == null, state.online) { mutableStateOf(false) }
+    if (state.members == null && state.online) LaunchedEffect(pin) {
+        delay(QUICK_ADD_TIMEOUT_MS)
+        unavailable = true
+    }
     val detail = when {
         !state.online || summary == null -> "Offline"
+        unavailable -> "Playlist unavailable"
         state.members == null -> "Checking playlist…"
-        AddStatus.NOT_SENT in state.attempts.values -> "Add not sent"
-        state.attempts.any { (id, status) -> status == AddStatus.UNCONFIRMED && id !in state.members } -> "Add unconfirmed"
+        AddStatus.NOT_SENT in state.pinnedAttempts.values -> "Add not sent"
+        AddStatus.UNCONFIRMED in state.pinnedAttempts.values -> "Add unconfirmed"
         else -> playlistCount(summary)
     }
     Surface(color = colors.primary.copy(alpha = .09f)) {
@@ -84,20 +92,25 @@ internal fun SearchAddButton(title: String, destination: String, status: AddStat
 
 /** Pinning and the mini-player use the same manual destinations. Never guess a new list's ID from its name. */
 @Composable
-internal fun QuickAddPicker(quick: PlaylistQuickAdd, track: PlaybackTrack? = null, onDismiss: () -> Unit) {
+internal fun QuickAddPicker(
+    quick: PlaylistQuickAdd,
+    track: PlaybackTrack? = null,
+    onSent: (PersonalPlaylistSummary) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     val api = quick.source
     val view by api.replica.view.collectAsStateWithLifecycle()
     val destinations = remember(view.playlists) { naturalPlaylistOrder(view.playlists.filter { it.canPin() }) }
-    val pinned = quick.state.collectAsStateWithLifecycle().value.pin
+    val state by quick.state.collectAsStateWithLifecycle()
     var creating by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(api) { api.refreshAccount() }
     LaunchedEffect(view.connected) { if (!view.connected) onDismiss() }
     val target = selected
     if (track != null && target != null) LaunchedEffect(target, track.id) {
-        when (quick.addOnce(target, track.id)) {
-            AddStatus.PENDING -> onDismiss()
+        when (quick.addOnce(target.id, track.id)) {
+            AddStatus.PENDING -> { onSent(target); onDismiss() }
             AddStatus.PRESENT -> notice = "Already in playlist"
             AddStatus.UNCONFIRMED -> notice = "Add unconfirmed"
             else -> notice = "Add not sent"
@@ -114,7 +127,6 @@ internal fun QuickAddPicker(quick: PlaylistQuickAdd, track: PlaybackTrack? = nul
                     SheetHeading(if (track == null) "Pin a playlist" else "Add to playlist")
                     if (track != null) Text(track.name, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium)
                     val status = when {
-                        target != null -> "Checking playlist…"
                         notice != null -> notice
                         destinations.isEmpty() -> "No editable playlists"
                         else -> null
@@ -125,17 +137,48 @@ internal fun QuickAddPicker(quick: PlaylistQuickAdd, track: PlaybackTrack? = nul
             }
             item { SheetListAction("New playlist", SpofifyGlyph.Plus, view.connected && target == null) { creating = true } }
             items(destinations, key = { it.id }) { list ->
-                val selectedPin = track == null && list.id == pinned?.id
-                val count = playlistCount(list)
-                val label = if (destinations.count { it.name == list.name } > 1)
-                    list.name + " · " + count + list.description.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                    else list.name
-                SheetListAction(label, if (selectedPin) SpofifyGlyph.Check else SpofifyGlyph.Playlists, view.connected && target == null) {
+                val selectedPin = track == null && list.id == state.pin?.id
+                val detail = view.details[list.id]
+                val member = remember(track?.id, list.id, list.revision, detail?.revision, detail?.hasContinuity) {
+                    track != null && view.includes(list.id, track.id) == true
+                }
+                val status = when {
+                    member -> AddStatus.PRESENT
+                    track != null -> state.attempts[list.id]?.get(track.id)
+                    else -> null
+                }
+                val subtitle = when {
+                    target?.id == list.id -> "Checking playlist…"
+                    status == AddStatus.PRESENT -> "Already in playlist"
+                    status == AddStatus.PENDING -> "Adding…"
+                    status == AddStatus.UNCONFIRMED -> "Add unconfirmed"
+                    status == AddStatus.NOT_SENT -> "Add not sent"
+                    else -> playlistCount(list)
+                }
+                val enabled = view.connected && target == null &&
+                    (status == null || status == AddStatus.NOT_SENT)
+                ListRowIndication({
                     if (track == null) {
                         quick.pin(list.id)
                         onDismiss()
-                    } else { notice = null; selected = list.id }
+                    } else { notice = null; selected = list }
+                }, enabled, Role.Button) { action ->
+                    val colors = MaterialTheme.colorScheme
+                    Row(Modifier.fillMaxWidth().then(action).padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        SpofifyIcon(SpofifyGlyph.Playlists, null, Modifier.size(22.dp), colors.onSurfaceVariant)
+                        Column(Modifier.weight(1f)) {
+                            Text(list.name, style = MaterialTheme.typography.titleSmall)
+                            val description = if (destinations.count { it.name == list.name } > 1 && list.description.isNotBlank())
+                                " · ${list.description}" else ""
+                            Text(subtitle + description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                        if (selectedPin || member) SpofifyIcon(SpofifyGlyph.Check, if (selectedPin) "Pinned" else null, tint = colors.primary)
+                        if (status == AddStatus.PENDING || target?.id == list.id)
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
                 }
+                ListRowDivider()
             }
         }
     }
