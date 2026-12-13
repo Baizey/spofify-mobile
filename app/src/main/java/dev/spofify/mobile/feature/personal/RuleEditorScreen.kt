@@ -67,6 +67,7 @@ internal fun RuleEditorScreen(
         catch (_: Exception) { sourceProblem = "Tracked playlists unavailable." }
     }
     val preview = remember(rules, draft, model.revision) { PreviewRows() }
+    var match by remember(preview) { mutableStateOf<PersonalTrack?>(null) }
     LaunchedEffect(preview) {
         if (rules != null && draft != null) {
             delay(320)
@@ -131,7 +132,9 @@ internal fun RuleEditorScreen(
                 item("filters") {
                     RuleFilters(draft, labels, enabled = !blocked,
                         open = { sheet = it }, change = { model.change(it) }, resolve = { kind, entity ->
-                            if (online) readCatalogOption { source.library.detail(kind, entity) }.name else null
+                            if (online) readCatalogOption { source.library.detail(kind, entity) }.name.also {
+                                model.catalog[kind to entity] = it
+                            } else null
                         })
                 }
             }
@@ -142,7 +145,8 @@ internal fun RuleEditorScreen(
             }
             itemsIndexed(preview.items) { _, track ->
                 val item = track.musicItem()
-                MusicRow(item, loader, onNavigate = onNavigate, onOpen = { onOpen(item) })
+                MusicRow(item, loader, onNavigate = onNavigate, onOpen = { onOpen(item) },
+                    onMore = if (blocked) null else ({ match = track }))
             }
             if (preview.more && preview.error == null && rules != null) item("next") {
                 LaunchedEffect(preview, preview.items.size) { preview.read(rules, draft, id, model.revision) }
@@ -150,6 +154,15 @@ internal fun RuleEditorScreen(
         }
     }
     val selection = sheet
+    val chosen = match
+    if (chosen != null && draft != null && !blocked) {
+        PreviewRuleSheet(chosen, onNavigate, onDismiss = { match = null }) { include, filter, label ->
+            filter.catalogKey()?.let { model.catalog[it] = label }
+            val current = if (include) draft.include else draft.exclude
+            model.change(RulePath(include).replace(draft, current.appendCondition(filter)))
+            match = null
+        }
+    }
     if (selection != null && draft != null && !blocked) {
         RuleOptions(selection, draft, labels, source, onDismiss = { sheet = null },
             onName = { key, name -> model.catalog[key] = name },
@@ -225,7 +238,8 @@ internal fun RuleFilters(
         Panel("Sources", {
             if (draft.sources.size < 4) TextButton({ open(RuleSheet.Source(null)) }, enabled = enabled) {
                 SpofifyIcon(SpofifyGlyph.Plus, null, Modifier.size(17.dp))
-                Text(" Add source")
+                Spacer(Modifier.width(4.dp))
+                Text("Add source")
             }
         }) {
             draft.sources.forEachIndexed { index, source ->

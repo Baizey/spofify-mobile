@@ -105,6 +105,7 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
     val search = entry?.destination?.route == MusicTab.SEARCH.route
+    val editingRules = entry?.destination?.route in setOf("new-rules", "rules/{id}")
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
@@ -232,7 +233,7 @@ internal fun MusicRoot(
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f),
             enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
-        if (!search || !imeOpen) {
+        if (!(search || editingRules) || !imeOpen) {
             target?.let {
                 MiniPlayer(it, loader, {
                     focus.clearFocus()
@@ -240,8 +241,8 @@ internal fun MusicRoot(
                     expanded = true
                 }, { devices = true }, navigate)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            MusicNavigationBar(tab) { destination ->
+            if (!editingRules) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (!editingRules) MusicNavigationBar(tab) { destination ->
                 focus.clearFocus()
                 keyboard?.hide()
                 expanded = false

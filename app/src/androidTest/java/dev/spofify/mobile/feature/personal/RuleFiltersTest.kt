@@ -67,4 +67,34 @@ class RuleFiltersTest {
         compose.onNodeWithText("Add source").performClick()
         compose.runOnIdle { assertEquals(RuleSheet.Source(null), selection) }
     }
+
+    @Test fun previewKeepsTheArtistLinkAndAddsItsFilterSeparately() {
+        val track = PersonalTrack("track", "test", "Night Ferry", true, PersonalCoverage(1, 1, 1),
+            artists = listOf(PersonalArtist("vera", "Vera North")), albumId = "transit",
+            albumName = "In Transit", genres = listOf("Electronic"))
+        var filter: RulePredicate? = null
+        var opened = false
+        compose.setContent {
+            SpofifyTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    PreviewRuleSheet(track, { opened = true }, {}) { include, value, _ ->
+                        if (!include) filter = value
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Vera North").assertHasClickAction()
+        compose.waitForIdle()
+        val screen = captureSettledWindow()
+        File(compose.activity.cacheDir, "rule-song-options.png").outputStream().use {
+            assertTrue(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        compose.onAllNodesWithText("Exclude")[0].performClick()
+        compose.runOnIdle {
+            assertEquals(RulePredicate.Artist("vera"), filter)
+            assertFalse(opened)
+        }
+        compose.onNodeWithText("Vera North").performClick()
+        compose.runOnIdle { assertTrue(opened) }
+    }
 }

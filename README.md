@@ -106,5 +106,6 @@ first or last songs.
 
 Use **Include** and **Exclude** to match any or all of a group of conditions.
 Tap a condition to edit or remove it. **Preview** shows matching songs before
-you save. To change an existing rule playlist, choose **⋯ → Edit rules**.
+you save. Tap **⋯** on a preview song to include or exclude its artist, album or genre.
+To change an existing rule playlist, choose **⋯ → Edit rules**.
 Creating, previewing and editing rules require a connection.
