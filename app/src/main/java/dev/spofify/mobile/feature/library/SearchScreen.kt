@@ -36,6 +36,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PlaylistQuickAdd
 import kotlinx.coroutines.flow.collect
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -46,6 +47,7 @@ internal fun SearchScreen(
     onMore: ((MusicItem) -> Unit)? = null,
     onNavigate: NavigateMusic,
     onBack: (() -> Unit)? = null,
+    quickAdd: PlaylistQuickAdd? = null,
 ) {
     // The loader changes with the source; seed only the collection anew, not the list or focus.
     val state by key(model, loader) { model.state.collectAsStateWithLifecycle() }
@@ -105,16 +107,37 @@ internal fun SearchScreen(
         } else onBack?.invoke()
     }
     val artistsOnly = model.kind == MusicKind.ARTIST
+    val quick = quickAdd?.takeUnless { artistsOnly }
+    val addState = quick?.let { key(it) { it.state.collectAsStateWithLifecycle().value } }
+    val pin = addState?.pin
+    val destination = addState?.destination
+    val generation = state.queryGeneration
+    var picking by remember(quick) { mutableStateOf(false) }
+    val choose: () -> Unit = {
+        focus.clearFocus()
+        keyboard?.hide()
+        picking = true
+    }
     Column(Modifier.fillMaxSize()) {
         if (!editing) Box(Modifier.padding(horizontal = 20.dp)) { PageTitle(if (artistsOnly) "Search artists" else "Search") }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, reverseLayout = true,
             contentPadding = PaddingValues(top = 8.dp)) {
             items(state.items, key = MusicItem::key) { item ->
                 val playable = ready && if (item.kind == MusicKind.TRACK) item.hasAudio else item.availableTracks > 0
-                MusicRow(item, loader, onNavigate = onNavigate,
+                val addSong: (@Composable () -> Unit)? =
+                    if (quick != null && addState != null && pin != null && destination != null && item.kind == MusicKind.TRACK && item.hasAudio) {
+                        {
+                            key(quick, pin, item.key, generation) {
+                                SearchAddButton(item.name, destination.name, addState.status(item.id)) {
+                                    if (model.state.value.queryGeneration == generation) quick.add(pin, item)
+                                }
+                            }
+                        }
+                    } else null
+                MusicRow(item, loader, onNavigate = onNavigate, quickAction = addSong,
                     onQueue = if (playable) ({ queue(item, false) }) else null,
                     onMore = onMore?.let { more -> { more(item) } },
-                    gestureBinding = listOf(item.key, state.query, playback, player?.gestureContext, player?.stateVersion)) { onOpen(item) }
+                    gestureBinding = listOf(item.key, state.query, pin, playback, player?.gestureContext, player?.stateVersion)) { onOpen(item) }
             }
             if (state.query.isNotBlank()) {
                 item("search-status") {
@@ -132,14 +155,24 @@ internal fun SearchScreen(
                 }
             }
         }
-        MusicQueryField(
-            value = state.query, onChange = model::query, requester = requester,
-            label = if (artistsOnly) "Search artists" else "Search music",
-            placeholder = if (artistsOnly) "Search artists" else "Search your music",
-            onFocus = { editing = it },
-        )
+        if (quick != null && addState != null && pin != null) SearchAddBar(quick, addState, choose)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                MusicQueryField(
+                    value = state.query, onChange = model::query, requester = requester,
+                    label = if (artistsOnly) "Search artists" else "Search music",
+                    placeholder = if (artistsOnly) "Search artists" else "Search your music",
+                    onFocus = { editing = it },
+                )
+            }
+            if (quick != null && pin == null) IconButton(onClick = choose, enabled = addState?.online == true,
+                modifier = Modifier.size(48.dp)) {
+                SpofifyIcon(SpofifyGlyph.PlaylistAdd, "Pin a playlist")
+            }
+        }
         Spacer(Modifier.height(2.dp))
     }
+    if (picking && quick != null) key(quick) { QuickAddPicker(quick) { picking = false } }
 }
 
 /** Keep focus animation in the field so it cannot recompose the results list. */

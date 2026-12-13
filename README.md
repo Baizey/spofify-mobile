@@ -55,6 +55,7 @@ upgrades. Online search also needs a configured Typesense index on the server.
 ## Listening
 
 - Use **Search** to find tracks, albums, and artists in the server's library.
+  Pin an editable playlist beside the search field, then tap **+** on songs across searches. A check means the song is in the playlist. Tap **Done** to unpin. The mini-player’s **+** adds the current song to a playlist without changing the pin.
 - Create and edit manual playlists and see recently played tracks in **History**.
 - Manage the queue, control playback on another connected device signed in to
   the same account, or transfer playback with **Playback devices**.

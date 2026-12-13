@@ -173,7 +173,8 @@ internal fun MusicRoot(
                 val model: SearchViewModel = viewModel(owner, factory = viewModelFactory { initializer { SearchViewModel(api) } })
                 model.bind(api, currentSource.local, currentSource.readOwner)
                 SearchScreen(model, currentLoader, currentFocusIntent.value, currentOpen, currentController.value,
-                    onMore = { openActions(it, null) }, onNavigate = navigate)
+                    onMore = { openActions(it, null) }, onNavigate = navigate,
+                    quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
             }
             composable("playlists") {
                 PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
@@ -228,7 +229,7 @@ internal fun MusicRoot(
                     focus.clearFocus()
                     keyboard?.hide()
                     expanded = true
-                }, { devices = true }, navigate)
+                }, { devices = true }, navigate, quickAdd = if (source.local) null else player.music.quickAdd)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             MusicNavigationBar(tab) { destination ->

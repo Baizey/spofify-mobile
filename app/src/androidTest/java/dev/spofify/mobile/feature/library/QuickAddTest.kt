@@ -1,0 +1,109 @@
+package dev.spofify.mobile.feature.library
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import dev.spofify.mobile.core.library.*
+import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.core.search.SearchApi
+import dev.spofify.mobile.core.search.SearchPage
+import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.playback.*
+import java.io.File
+import java.time.Instant
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class QuickAddTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @After fun finish() { scope.cancel() }
+
+    @Test fun pinAddAndDoneLeaveTheSongAndMoreTargetsIntact() {
+        val list = PersonalPlaylistSummary("list", "Night drive", "", PersonalPlaylistKind.MANUAL,
+            PersonalCountState.EXACT, 1, 1, PersonalPlaylistCapabilities(true, true, false, true, false, true, true), 1, "", "")
+        val member = PersonalTrack("track", "1", "Blue hour", true, PersonalCoverage(1, 1, 1))
+        val commands = mutableListOf<PersonalIntent>()
+        val quick = PlaylistQuickAdd(object : LivePersonal {
+            override val replica = AccountPersonalReplica().apply {
+                restore(PersonalCacheSnapshot())
+                availability(true, emptySet())
+                receiveSnapshot(PersonalSnapshot(listOf(list), emptyList()))
+                replaceDetail(version(list.id), list, listOf(PersonalManualEntry("entry", 0, member)))
+            }
+            override val recent = MutableStateFlow(RecentHistoryView())
+            override fun watchRecent() = AutoCloseable {}
+            override fun refreshAccount() = Unit
+            override fun watch(id: String) = AutoCloseable {}
+            override fun command(intent: PersonalIntent) = commands.add(intent)
+        }, scope)
+        val titles = listOf("Glasshouse", "Blue hour", "Signals", "Days like these", "The northern line", "Halcyon", "Crossfade")
+        val results = titles.mapIndexed { i, title -> MusicItem(MusicKind.TRACK, i.toString(), title,
+            listOf(Artist("", "Vera North")), "", "", "", 123000, 1, true, 1, 1) }
+        val model = SearchViewModel(object : SearchApi {
+            override suspend fun search(query: String, kind: MusicKind?, limit: Int) =
+                SearchPage(results, results.size, null, Instant.now().plusSeconds(120))
+            override suspend fun next(cursor: String): SearchPage = error("No next page")
+        }, initialQuery = "Vera North")
+        val loader = ImageLoader(compose.activity)
+        var opened = 0
+        var more = 0
+        compose.setContent {
+            SpofifyTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    SearchScreen(model, loader, 0, onOpen = { opened++ }, onMore = { more++ },
+                        onNavigate = {}, quickAdd = quick)
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Pin a playlist").performClick()
+        compose.onNodeWithText("Night drive").performClick()
+        val add = "Add Glasshouse to Night drive"
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(add).fetchSemanticsNodes().isNotEmpty() }
+        val button = compose.onNodeWithContentDescription(add).assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        val actions = compose.onNodeWithContentDescription("More actions for Glasshouse")
+        val left = button.fetchSemanticsNode().boundsInRoot
+        val right = actions.fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right <= right.left)
+        assertEquals(left.center.y, right.center.y, 1f)
+        compose.onNodeWithContentDescription("Blue hour is in Night drive").assertIsNotEnabled()
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(compose.activity.cacheDir, "quick-add.png").outputStream().use {
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        button.performTouchInput { click() }
+        compose.onNodeWithContentDescription("Adding Glasshouse to Night drive").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(0, opened)
+            assertEquals(0, more)
+            assertEquals(PersonalIntent("addEntry", playlistId = list.id, trackId = "0"), commands.single())
+            quick.source.replica.receiveChange(PersonalChange(playlist = list.copy(revision = 2, trackCount = 2, availableCount = 2),
+                entries = EntryChange(added = PersonalManualEntry("added", 1, member.copy(id = "0", name = "Glasshouse")))))
+        }
+        val added = compose.onNodeWithContentDescription("Glasshouse is in Night drive")
+        added.assertIsNotEnabled().performTouchInput { click() }
+        actions.performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(1, commands.size)
+            assertEquals(0, opened)
+            assertEquals(1, more)
+        }
+        compose.onNodeWithText("Done").performClick()
+        added.assertDoesNotExist()
+        compose.onNodeWithText("Glasshouse").performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
+}

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
@@ -30,6 +31,7 @@ import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.QuickAddPicker
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
 
@@ -53,6 +55,7 @@ internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
 @Composable
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
+    quickAdd: PlaylistQuickAdd? = null,
 ) {
     val playback = controller.observeState()
     val state = playback.project { it.miniPlayerState() }.value
@@ -120,6 +123,14 @@ internal fun MiniPlayer(
                                 onLongClickLabel = "Playback actions", onLongClick = { actions = true }), onNavigate,
                             cover = state.cover)
                     }
+                }
+                if (quickAdd != null && track != null) key(quickAdd, track.key, track.id) {
+                    var choosing by remember { mutableStateOf(false) }
+                    val online by quickAdd.state.collectAsStateWithLifecycle().project { it.online }
+                    IconButton({ choosing = true }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
+                        SpofifyIcon(SpofifyGlyph.Plus, "Add ${track.name} to playlist")
+                    }
+                    if (choosing) QuickAddPicker(quickAdd, track) { choosing = false }
                 }
                 PlayerOutputButton(playback, onDevices)
                 IconButton({ controller.toggle() }, enabled = ready && track != null, modifier = Modifier.size(PlayerTouchTarget)) {
