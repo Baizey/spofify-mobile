@@ -16,6 +16,7 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.personal.AddTrackToPlaylistSheet
 import java.util.Locale
@@ -32,7 +33,7 @@ internal fun MusicActionsSheet(
     onDismiss: () -> Unit,
 ) {
     val item = selection.item
-    val ready = controller?.observe()?.canLoadTrack == true
+    val ready = controller?.observeState()?.project { it.canLoadTrack }?.value == true
     val playable = ready && if (item.kind == MusicKind.TRACK) item.hasAudio else item.availableTracks > 0
     val collection = selection.context ?: item.takeIf { it.kind != MusicKind.TRACK }?.let {
         PlaybackContext(it.kind.name.lowercase(Locale.ROOT), it.id, it.name)
@@ -72,8 +73,9 @@ internal fun MusicActionsSheet(
                 onDismiss()
             }
             if (item.kind == MusicKind.TRACK) {
+                val connected by personal.replica.view.collectAsStateWithLifecycle().project { it.connected }
                 SheetGroup("Library")
-                SheetAction("Add to playlist", SpofifyGlyph.Plus, personal.replica.view.value.connected && item.hasAudio) { adding = true }
+                SheetAction("Add to playlist", SpofifyGlyph.Plus, connected && item.hasAudio) { adding = true }
             }
             if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
             artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }

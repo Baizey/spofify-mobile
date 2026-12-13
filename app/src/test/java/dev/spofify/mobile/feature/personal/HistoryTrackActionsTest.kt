@@ -3,12 +3,13 @@ package dev.spofify.mobile.feature.personal
 import dev.spofify.mobile.core.playback.PlaybackConnectionState
 import dev.spofify.mobile.core.playback.PlaybackView
 import dev.spofify.mobile.playback.PlayerPresentation
+import dev.spofify.mobile.feature.library.forRows
 import org.junit.Assert.*
 import org.junit.Test
 
 class HistoryTrackActionsTest {
-    private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY))
-    private val local = PlayerPresentation(PlaybackView(offline = true, localOutput = true))
+    private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY)).forRows()
+    private val local = PlayerPresentation(PlaybackView(offline = true, localOutput = true)).forRows()
 
     @Test fun explicitOfflineRequiresVerifiedInventoryAndNeverUsesTheOnlinePlayer() {
         val unknown = HistoryTrackAccess(workOffline = true)

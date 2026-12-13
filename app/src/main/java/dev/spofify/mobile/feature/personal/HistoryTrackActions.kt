@@ -3,13 +3,14 @@ package dev.spofify.mobile.feature.personal
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.feature.library.activateTrackRow
 import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.PlayerPresentation
+import dev.spofify.mobile.feature.library.RowPlayback
+import dev.spofify.mobile.feature.library.forRows
 
 /** null is unverified inventory, not evidence that a download is absent. */
 internal data class HistoryTrackAccess(val workOffline: Boolean = false, val verifiedDownloads: Set<String>? = null) {
-    fun canPlay(id: String, hasAudio: Boolean, player: PlayerPresentation?): Boolean {
-        if (player?.canLoadTrack != true || workOffline && !player.view.offline) return false
-        return if (player.view.offline) verifiedDownloads?.contains(id) == true else hasAudio
+    fun canPlay(id: String, hasAudio: Boolean, player: RowPlayback?): Boolean {
+        if (player?.canLoadTrack != true || workOffline && !player.offline) return false
+        return if (player.offline) verifiedDownloads?.contains(id) == true else hasAudio
     }
 
     fun badge(id: String, metadataKnown: Boolean = true): String? =
@@ -24,7 +25,7 @@ internal fun playHistoryTrack(
     openDetails: (() -> Unit)?,
     notice: (String?) -> Unit,
     access: HistoryTrackAccess = HistoryTrackAccess(),
-    shownPlayer: PlayerPresentation? = playback?.presentation,
+    shownPlayer: RowPlayback? = playback?.presentation?.forRows(),
 ) = playHistoryTrack(track.id, track.hasAudio, orderedTrackIds, playback, openDetails, notice, access, shownPlayer)
 
 internal fun playHistoryTrack(
@@ -35,7 +36,7 @@ internal fun playHistoryTrack(
     openDetails: (() -> Unit)?,
     notice: (String?) -> Unit,
     access: HistoryTrackAccess,
-    shownPlayer: PlayerPresentation? = playback?.presentation,
+    shownPlayer: RowPlayback? = playback?.presentation?.forRows(),
 ) {
     activateTrackRow(id, access.canPlay(id, hasAudio, shownPlayer),
         play = { playback?.playOrderedTrack(it.id, orderedTrackIds) }, openDetails = openDetails, notice = notice,

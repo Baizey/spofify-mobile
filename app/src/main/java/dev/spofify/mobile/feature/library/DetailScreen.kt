@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.spofify.mobile.feature.personal.HistoryTrackAccess
 import dev.spofify.mobile.feature.personal.RankedMusicRow
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.playback.AccountMusic
 import dev.spofify.mobile.playback.TopSelection
 import dev.spofify.mobile.playback.TopStatus
@@ -60,14 +61,14 @@ internal fun DetailScreen(
     workOffline: Boolean = false,
 ) {
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
-    val player = playback?.observe()
+    val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     var menuItem by remember(model) { mutableStateOf<MusicItem?>(null) }
     var actionError by remember(model) { mutableStateOf<String?>(null) }
     val item = state.item
     val context = item?.collectionContext(state.revision)
     val send: (() -> Boolean?) -> Unit = { action ->
-        action(); actionError = null
+        actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
     }
     val playRow: (MusicItem) -> Unit = { row ->
         when {
@@ -288,7 +289,7 @@ private fun ArtistPlays(
     if (result != null) {
         val verified by music.historyDownloads.collectAsStateWithLifecycle(initialValue = null)
         val access = HistoryTrackAccess(workOffline, verified)
-        val player = playback?.observe()
+        val player = playback?.observeRows()
         val ids = remember(result) { result.items.map { it.id } }
         var notice by remember(playback, result, access) { mutableStateOf<String?>(null) }
         DetailActionError(notice)
@@ -310,7 +311,8 @@ private fun RankStatus(message: String) {
 
 @Composable
 private fun DetailActionError(error: String?) {
-    if (error != null) Text(error, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodySmall,
+    if (error != null) Text(error, Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 

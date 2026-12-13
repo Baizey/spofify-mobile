@@ -26,6 +26,7 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
 import dev.spofify.mobile.playback.AccountMusic
+import dev.spofify.mobile.feature.library.observeRows
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
 import dev.spofify.mobile.designsystem.*
@@ -44,7 +45,7 @@ internal fun PlaylistsScreen(
         factory = viewModelFactory { initializer { PlaylistsViewModel(api) } })
     val state by model.state.collectAsStateWithLifecycle()
     val offlineStatuses = music?.offlinePlaylistStatuses?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val player = playback?.observe()
+    val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     var creating by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
@@ -62,7 +63,9 @@ internal fun PlaylistsScreen(
                 SpofifyIcon(SpofifyGlyph.Plus, "Create playlist", Modifier.size(24.dp))
             }
         }
-        state.message?.let { message -> Box(Modifier.padding(horizontal = 20.dp)) { PersonalStatus(false, message) } }
+        Box(Modifier.padding(horizontal = 20.dp)) {
+            PersonalStatus(!state.loaded && state.message == null, state.message)
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.loaded && state.items.isEmpty() && state.message == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -75,7 +78,7 @@ internal fun PlaylistsScreen(
                     PlaylistSummaryRow(summary,
                         offlineStatus = offlineStatuses[summary.id],
                         onQueue = if (ready && summary.capabilities.play && summary.trackCount?.let { it > 0 } == true) ({ queue(summary) }) else null,
-                        onMore = { more = summary }, gestureBinding = playback to personalGestureBinding(summary, null, player?.view)) { onOpenPlaylist(summary.id) }
+                        onMore = { more = summary }, gestureBinding = playback to personalGestureBinding(summary, null, player)) { onOpenPlaylist(summary.id) }
                 }
             }
         }
@@ -153,7 +156,7 @@ internal fun AddTrackToPlaylistSheet(
                 item("heading") {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         SheetHeading("Add to playlist")
-                        PersonalStatus(false, state.message)
+                        PersonalStatus(!state.loaded && state.message == null, state.message)
                     }
                     SheetListAction("New playlist", SpofifyGlyph.Plus, state.canCreate) { creating = true }
                 }

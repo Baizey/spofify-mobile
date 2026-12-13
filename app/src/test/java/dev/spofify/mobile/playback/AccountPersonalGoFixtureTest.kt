@@ -8,6 +8,7 @@ import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.feature.personal.PlaylistDetailState
 import dev.spofify.mobile.feature.personal.PlaylistSong
+import dev.spofify.mobile.feature.library.forRows
 import dev.spofify.mobile.feature.personal.activatePlaylistRow
 import dev.spofify.mobile.feature.personal.canQueuePlaylistRow
 import java.io.File
@@ -167,7 +168,7 @@ class AccountPersonalGoFixtureTest {
                         }
                         val state = PlaylistDetailState(view.playlists.single { it.id == complete }, cachedRows, context,
                             canRevalidateOnlineRow = complete in view.revalidatableManualPlaylistIds)
-                        val onlinePlayer = PlayerPresentation(channel.state.value)
+                        val onlinePlayer = PlayerPresentation(channel.state.value).forRows()
                         assertNull(activatePlaylistRow(state, cachedRows.first(), onlinePlayer,
                             downloaded = false, play = channel::playTrack, openDetails = { error("Not a playback submission") }))
                         assertTrue(canQueuePlaylistRow(state, cachedRows[1], onlinePlayer, downloaded = false))

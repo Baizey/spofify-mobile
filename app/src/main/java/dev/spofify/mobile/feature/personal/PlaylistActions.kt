@@ -20,6 +20,7 @@ import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalPlaylistKind
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.playback.AccountMusic
 
@@ -90,9 +91,9 @@ internal fun PlaylistSummaryActions(
     val model: PlaylistDetailViewModel = viewModel(owner, key = "playlist-menu-${System.identityHashCode(api)}-$id",
         factory = viewModelFactory { initializer { PlaylistDetailViewModel(api, id) } })
     val state by model.state.collectAsStateWithLifecycle()
-    val player = playback?.observe()
+    val ready = playback?.observeState()?.project { it.canLoadTrack }?.value == true
     val context = state.context
-    val playable = player?.canLoadTrack == true && context != null &&
+    val playable = ready && context != null &&
         state.rows.isNotEmpty() && state.summary?.capabilities?.play == true
     var editing by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var deleting by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }

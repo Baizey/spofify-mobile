@@ -3,9 +3,43 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.TrackRowCue
 import org.junit.Assert.*
+import dev.spofify.mobile.feature.library.forRows
 import org.junit.Test
 
 class FullPlayerSelectionTest {
+    @Test fun browsingIgnoresElapsedSamplesButTracksQueueAuthorityAndAvailability() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot)
+        val rows = PlayerPresentation(view).forRows()
+        val tick = snapshot.playback.copy(elapsed = 9.5, playbackSequence = 24)
+        val advanced = view.copy(localDecodedElapsedSeconds = 9.5, playback = tick,
+            snapshot = snapshot.copy(playback = tick, state = snapshot.state.copy(elapsed = 9.5)))
+        assertEquals(rows, PlayerPresentation(advanced).forRows())
+        assertNotEquals(rows, PlayerPresentation(view.copy(connectionId = "new")).forRows())
+        assertNotEquals(rows, PlayerPresentation(view.copy(snapshot = snapshot.copy(stateVersion = 2))).forRows())
+        assertNotEquals(rows, PlayerPresentation(view.copy(playback = tick.copy(error = "media"))).forRows())
+        val offline = view.copy(offline = true, localOutput = true)
+        assertNotEquals(PlayerPresentation(offline).forRows(), PlayerPresentation(offline, false).forRows())
+    }
+
+    @Test fun miniPlayerOnlyRebindsForVisibleOrActionableChanges() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot)
+        val track = requireNotNull(snapshot.state.current)
+        val next = track.copy(key = 2, order = 2)
+        val later = track.copy(key = 3, order = 3)
+        val queue = snapshot.state.copy(queue = listOf(track, next, later))
+        fun state(value: PlaybackQueueState) = PlayerPresentation(view.copy(snapshot = snapshot.copy(state = value))).miniPlayerState()
+        val initial = state(queue)
+        val tick = snapshot.playback.copy(elapsed = 15.5, playbackSequence = 12)
+        val updated = view.copy(snapshot = snapshot.copy(state = queue.copy(elapsed = 15.5), playback = tick), playback = tick)
+        assertEquals(initial, PlayerPresentation(updated).miniPlayerState())
+        assertEquals(initial, state(queue.copy(queue = listOf(track, next))))
+        assertNotEquals(initial, state(queue.copy(queue = listOf(track, later))))
+        assertNotEquals(initial, state(queue.copy(occurrence = requireNotNull(queue.occurrence).copy(eventId = "repeat"))))
+        assertNotEquals(initial, state(queue.copy(position = 1)))
+    }
+
     @Test fun clockSamplesAndTransportChangesLeaveTheSongAndContentSelectionAlone() {
         val view = view()
         val snapshot = requireNotNull(view.snapshot)

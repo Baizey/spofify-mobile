@@ -55,8 +55,7 @@ internal fun SearchScreen(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var editing by remember { mutableStateOf(false) }
-    val illumination by animateFloatAsState(if (editing) 1f else 0f, tween(240), label = "Search focus illumination")
-    val player = playback?.observe()
+    val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
@@ -115,7 +114,7 @@ internal fun SearchScreen(
                 MusicRow(item, loader, onNavigate = onNavigate,
                     onQueue = if (playable) ({ queue(item, false) }) else null,
                     onMore = onMore?.let { more -> { more(item) } },
-                    gestureBinding = listOf(item.key, state.query, playback, player?.gestureContext, player?.view?.snapshot?.stateVersion)) { onOpen(item) }
+                    gestureBinding = listOf(item.key, state.query, playback, player?.gestureContext, player?.stateVersion)) { onOpen(item) }
             }
             if (state.query.isNotBlank()) {
                 item("search-status") {
@@ -126,39 +125,71 @@ internal fun SearchScreen(
                             Text(searchErrorMessage(error), Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        if (state.busy) CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
+                        if (state.loading) CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp)
+                            .semantics { contentDescription = "Searching" })
                         else if (state.empty) Text("No matches", Modifier.padding(vertical = 24.dp))
                     }
                 }
             }
         }
-        val searchTextStyle = MaterialTheme.typography.bodyLarge
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).spofifyField(editing, illumination = Brush.verticalGradient(
-            0f to Color.Transparent, .2f to Color.Transparent,
-            1f to MaterialTheme.colorScheme.primary.copy(alpha = .16f * illumination)))
-            .padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            SpofifyIcon(SpofifyGlyph.Search, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-            BasicTextField(state.query, model::query, Modifier.weight(1f).heightIn(min = 54.dp)
-                .padding(horizontal = 8.dp, vertical = 12.dp)
-                .focusRequester(requester).onFocusChanged { editing = it.isFocused }
-                .semantics { contentDescription = if (artistsOnly) "Search artists" else "Search music" },
-                textStyle = searchTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                singleLine = true,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
-                decorationBox = { input ->
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                        if (state.query.isEmpty()) Text(if (artistsOnly) "Search artists" else "Search your music",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = searchTextStyle)
-                        input()
-                    }
-                })
-            if (state.query.isNotEmpty()) IconButton({ model.query(""); requester.requestFocus(); keyboard?.show() }, Modifier.size(48.dp)) {
-                SpofifyIcon(SpofifyGlyph.Close, "Clear search", Modifier.size(20.dp))
+        MusicQueryField(
+            value = state.query, onChange = model::query, requester = requester,
+            label = if (artistsOnly) "Search artists" else "Search music",
+            placeholder = if (artistsOnly) "Search artists" else "Search your music",
+            onFocus = { editing = it },
+        )
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+/** Keep focus animation in the field so it cannot recompose the results list. */
+@Composable
+internal fun MusicQueryField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    placeholder: String = label,
+    filter: Boolean = false,
+    requester: FocusRequester = remember { FocusRequester() },
+    onFocus: (Boolean) -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyLarge
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var editing by remember { mutableStateOf(false) }
+    val illumination by animateFloatAsState(if (editing) 1f else 0f, tween(150), label = "Query focus")
+    val glow = colors.primary.copy(alpha = .16f * illumination)
+    val gradient = if (filter) Brush.verticalGradient(0f to glow, .8f to Color.Transparent)
+        else Brush.verticalGradient(.2f to Color.Transparent, 1f to glow)
+    val finish: () -> Unit = { focus.clearFocus(); keyboard?.hide() }
+    Row(Modifier.fillMaxWidth().heightIn(min = if (filter) 48.dp else 56.dp)
+        .spofifyField(editing, illumination = gradient)
+        .padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        SpofifyIcon(SpofifyGlyph.Search, null, Modifier.size(20.dp),
+            if (editing) colors.primary else colors.onSurfaceVariant)
+        BasicTextField(value, onChange, Modifier.weight(1f).heightIn(min = 48.dp)
+            .padding(horizontal = 8.dp, vertical = 12.dp)
+            .focusRequester(requester).onFocusChanged { editing = it.isFocused; onFocus(it.isFocused) }
+            .semantics { contentDescription = label },
+            textStyle = style.copy(color = colors.onSurface), singleLine = true,
+            cursorBrush = SolidColor(colors.primary),
+            keyboardOptions = KeyboardOptions(imeAction = if (filter) ImeAction.Done else ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { finish() }, onDone = { finish() }),
+            decorationBox = { input ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(placeholder, color = colors.onSurfaceVariant, style = style)
+                    input()
+                }
+            })
+        if (value.isNotEmpty()) IconButton({
+            onChange("")
+            if (!filter || editing) {
+                requester.requestFocus()
+                keyboard?.show()
             }
+        }, Modifier.size(48.dp)) {
+            SpofifyIcon(SpofifyGlyph.Close, if (filter) "Clear filter" else "Clear search", Modifier.size(20.dp))
         }
-        // Preserve the previous divider's space; the field now paints its border within its bounds.
-        Spacer(Modifier.height(if (editing) 2.dp else 1.dp))
     }
 }

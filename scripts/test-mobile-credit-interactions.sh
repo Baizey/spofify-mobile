@@ -52,7 +52,7 @@ seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
-renders=(track-credit-rows.png track-credit-rows-large-text.png
+renders=(browse-controls.png track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png

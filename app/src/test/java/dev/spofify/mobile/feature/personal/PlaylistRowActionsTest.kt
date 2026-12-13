@@ -5,6 +5,7 @@ import dev.spofify.mobile.core.playback.PlaybackConnectionState
 import dev.spofify.mobile.core.playback.PlaybackView
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.playback.PlayerPresentation
+import dev.spofify.mobile.feature.library.forRows
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,8 +16,20 @@ class PlaylistRowActionsTest {
     private val first = PlaylistSong("first", 0, track, occurrenceId = "first")
     private val selected = PlaylistSong("second", 1, track, occurrenceId = "second")
     private val state = PlaylistDetailState(summary = summary, rows = listOf(first, selected), context = playlistContext(summary))
-    private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY, offline = false))
-    private val offline = PlayerPresentation(PlaybackView(offline = true, localOutput = true))
+    private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY, offline = false)).forRows()
+    private val offline = PlayerPresentation(PlaybackView(offline = true, localOutput = true)).forRows()
+
+    @Test fun visibleRowsShareFilteredResultsAndAStaleSwipeCannotQueueARemovedDuplicate() {
+        val filtered = state.copy(filter = " song ", loaded = true)
+        assertSame(filtered.visibleRows, filtered.visibleRows)
+        assertEquals(listOf(first, selected), filtered.visibleRows)
+        assertFalse(filtered.noMatches)
+        assertTrue(filtered.copy(filter = "missing").noMatches)
+        assertTrue(canQueueVisibleRow(filtered, selected, online, downloaded = false))
+        val current = filtered.copy(rows = listOf(first))
+        assertFalse(canQueuePlaylistRow(current, selected, online, downloaded = false))
+        assertTrue(canQueuePlaylistRow(current, first, online, downloaded = false))
+    }
 
     @Test fun onlineRejectionIsVisibleAndDoesNotFallBackToAnotherOccurrence() {
         var calls = 0
@@ -62,7 +75,7 @@ class PlaylistRowActionsTest {
     }
 
     @Test fun loadingLocalIndexCannotEstablishAnOfflineMiss() {
-        val loading = PlayerPresentation(offline.view, localIndexReady = false)
+        val loading = PlayerPresentation(PlaybackView(offline = true, localOutput = true), localIndexReady = false).forRows()
         val unprojected = selected.copy(track = track.copy(hasAudio = false))
         assertEquals(PLAYBACK_ACTION_UNAVAILABLE, activatePlaylistRow(state.copy(rows = listOf(first, unprojected)),
             unprojected, loading, downloaded = false,

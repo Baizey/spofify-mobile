@@ -356,6 +356,14 @@ class LyricsTimelineTest {
         close.assertDoesNotExist()
         opener.assertIsDisplayed()
         compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals) }
+        val collapse = compose.onNodeWithContentDescription("Collapse player")
+        collapse.performScrollTo().assertIsDisplayed().assertHasClickAction()
+        val albumBounds = compose.onNodeWithText("Midnight").fetchSemanticsNode().boundsInWindow
+        val collapseBounds = collapse.fetchSemanticsNode().boundsInWindow
+        assertTrue(albumBounds.right <= collapseBounds.left)
+        assertEquals(albumBounds.center.y, collapseBounds.center.y, 1f)
+        collapse.performClick()
+        compose.runOnIdle { assertEquals(1, playerDismissals) }
         assertNoCommands()
     }
 

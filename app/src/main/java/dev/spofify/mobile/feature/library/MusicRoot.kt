@@ -1,7 +1,13 @@
 package dev.spofify.mobile.feature.library
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -14,8 +20,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,7 +55,7 @@ import dev.spofify.mobile.storage.SeekbarPreferences
 
 private const val PlayerCreditReturnKey = "playerCreditReturn"
 
-private enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
+internal enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
     HISTORY("history", "History", SpofifyGlyph.History),
     SEARCH("search", "Search", SpofifyGlyph.Search),
     PLAYLISTS("playlists", "Playlists", SpofifyGlyph.Playlists),
@@ -93,7 +104,9 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
     val search = entry?.destination?.route == MusicTab.SEARCH.route
-    val imeOcclusion = WindowInsets.ime.getBottom(LocalDensity.current)
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val popMusic: () -> Unit = remember(navigation) {
         {
             val returnTo = navigation.currentBackStackEntry?.savedStateHandle?.get<PlayerCreditReturn>(PlayerCreditReturnKey)
@@ -130,7 +143,8 @@ internal fun MusicRoot(
             actions = MusicActionSelection(item, collection)
         }
     }
-    val rowReadiness = target?.observeState()?.project { it.canLoadTrack to it.onlineReady }?.value
+    val playbackState = target?.observeState()
+    val rowReadiness = playbackState?.project { it.canLoadTrack to it.onlineReady }?.value
     val open: (MusicItem) -> Unit = remember(navigate, focus, keyboard, target, rowReadiness) {
         { item ->
             focus.clearFocus()
@@ -199,7 +213,6 @@ internal fun MusicRoot(
             composable("account") { currentAccount.value() }
         }
     }
-    val playbackState = target?.observeState()
     val currentTrack = playbackState?.project { it.currentTrackCue }?.value
     val hasTrack = playbackState?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
@@ -207,8 +220,9 @@ internal fun MusicRoot(
     CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
     Column(Modifier.fillMaxSize()) {
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
-        NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f), builder = graph)
-        if (!search || imeOcclusion == 0) {
+        NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f),
+            enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
+        if (!search || !imeOpen) {
             target?.let {
                 MiniPlayer(it, loader, {
                     focus.clearFocus()
@@ -217,34 +231,24 @@ internal fun MusicRoot(
                 }, { devices = true }, navigate)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(horizontal = 4.dp, vertical = 2.dp)) {
-                MusicTab.entries.forEach { destination ->
-                    val active = tab == destination
-                    TextButton({
-                        focus.clearFocus()
-                        keyboard?.hide()
-                        expanded = false
-                        pendingPlayerReturn = null
-                        actions = null
-                        rowPlaybackNotice = null
-                        tab = destination
-                        if (destination == MusicTab.SEARCH) focusIntent++
-                        navigation.navigate(destination.route) {
-                            popUpTo(navigation.graph.id)
-                            launchSingleTop = true
-                        }
-                    }, Modifier.weight(1f).heightIn(min = 48.dp).semantics {
-                        role = Role.Tab
-                        selected = active
-                    }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = if (active)
-                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            SpofifyIcon(destination.glyph, null, Modifier.size(24.dp))
-                            Text(destination.title, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (active) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal))
-                        }
+            MusicNavigationBar(tab) { destination ->
+                focus.clearFocus()
+                keyboard?.hide()
+                expanded = false
+                pendingPlayerReturn = null
+                actions = null
+                rowPlaybackNotice = null
+                if (destination == MusicTab.SEARCH) focusIntent++
+                // Never recreate a visible root or lose its scroll position on a second tap.
+                if (destination == tab) {
+                    if (navigation.currentDestination?.route != destination.route) {
+                        navigation.popBackStack(destination.route, inclusive = false)
+                    }
+                } else {
+                    tab = destination
+                    navigation.navigate(destination.route) {
+                        popUpTo(navigation.graph.id)
+                        launchSingleTop = true
                     }
                 }
             }
@@ -273,11 +277,42 @@ internal fun MusicRoot(
 }
 
 @Composable
+internal fun MusicNavigationBar(tab: MusicTab, select: (MusicTab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).selectableGroup()
+        .padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        MusicTab.entries.forEach { destination ->
+            val active = tab == destination
+            val emphasis = animateFloatAsState(if (active) 1f else 0f, tween(150), label = "Active tab")
+            val tint = if (active) colors.primary else colors.onSurfaceVariant
+            Column(Modifier.weight(1f).heightIn(min = 52.dp)
+                .selectable(active, role = Role.Tab) { select(destination) }
+                .padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+                Box(Modifier.size(48.dp, 28.dp).drawBehind {
+                    val amount = emphasis.value
+                    val width = size.width * (.65f + .35f * amount)
+                    drawRoundRect(colors.primary.copy(alpha = .14f * amount),
+                        Offset((size.width - width) / 2f, 0f), Size(width, size.height),
+                        CornerRadius(size.height / 2f))
+                }, contentAlignment = Alignment.Center) {
+                    SpofifyIcon(destination.glyph, null, Modifier.size(22.dp), tint)
+                }
+                Text(destination.title, color = tint, textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerConnectionStatus(player: AppPlayback?, rowNotice: String?) {
     val modeNotice = player?.observeState()?.project { playbackNotice(it.view) }?.value
     val notice = (rowNotice ?: modeNotice).orEmpty()
     if (notice.isNotEmpty()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 20.dp, vertical = 5.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             SelectionContainer(Modifier.weight(1f)) {
                 Text(notice, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

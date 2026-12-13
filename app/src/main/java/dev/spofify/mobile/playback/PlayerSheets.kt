@@ -1,5 +1,6 @@
 package dev.spofify.mobile.playback
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -7,6 +8,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,9 +19,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -31,6 +36,7 @@ import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.CreditSheetAction
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
+import dev.spofify.mobile.feature.library.MusicRowGeometry
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
@@ -67,19 +73,20 @@ internal fun DevicesSheet(controller: AccountChannel, onDismiss: () -> Unit) {
                         Row(Modifier.weight(1f).heightIn(min = 80.dp).then(target)
                             .semantics { selected = active }.padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SpofifyIcon(outputGlyph(device.kind), null)
+                            val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            SpofifyIcon(outputGlyph(device.kind), null, tint = tint)
                             Column(Modifier.weight(1f)) {
-                                Text(device.name)
+                                Text(device.name, color = tint)
                                 val kind = when {
                                     !device.available -> "Unavailable"
                                     !device.canPlay -> "Controller only"
                                     device.deviceId == state.deviceId -> "This phone"
-                                    else -> "Playback device"
+                                    else -> null
                                 }
-                                Text(kind + if (active) " · Selected" else "", Modifier.padding(top = 4.dp),
+                                if (kind != null) Text(kind, Modifier.padding(top = 4.dp),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Box(Modifier.width(18.dp)) { if (active) SpofifyIcon(SpofifyGlyph.Check, "Selected", Modifier.size(18.dp)) }
+                            Box(Modifier.width(18.dp)) { if (active) SpofifyIcon(SpofifyGlyph.Check, null, Modifier.size(18.dp), tint) }
                         }
                         TextButton({ renaming = device }, enabled = ready, contentPadding = PaddingValues(vertical = 8.dp)) {
                             Text("Rename", style = MaterialTheme.typography.bodySmall)
@@ -108,24 +115,37 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
     }.value
     var name by remember(device.deviceId) { mutableStateOf(device.name) }
     var focused by remember { mutableStateOf(false) }
-    val valid = isValidDeviceName(name)
+    val problem = when {
+        !ready || currentName == null -> "Device unavailable"
+        name.isBlank() -> "Enter a device name"
+        !isValidDeviceName(name) -> "Use 1–64 printable characters"
+        else -> null
+    }
+    val canSave = problem == null && currentName != name.trim()
+    fun save() {
+        if (!canSave) return
+        controller.renameDevice(name.trim(), device.deviceId)
+        onDismiss()
+    }
     SpofifySheet(onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
             Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading("Rename device") }
             Text("Device name", Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 9.dp), style = MaterialTheme.typography.bodySmall)
             BasicTextField(name, { name = it }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .onFocusChanged { focused = it.isFocused }.spofifyField(focused)
-                .semantics { contentDescription = "Device name" }.padding(horizontal = 20.dp, vertical = 14.dp),
+                .semantics {
+                    contentDescription = "Device name"
+                    if (problem != null) error(problem)
+                }.padding(horizontal = 20.dp, vertical = 14.dp),
                 singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (canSave) save() else defaultKeyboardAction(ImeAction.Done) }),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary))
-            Spacer(Modifier.height(1.dp)) // Keep the former divider's space.
+            if (problem != null) Text(problem, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onDismiss, Modifier.weight(1f), shape = SpofifySurfaces.control) { Text("Cancel") }
-                Button({
-                    if (currentName != name.trim()) controller.renameDevice(name.trim(), device.deviceId)
-                    onDismiss()
-                }, Modifier.weight(1f), shape = SpofifySurfaces.control,
-                    enabled = valid && ready) { Text("Save") }
+                Button({ save() }, Modifier.weight(1f), shape = SpofifySurfaces.control, enabled = canSave) { Text("Save") }
             }
         }
     }
@@ -146,13 +166,15 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             it.gestureContext, it.view.snapshot?.stateVersion, it.playingCover)
     }.value
     val ready = state.ready
-    val upcoming = remember(state.tracks, state.position) { state.tracks.drop((state.position + 1).coerceAtLeast(0)) }
+    val upcoming = remember(state.tracks, state.position) {
+        state.tracks.subList((state.position + 1).coerceIn(0, state.tracks.size), state.tracks.size)
+    }
     val list = rememberLazyListState()
     var actions by remember(controller) { mutableStateOf<Long?>(null) }
     fun editable(key: Long) = state.context.offline || isPublishedQueueKey(key)
     fun current() = controller.presentation.let { it.ready && it.gestureContext == state.context &&
         it.view.snapshot?.stateVersion == state.stateVersion && it.queue?.queue == state.tracks }
-    val selected = upcoming.firstOrNull { it.key == actions && editable(it.key) }
+    val selected = actions?.let { key -> upcoming.firstOrNull { it.key == key && editable(it.key) } }
     LaunchedEffect(state.context) { actions = null }
     SpofifySheet(onDismiss) {
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), state = list,
@@ -164,7 +186,12 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             } }
             item("up-next") { Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Up next") } }
             itemsIndexed(upcoming, key = { _, track -> track.key }) { _, track ->
-                ListRowIndication(onClick = if (ready && editable(track.key)) ({ if (current()) controller.jump(track.key) }) else null) { target ->
+                // Only move surviving entries. The swipe gesture owns the outgoing face.
+                ListRowIndication(
+                    onClick = if (ready && editable(track.key)) ({ if (current()) controller.jump(track.key) }) else null,
+                    role = Role.Button,
+                    modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = tween(180), fadeOutSpec = null),
+                ) { target ->
                     // The outer layer paints the gutters; the inset face keeps its original
                     // divider, measured swipe width, action exclusion, and translation clip.
                     ListRowDivider(Modifier.align(Alignment.BottomCenter))
@@ -231,17 +258,18 @@ private fun QueueTrack(
             Row(Modifier.weight(1f).heightIn(min = 70.dp).then(target)
                 .trackRowCue(cue, if (currentEntry) null else REPEATED_CURRENT_TRACK).padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(MusicRowGeometry.IDENTITY_GAP.dp)) {
                 MusicArtwork(MusicKind.TRACK, track.id, loader, cue = if (currentEntry) cue else TrackRowCue.NONE, cover = cover)
                 Column(Modifier.weight(1f)) {
                     Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = 14.7.sp, lineHeight = 19.1.sp, fontWeight = FontWeight.SemiBold))
-                    MusicCredits(track.artistCredits(), onNavigate, Modifier.padding(top = 3.dp), maxLines = 1)
+                    val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
+                    MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp), maxLines = 1)
                 }
             }
-            if (onMore != null) Box(Modifier.width(40.dp)) {
-                IconButton(onMore, Modifier.size(48.dp)) { SpofifyIcon(SpofifyGlyph.More, "More actions for ${track.name}") }
+            if (onMore != null) IconButton(onMore, Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
+                SpofifyIcon(SpofifyGlyph.More, "More actions for ${track.name}")
             }
         }
         ListRowDivider()
