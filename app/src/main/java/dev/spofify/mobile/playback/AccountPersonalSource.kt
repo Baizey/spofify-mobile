@@ -61,7 +61,7 @@ internal class AccountPersonalSource(
     private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, recentRead)
     override val recent = recentHistory.view
     override val rules = RulePlaylistClient(sessions, identity)
-    val calendarHistory = CalendarHistorySource(identity, sessions, io = io)
+    val calendarHistory = CalendarHistorySource(identity, sessions, io = io, monotonicMs = monotonicMs)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
     private class PendingPart(val transfer: PlaylistTransfer, val deadline: Job)

@@ -139,7 +139,7 @@ class CalendarHistorySourceTest {
         assertEquals(0L, f.snapshot().result?.totalPlays)
     }
 
-    @Test fun missingApiStopsPermanentlyWhileTransientReadRetriesOnce() = runTest {
+    @Test fun missingApiStopsWhileTransientRankingsRecoverOnTheSameView() = runTest {
         val f = Fixture(this)
         f.topFailure = HistoryCalendarHttpFailure(404, null)
         val hidden = f.watch()
@@ -148,16 +148,38 @@ class CalendarHistorySourceTest {
         assertEquals(1, f.requested.size)
         assertNotNull(f.sessions.onlineGrant.value)
         hidden.cancelAndJoin()
-        f.topFailure = HistoryCalendarHttpFailure(503, 800)
+        f.topFailure = HistoryCalendarHttpFailure(503, 8_000)
         f.watch()
+        assertEquals(TopStatus.LOADING, f.snapshot().status)
         assertEquals(2, f.requested.size)
-        advanceTimeBy(799)
+        advanceTimeBy(7_999)
         runCurrent()
         assertEquals(2, f.requested.size)
+        f.topFailure = java.io.IOException()
         advanceTimeBy(1)
         runCurrent()
-        advanceTimeBy(3000)
         assertEquals(3, f.requested.size)
+        f.topFailure = null
+        advanceTimeBy(4_001)
+        assertEquals(4, f.requested.size)
+        assertEquals(TopStatus.READY, f.snapshot().status)
+        assertNotNull(f.snapshot().result)
+    }
+
+    @Test fun changingRankingHonorsServerCooldownAndLeavingStopsRetries() = runTest {
+        val f = Fixture(this)
+        f.topFailure = HistoryCalendarHttpFailure(429, 10_000)
+        val watch = f.watch()
+        advanceTimeBy(1_000)
+        f.tab(HistoryTab.YEAR)
+        advanceTimeBy(8_999)
+        assertEquals(1, f.requested.size)
+        advanceTimeBy(2)
+        assertEquals(2, f.requested.size)
+        assertEquals(HistoryPeriod(2026), f.requested.last().period)
+        watch.cancelAndJoin()
+        advanceTimeBy(120_000)
+        assertEquals(2, f.requested.size)
     }
 
     @Test fun retiringGrantCancelsReadsAndAccountSwitchWhileOfflineCannotExposeCache() = runTest {
@@ -220,7 +242,8 @@ class CalendarHistorySourceTest {
             sessions.start()
             test.runCurrent()
             val identity = requireNotNull(sessions.onlineGrant.value).identity
-            source = CalendarHistorySource(identity, sessions, this, clock = { instant }, deviceZone = { zone }, io = dispatcher)
+            source = CalendarHistorySource(identity, sessions, this, clock = { instant }, deviceZone = { zone }, io = dispatcher,
+                monotonicMs = { test.testScheduler.currentTime })
         }
 
         fun snapshot() = source.snapshot(selection.value)
