@@ -8,8 +8,6 @@ import dev.spofify.mobile.core.http.isTransientReadStatus
 import dev.spofify.mobile.core.json.StrictJsonObject
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -81,7 +79,6 @@ internal fun decodeRulePreview(raw: JsonObject, revision: Long?, cursor: String?
 
 /** Account-scoped read-only requests. The server admits one preview per listener at a time. */
 class RulePlaylistClient(private val sessions: SessionRepository, private val identity: AccountIdentity) : RulePlaylistApi {
-    private val previews = Mutex()
     private val sourcesRecovery = PersonalReadRecovery()
     private val previewRecovery = PersonalReadRecovery()
 
@@ -126,9 +123,7 @@ class RulePlaylistClient(private val sessions: SessionRepository, private val id
         val body = previewRequest(definition, playlistId, revision, cursor)
         // Preview is a read-only POST. Release the single-preview slot during backoff.
         val raw = previewRecovery.read(grant) {
-            previews.withLock {
-                responseBody(sessions.postJson(identity, path + "preview", body, requiredGrant = grant))
-            }
+            responseBody(sessions.postJson(identity, path + "preview", body, requiredGrant = grant))
         }
         decodeRulePreview(raw, revision, cursor)
     }

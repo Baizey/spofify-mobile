@@ -71,7 +71,8 @@ internal class AccountPersonalSource(
     private val deferredReads = mutableMapOf<String, Job>()
     private var snapshotDeadline: Job? = null
     private var retry: Job? = null
-    private var retryDelayMs = 0L
+    private var retries = 0
+    private val stopped get() = replica.view.value.syncIssue == PersonalSyncIssue.UNAVAILABLE
     private val waitingForAccount get() = snapshotDeadline != null || retry != null
     // The socket may still request a fresh snapshot after the personal data became unavailable.
     // Only a validated snapshot enables commands on this binding.
@@ -154,7 +155,7 @@ internal class AccountPersonalSource(
         connectionGrant = null
         connectionEpoch++
         stopAccountTimers()
-        retryDelayMs = 0L
+        retries = 0
         cancelTransfers()
         replica.disconnected()
     }
@@ -187,19 +188,23 @@ internal class AccountPersonalSource(
         snapshotDeadline = later(owner, READ_TIMEOUT_MS) { recover(afterTimeout = true) }
     }
 
-    private fun recover(afterTimeout: Boolean = false) {
+    private fun recover(afterTimeout: Boolean = false, permanent: Boolean = false) {
         val owner = connectionGrant ?: return
-        if (retry != null) return // Further failure frames must not postpone a scheduled repair.
-        snapshotDeadline?.cancel()
-        snapshotDeadline = null
-        retryDelayMs = nextRecoveryDelayMs(retryDelayMs)
-        retry = later(owner, retryDelayMs) {
-            retry = null
-            requestAccount(repair = true, afterTimeout = afterTimeout)
-        }
+        if (stopped || retry != null && !permanent) return
+        stopAccountTimers()
         // Scoped reads have no request ID. Wait for a full snapshot on the server's ordered
         // personal queue before restarting current watches. Never replay a mutation.
         cancelTransfers()
+        val wait = if (permanent) null else personalRetryDelayMs(retries)
+        if (wait == null) {
+            replica.receiveUnavailable(PersonalSyncIssue.UNAVAILABLE)
+            return
+        }
+        retries++
+        retry = later(owner, wait) {
+            retry = null
+            requestAccount(repair = true, afterTimeout = afterTimeout)
+        }
         replica.receiveUnavailable()
     }
 
@@ -209,18 +214,21 @@ internal class AccountPersonalSource(
             if (epoch != connectionEpoch) return@afterRestore
             sessions.publishIfCurrent(owner) {
                 if (update == null || update.unavailable != null) {
-                    recover()
+                    recover(permanent = update == null)
                     return@publishIfCurrent
                 }
                 val snapshot = update.snapshot
                 if (snapshot != null) {
+                    val wasStopped = stopped
                     val watchedVersions = watching.keys.associateWith(replica::version)
                     try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) {
-                        recover()
+                        recover(permanent = true)
                         return@publishIfCurrent
                     }
                     stopAccountTimers()
+                    if (wasStopped) retries = 0
                     recentHistory.historyChanged()
+                    calendarHistory.accountRefreshed()
                     for ((id, version) in watchedVersions) {
                         if (replica.version(id) != version) failedUntil.remove(id)
                         requestDetail(id)
@@ -237,7 +245,7 @@ internal class AccountPersonalSource(
                                 failedUntil.remove(id)
                                 requestDetail(id)
                             }
-                        } catch (_: IllegalArgumentException) { requestAccount(repair = true) }
+                        } catch (_: IllegalArgumentException) { recover() }
                     }
                     update.part?.let(::receivePart)
                     update.missing?.let { reply ->
@@ -246,7 +254,7 @@ internal class AccountPersonalSource(
                 }
                 // A healthy list can still lead to a failing watched playlist. Do not restart
                 // at the shortest delay until the whole recovery has settled.
-                if (!waitingForAccount && transfers.isEmpty()) retryDelayMs = 0L
+                if (!waitingForAccount && transfers.isEmpty()) retries = 0
             }
         }
     }
@@ -265,9 +273,7 @@ internal class AccountPersonalSource(
         val id = part.summary.id
         val transfer = takeCurrentTransfer(id) ?: return
         val rows = try { transfer.accept(part) } catch (_: IllegalArgumentException) {
-            // Restart once from offset zero. A repeatedly invalid representation must wait
-            // for a changed revision instead of polling or replacing the last good rows.
-            if (failedUntil.put(id, monotonicMs() + READ_COOLDOWN_MS) == null) requestDetail(id)
+            replica.detailFailed(id)
             return
         }
         if (rows != null) {
@@ -309,7 +315,7 @@ internal class AccountPersonalSource(
 
     private fun requestAccount(repair: Boolean, afterTimeout: Boolean = false) {
         val owner = connectionGrant ?: return
-        if (waitingForAccount || !repair && !replica.accountStale()) return
+        if (stopped || waitingForAccount || !repair && !replica.accountStale()) return
         sessions.publishIfCurrent(owner) {
             if (channel?.syncPersonal(afterTimeout = afterTimeout) == true) awaitSnapshot(owner)
             else recover()
@@ -331,7 +337,7 @@ internal class AccountPersonalSource(
 
     private fun requestDetail(id: String) {
         if (waitingForAccount || id !in watching || id in transfers || !replica.confirmsPlaylist(id)) return
-        if (!replica.detailStale(id) && !replica.needsRuleDefinition(id)) return
+        if (id in replica.view.value.failedDetails || !replica.detailStale(id) && !replica.needsRuleDefinition(id)) return
         val owner = connectionGrant ?: return
         // A late "missing" reply is indistinguishable from one for a new request.
         // Only pay for an ordered snapshot if the abandoned read is needed again.

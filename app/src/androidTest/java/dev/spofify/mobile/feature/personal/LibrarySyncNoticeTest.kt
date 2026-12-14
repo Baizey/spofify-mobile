@@ -51,7 +51,7 @@ class LibrarySyncNoticeTest {
                         Box(Modifier.weight(1f)) {
                             PlaylistsScreen(source, null, null, onRules = {}) {}
                             val account by source.replica.view.collectAsState()
-                            MusicNotices(account.personalUnavailable, null, action, { action = null },
+                            MusicNotices(account.syncIssue, null, action, { action = null },
                                 bottomAnchoredList = true)
                         }
                         MusicNavigationBar(MusicTab.PLAYLISTS) {}
@@ -86,8 +86,19 @@ class LibrarySyncNoticeTest {
         compose.mainClock.advanceTimeBy(3_500)
         dismiss.assertDoesNotExist()
         create.assertIsNotEnabled()
+        compose.runOnIdle { source.replica.receiveUnavailable(PersonalSyncIssue.UNAVAILABLE) }
+        val terminal = compose.onNodeWithText("Playlist and history sync unavailable.").assertIsDisplayed()
+        val status = compose.onNodeWithText("Playlists are read-only.").assertIsDisplayed()
+        assertTrue(status.fetchSemanticsNode().boundsInRoot.bottom < terminal.fetchSemanticsNode().boundsInRoot.top)
+        create.assertIsNotEnabled()
+        assertEquals(original, row.fetchSemanticsNode().boundsInRoot)
+        capture("library-sync-unavailable")
+        dismiss.performClick()
+        status.assertIsDisplayed()
+        create.assertIsNotEnabled()
         compose.runOnIdle { source.replica.receiveSnapshot(snapshot) }
         create.assertIsEnabled()
+        compose.onNodeWithText("Playlists are read-only.").assertDoesNotExist()
         assertEquals(original, row.fetchSemanticsNode().boundsInRoot)
         capture("library-sync-restored")
         compose.runOnIdle { action = "Playback action unavailable" }

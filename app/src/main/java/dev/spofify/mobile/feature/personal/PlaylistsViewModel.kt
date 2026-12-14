@@ -26,7 +26,9 @@ internal class PlaylistsViewModel(private val source: LivePersonal, private val 
             source.replica.view.collect { snapshot ->
                 val rows = snapshot.playlists.filter { !manualOnly || it.kind == PersonalPlaylistKind.MANUAL }
                 mutable.value = mutable.value.copy(items = naturalPlaylistOrder(rows), loaded = snapshot.ready,
-                    canCreate = snapshot.connected, syncing = snapshot.personalUnavailable, message = when {
+                    canCreate = snapshot.connected, syncing = snapshot.syncIssue == PersonalSyncIssue.RETRYING, message = when {
+                        snapshot.syncIssue == PersonalSyncIssue.UNAVAILABLE ->
+                            if (rows.isEmpty()) "Playlists unavailable." else "Playlists are read-only."
                         !snapshot.ready || snapshot.personalUnavailable -> null
                         !snapshot.listsKnown -> "Playlists not saved on this device."
                         !snapshot.listsComplete && manualOnly && rows.isEmpty() -> "No manual playlists in the available list."

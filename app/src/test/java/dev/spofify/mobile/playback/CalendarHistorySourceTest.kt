@@ -166,6 +166,26 @@ class CalendarHistorySourceTest {
         assertNotNull(f.snapshot().result)
     }
 
+    @Test fun exhaustedRankingsKeepSavedResultsAndRecoverOnAFreshAccountSnapshot() = runTest {
+        val f = Fixture(this)
+        f.watch().cancelAndJoin()
+        val saved = f.snapshot().result
+        f.topFailure = HistoryCalendarHttpFailure(503, null)
+        f.watch()
+        advanceTimeBy(300_000)
+        assertEquals(5, f.requested.size)
+        assertEquals(TopStatus.UNAVAILABLE, f.snapshot().status)
+        assertEquals(saved, f.snapshot().result)
+        f.topFailure = null
+        f.source.accountRefreshed()
+        runCurrent()
+        assertEquals(6, f.requested.size)
+        assertEquals(TopStatus.READY, f.snapshot().status)
+        f.source.accountRefreshed()
+        runCurrent()
+        assertEquals(6, f.requested.size)
+    }
+
     @Test fun changingRankingHonorsServerCooldownAndLeavingStopsRetries() = runTest {
         val f = Fixture(this)
         f.topFailure = HistoryCalendarHttpFailure(429, 10_000)

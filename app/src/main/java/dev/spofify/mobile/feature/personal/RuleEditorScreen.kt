@@ -84,6 +84,7 @@ internal fun RuleEditorScreen(
     val status = when {
         model.problem != null -> model.problem
         model.stale -> "The playlist changed. Reopen it for the latest rules."
+        snapshot.syncIssue == PersonalSyncIssue.UNAVAILABLE || id in snapshot.failedDetails -> "Playlist rules unavailable."
         !online && !snapshot.personalUnavailable -> "Connect to preview and save."
         else -> null
     }

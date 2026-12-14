@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import dev.spofify.mobile.core.personal.PersonalSyncIssue
 import kotlinx.coroutines.delay
 
 /** Row actions report failures here without moving the list or holding an error in the row. */
@@ -21,26 +22,31 @@ private suspend fun SnackbarHostState.showLatest(text: String) {
 /** One host per account. Dismissal only affects presentation, never the recovery job. */
 @Composable
 internal fun BoxScope.MusicNotices(
-    syncInterrupted: Boolean,
+    syncIssue: PersonalSyncIssue?,
     playbackError: String?,
     action: String?,
     clearAction: () -> Unit,
     bottomAnchoredList: Boolean,
 ) {
     val host = remember { SnackbarHostState() }
-    var announced by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(syncInterrupted) {
-        if (!syncInterrupted) {
-            // Brief recoveries during the same outage shouldn't produce a stream of notices.
-            if (announced) {
+    var announced by rememberSaveable { mutableStateOf<PersonalSyncIssue?>(null) }
+    LaunchedEffect(syncIssue) {
+        when (syncIssue) {
+            null -> if (announced != null) {
+                // Brief recoveries during the same outage shouldn't produce a stream of notices.
                 delay(30_000)
-                announced = false
+                announced = null
             }
-        } else if (!announced) {
-            // Give the first background repair a chance to finish silently.
-            delay(3_000)
-            announced = true
-            host.showLatest("Retrying playlist and history sync…")
+            PersonalSyncIssue.RETRYING -> if (announced == null) {
+                // Give the first background repair a chance to finish silently.
+                delay(3_000)
+                announced = syncIssue
+                host.showLatest("Retrying playlist and history sync…")
+            }
+            PersonalSyncIssue.UNAVAILABLE -> if (announced != syncIssue) {
+                announced = syncIssue
+                host.showLatest("Playlist and history sync unavailable.")
+            }
         }
     }
     LaunchedEffect(playbackError) { if (playbackError != null) host.showLatest(playbackError) }
@@ -51,10 +57,11 @@ internal fun BoxScope.MusicNotices(
             clear()
         }
     }
-    // Keep the search field and the nearest rows of a reversed list accessible.
-    val position = if (bottomAnchoredList) Modifier.align(Alignment.TopCenter).padding(top = 64.dp)
+    // Leave room for the header, including the read-only status after recovery has stopped.
+    val top = if (syncIssue == PersonalSyncIssue.UNAVAILABLE) 120.dp else 64.dp
+    val position = if (bottomAnchoredList) Modifier.align(Alignment.TopCenter).padding(top = top)
         else Modifier.align(Alignment.BottomCenter)
-    SnackbarHost(host, position.padding(horizontal = 12.dp, vertical = 8.dp)) { data ->
+    SnackbarHost(host, position.padding(horizontal = 20.dp, vertical = 8.dp)) { data ->
         val colors = MaterialTheme.colorScheme
         Snackbar(
             containerColor = colors.surfaceVariant,

@@ -3,6 +3,7 @@ package dev.spofify.mobile.feature.personal
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
+import dev.spofify.mobile.core.personal.PersonalSyncIssue
 import dev.spofify.mobile.playback.LivePersonal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +23,10 @@ internal class RecentViewModel(private val source: LivePersonal) : ViewModel() {
             source.recent.collect {
                 mutable.value = RecentState(items = it.items,
                     error = when {
-                        it.items != null || it.personalUnavailable -> null
+                        it.updateFailed -> if (it.items.isNullOrEmpty()) "Recent unavailable." else "Couldn’t update Recent."
+                        it.items != null -> null
+                        it.syncIssue == PersonalSyncIssue.UNAVAILABLE -> "Recent unavailable."
+                        it.syncIssue == PersonalSyncIssue.RETRYING -> null
                         it.ready -> "Recently Played not saved on this device."
                         else -> null
                     })

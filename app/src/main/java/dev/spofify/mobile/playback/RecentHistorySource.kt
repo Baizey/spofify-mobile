@@ -6,6 +6,7 @@ import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.personal.AccountPersonalReplica
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.core.personal.PersonalReadRecovery
+import dev.spofify.mobile.core.personal.PersonalSyncIssue
 import dev.spofify.mobile.core.personal.RecentHistoryClient
 import dev.spofify.mobile.core.personal.RecentHistorySnapshot
 import dev.spofify.mobile.core.personal.recentHistoryRows
@@ -15,7 +16,8 @@ import kotlinx.coroutines.flow.*
 internal data class RecentHistoryView(
     val items: List<PersonalHistoryEntry>? = null,
     val ready: Boolean = false,
-    val personalUnavailable: Boolean = false,
+    val syncIssue: PersonalSyncIssue? = null,
+    val updateFailed: Boolean = false,
 )
 
 /** Account looper owns signals and publication; HTTP owns no socket or mutation authority. */
@@ -28,20 +30,21 @@ internal class RecentHistorySource(
     private val watches = MutableStateFlow(0)
     private val refreshes = MutableStateFlow(0L)
     private val availability = MutableStateFlow(false to emptySet<String>())
-    private data class LegacyStatus(val ready: Boolean, val connected: Boolean, val unavailable: Boolean)
+    private data class LegacyStatus(val ready: Boolean, val connected: Boolean, val issue: PersonalSyncIssue?)
     private data class ReadScope(val grant: OnlineGrant, val clearGeneration: Long, val refresh: Long)
     private val recovery = PersonalReadRecovery(monotonicMs)
+    private val failed = MutableStateFlow<OnlineGrant?>(null)
 
     private val recent = replica.snapshots.distinctUntilChanged { a, b ->
         a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
             a.historyReset == b.historyReset && (a.recentAt == null) == (b.recentAt == null)
     }
     val view = combine(recent,
-        replica.view.map { LegacyStatus(it.ready, it.connected, it.personalUnavailable) }.distinctUntilChanged(),
-        availability) { data, status, (online, ids) ->
+        replica.view.map { LegacyStatus(it.ready, it.connected, it.syncIssue) }.distinctUntilChanged(),
+        availability, failed, sessions.onlineGrant) { data, status, (online, ids), failure, grant ->
         val items = if (status.ready) recentHistoryRows(data.recentV1, data, online, ids,
             legacyCurrent = status.connected && online) else null
-        RecentHistoryView(items, status.ready, status.unavailable)
+        RecentHistoryView(items, status.ready, status.issue, failure != null && failure === grant)
     }.distinctUntilChanged()
 
     init {
@@ -57,11 +60,13 @@ internal class RecentHistorySource(
                 sessions.withOnlineGrant(access.grant) {
                     val snapshot = recovery.readHistory(access.grant) {
                         withContext(io) { fetch(access.grant) }
-                    } ?: return@withOnlineGrant
+                    }
+                    currentCoroutineContext().ensureActive()
                     sessions.publishIfCurrent(access.grant) {
                         if (refreshes.value == access.refresh && replica.snapshots.value.historyReset == access.clearGeneration &&
                             watches.value > 0) {
-                            replica.receiveRecentHistory(snapshot)
+                            failed.value = access.grant.takeIf { snapshot == null }
+                            if (snapshot != null) replica.receiveRecentHistory(snapshot)
                         }
                     }
                 }

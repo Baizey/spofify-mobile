@@ -240,11 +240,11 @@ internal fun MusicRoot(
                     enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
             }
             key(player) {
-                val interrupted by remember(player) {
-                    player.music.personal.replica.view.map { it.personalUnavailable }.distinctUntilChanged()
-                }.collectAsStateWithLifecycle(initialValue = false)
+                val syncIssue by remember(player) {
+                    player.music.personal.replica.view.map { it.syncIssue }.distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = null)
                 val failure = playbackState?.project { commandFailure(it.view) ?: it.error }?.value
-                MusicNotices(syncInterrupted = interrupted && !workOffline,
+                MusicNotices(syncIssue = syncIssue.takeUnless { workOffline },
                     playbackError = failure, action = actionNotice, clearAction = { actionNotice = null },
                     bottomAnchoredList = search || entry?.destination?.route in setOf("playlists", "playlist/{id}"))
             }

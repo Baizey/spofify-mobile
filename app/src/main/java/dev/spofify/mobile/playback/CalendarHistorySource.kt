@@ -123,6 +123,11 @@ internal class CalendarHistorySource(
 
     fun clear() { state.update { it.copy(results = emptyMap(), generation = it.generation + 1, failed = null) } }
 
+    /** A fresh account snapshot can restore a failed visible rank without discarding its rows. */
+    fun accountRefreshed() {
+        state.update { if (it.failed == null) it else it.copy(generation = it.generation + 1) }
+    }
+
     /** Also called for Android civil-time broadcasts while resumed. The ticker covers clock rollover. */
     fun clockChanged() {
         val fresh = readClock()
