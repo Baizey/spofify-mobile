@@ -40,7 +40,7 @@ internal fun BoxScope.MusicNotices(
             // Give the first background repair a chance to finish silently.
             delay(3_000)
             announced = true
-            host.showLatest("Can’t sync playlists and history. Trying again…")
+            host.showLatest("Retrying playlist and history sync…")
         }
     }
     LaunchedEffect(playbackError) { if (playbackError != null) host.showLatest(playbackError) }
