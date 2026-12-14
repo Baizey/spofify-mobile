@@ -25,6 +25,7 @@ internal data class RecentHistoryView(
 internal class RecentHistorySource(
     private val identity: AccountIdentity, private val sessions: SessionRepository,
     replica: AccountPersonalReplica, scope: CoroutineScope, io: CoroutineDispatcher,
+    private val monotonicMs: () -> Long,
     private val fetch: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
 ) {
     private val watches = MutableStateFlow(0)
@@ -32,6 +33,8 @@ internal class RecentHistorySource(
     private val availability = MutableStateFlow(false to emptySet<String>())
     private data class LegacyStatus(val ready: Boolean, val connected: Boolean, val unavailable: Boolean)
     private data class ReadScope(val grant: OnlineGrant, val clearGeneration: Long)
+    private data class Cooldown(val grant: OnlineGrant, val untilMs: Long)
+    private var cooldown: Cooldown? = null
 
     private val recent = replica.snapshots.distinctUntilChanged { a, b ->
         a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
@@ -76,6 +79,9 @@ internal class RecentHistorySource(
     }
 
     private suspend fun read(grant: OnlineGrant, generation: Long): RecentHistorySnapshot? {
+        // Reopening Recent or clearing history cancels the previous read, not its Retry-After.
+        cooldown?.takeIf { it.grant === grant }?.let { delay(it.untilMs - monotonicMs()) }
+        cooldown = null
         var backoff = 0L
         while (refreshes.value == generation) {
             currentCoroutineContext().ensureActive()
@@ -85,12 +91,12 @@ internal class RecentHistorySource(
                 return null // Invalid representation; don't replace the last complete snapshot.
             } catch (failure: IOException) {
                 if (failure is ProtocolException || failure is AuthFailure && !failure.transient) return null
-                val cooldown = (failure as? RecentHistoryUnavailable)?.retryAfterMs ?: 0L
-                if (cooldown == Long.MAX_VALUE) return null // Unusable Retry-After forbids automatic replay.
+                val wait = (failure as? RecentHistoryUnavailable)?.retryAfterMs ?: 0L
+                val now = monotonicMs()
+                if (wait >= Long.MAX_VALUE - now) return null // Unusable Retry-After forbids automatic replay.
+                if (wait > 0) cooldown = Cooldown(grant, now + wait)
                 backoff = nextRecoveryDelayMs(backoff)
-                // A fresh history event can supersede our backoff, but never a server cooldown.
-                delay(cooldown)
-                if (backoff > cooldown) withTimeoutOrNull(backoff - cooldown) {
+                withTimeoutOrNull(maxOf(wait, backoff)) {
                     refreshes.first { it != generation }
                 }
             }

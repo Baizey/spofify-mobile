@@ -1203,12 +1203,16 @@ class AccountChannelTest {
         assertFalse(f.socket.sent.any { it.kind == "personal" || it.kind == "command" })
         f.audio.eof(42.0); runCurrent()
         f.snapshot()
+        // A's reply releases coalescing. A new read C must not forget the pending echo B.
+        assertTrue(f.channel.syncPersonal())
+        assertEquals(3, f.socket.sent.count { it.kind == "sync" })
+        f.snapshot()
         f.snapshot()
         assertEquals(2L, f.view.current?.key)
         assertEquals(2, f.audio.starts.size)
         assertEquals(1, f.opens)
         assertTrue(f.channel.syncPersonal())
-        assertEquals(3, f.socket.sent.count { it.kind == "sync" })
+        assertEquals(4, f.socket.sent.count { it.kind == "sync" })
     }
 
     @Test fun offerCannotStartAudioAndRefusedStartLeavesTargetSelected() = runTest {

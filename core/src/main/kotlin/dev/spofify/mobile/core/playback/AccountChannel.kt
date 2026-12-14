@@ -161,7 +161,7 @@ class AccountChannel(
         if (!send(fields("type" to "sync"))) return false
         // A timed-out read can still echo the unchanged player alongside its replacement.
         // Count both for playback, but let the first reply release read coalescing.
-        personalEchoes = if (personalSync) personalEchoes + 1 else 1
+        personalEchoes++
         personalSync = true
         return true
     }
