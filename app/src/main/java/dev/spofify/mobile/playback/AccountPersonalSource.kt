@@ -58,7 +58,7 @@ internal class AccountPersonalSource(
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
-    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, recentRead)
+    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, recentRead)
     override val recent = recentHistory.view
     override val rules = RulePlaylistClient(sessions, identity)
     val calendarHistory = CalendarHistorySource(identity, sessions, io = io)

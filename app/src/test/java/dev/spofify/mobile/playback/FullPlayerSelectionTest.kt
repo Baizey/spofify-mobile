@@ -17,7 +17,10 @@ class FullPlayerSelectionTest {
         assertEquals(rows, PlayerPresentation(advanced).forRows())
         assertNotEquals(rows, PlayerPresentation(view.copy(connectionId = "new")).forRows())
         assertNotEquals(rows, PlayerPresentation(view.copy(snapshot = snapshot.copy(stateVersion = 2))).forRows())
-        assertNotEquals(rows, PlayerPresentation(view.copy(playback = tick.copy(error = "media"))).forRows())
+        // The shared notice observes failures independently of the browse rows.
+        val failed = PlayerPresentation(view.copy(playback = tick.copy(error = "media")))
+        assertEquals("Audio unavailable", failed.error)
+        assertEquals(rows, failed.forRows())
         val offline = view.copy(offline = true, localOutput = true)
         assertNotEquals(PlayerPresentation(offline).forRows(), PlayerPresentation(offline, false).forRows())
     }

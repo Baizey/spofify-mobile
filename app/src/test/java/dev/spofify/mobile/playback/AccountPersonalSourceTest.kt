@@ -624,6 +624,28 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun recentReopeningAndClearingCannotBypassRetryAfter() = runTest {
+        var calls = 0
+        val f = Fixture(this, temporary.root, stale = false, recentRead = {
+            if (++calls == 1) throw RecentHistoryUnavailable(60_000L)
+            RecentHistorySnapshot(emptyList())
+        })
+        val row = recentRow("first", "track", "100000001")
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(row))))
+        f.source.watchRecent().use { advanceTimeBy(600) }
+        runCurrent()
+        f.source.watchRecent().use {
+            advanceTimeBy(1_000)
+            assertEquals(1, calls)
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(removed = listOf(RecentKey(row.id))))))
+            advanceTimeBy(58_899)
+            assertEquals(1, calls)
+            advanceTimeBy(2)
+            assertEquals(2, calls)
+        }
+    }
+
     @Test fun recentReadsStopOnLastUnwatchPermanentFailureAndOfflineMode() = runTest {
         var calls = 0
         val f = Fixture(this, temporary.root, stale = false, recentRead = {
