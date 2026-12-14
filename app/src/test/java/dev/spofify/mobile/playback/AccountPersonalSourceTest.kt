@@ -33,6 +33,153 @@ class AccountPersonalSourceTest {
     private val at = Instant.parse("2026-01-01T00:00:00Z")
     private val summary = PersonalPlaylistSummary("p", "Saved name", "", PersonalPlaylistKind.MANUAL,
         PersonalCountState.EXACT, 0, 0, PersonalPlaylistCapabilities(true, true, false, true, false, true, true), 1, "", "")
+    private val unavailable = PersonalUpdate(unavailable = PersonalUnavailable("PERSONAL_UNAVAILABLE"))
+    private val healthy = PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList()))
+
+    @Test fun unavailableRetriesOnlySyncWithCappedBackoffAndRestoresCommandsOnTheSameSocket() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        f.update(healthy)
+        val write = PersonalIntent("createPlaylist", name = "Sent once")
+        assertTrue(f.source.command(write))
+        val saved = f.saved.read()
+        for ((attempt, wait) in listOf(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L).withIndex()) {
+            f.update(unavailable)
+            assertTrue(f.source.replica.view.value.personalUnavailable)
+            assertFalse(f.source.command(write))
+            advanceTimeBy(wait - 1)
+            f.update(unavailable) // Repeated reports cannot postpone recovery or create another timer.
+            repeat(3) { f.source.checkFreshness() }
+            assertEquals(attempt, f.socket.syncs())
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(attempt + 1, f.socket.syncs())
+            f.playerSnapshot()
+        }
+        assertEquals(saved, f.saved.read())
+        f.update(healthy)
+        advanceTimeBy(120_000)
+        assertEquals(7, f.socket.syncs())
+        assertTrue(f.socket.isOpen)
+        assertTrue(f.source.replica.view.value.connected)
+        assertEquals(1, f.socket.commands().size)
+        assertTrue(f.source.command(PersonalIntent("renamePlaylist", playlistId = "p", name = "Recovered")))
+        f.update(unavailable)
+        advanceTimeBy(2_001)
+        assertEquals(8, f.socket.syncs())
+    }
+
+    @Test fun silentInitialAndRefreshReadsAndInvalidSnapshotsRecoverWithoutScreenActivity() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        advanceTimeBy(22_001)
+        assertEquals(1, f.socket.syncs())
+        assertTrue(f.source.replica.view.value.personalUnavailable)
+        advanceTimeBy(24_000) // The previous sync never even got its player echo.
+        assertEquals(2, f.socket.syncs())
+        f.playerSnapshot()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary, summary), emptyList())))
+        assertFalse(f.source.replica.view.value.connected)
+        assertEquals(listOf(summary), f.saved.read().playlists)
+        advanceTimeBy(8_001)
+        assertEquals(3, f.socket.syncs())
+        f.playerSnapshot()
+        f.update(healthy)
+        f.clock = Clock.offset(f.clock, java.time.Duration.ofMinutes(5))
+        f.source.refreshAccount()
+        assertEquals(4, f.socket.syncs())
+        f.playerSnapshot() // Playback alone cannot complete a personal read.
+        advanceTimeBy(22_001)
+        assertEquals(5, f.socket.syncs())
+        f.playerSnapshot()
+        f.update(healthy)
+        assertTrue(f.source.replica.view.value.connected)
+    }
+
+    @Test fun recoveringReadsStopOnDetachDisconnectAndOfflineMode() = runTest {
+        for (mode in listOf("detach", "disconnect", "offline")) {
+            val f = Fixture(this, temporary.newFolder(), stale = false)
+            f.open()
+            f.update(unavailable)
+            when (mode) {
+                "detach" -> f.source.attach(null)
+                "disconnect" -> f.socket.close()
+                "offline" -> f.sessions.setManualOffline(true)
+            }
+            runCurrent()
+            if (mode != "disconnect") f.update(healthy)
+            advanceTimeBy(120_000)
+            assertEquals(0, f.socket.syncs())
+            assertFalse(f.source.replica.view.value.connected)
+            assertFalse(f.source.replica.view.value.personalUnavailable)
+        }
+    }
+
+    @Test fun stalledPlaylistReadRestartsOnlyAfterAFullSnapshotAndOnlyWhileWatched() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        f.update(healthy)
+        f.source.watch(summary.id).use {
+            assertEquals(1, f.socket.commands().size)
+            advanceTimeBy(22_001)
+            assertEquals(1, f.socket.syncs())
+            f.updateMissing(summary.id) // Old scoped reply during recovery is no longer authoritative.
+            assertEquals(listOf(summary), f.saved.read().playlists)
+            assertEquals(1, f.socket.commands().size)
+            f.playerSnapshot()
+            f.update(healthy)
+            assertEquals(2, f.socket.commands().size)
+            assertTrue(f.socket.commands().all { it["type"] == JsonPrimitive("syncPlaylist") })
+            f.update(unavailable)
+        }
+        // The account snapshot did not resolve the scoped read. Keep increasing the delay.
+        advanceTimeBy(3_999)
+        assertEquals(1, f.socket.syncs())
+        advanceTimeBy(2)
+        f.playerSnapshot()
+        f.update(healthy)
+        advanceTimeBy(60_000)
+        assertEquals(2, f.socket.syncs())
+        assertEquals(2, f.socket.commands().size)
+    }
+
+    @Test fun anAbandonedReadDoesNotInterruptTheLibraryAndItsLateReplyCannotDeleteANewWatch() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        f.update(healthy)
+        f.source.watch(summary.id).close()
+        advanceTimeBy(120_000)
+        assertTrue(f.source.replica.view.value.connected)
+        assertEquals(0, f.socket.syncs())
+        f.source.watch(summary.id).use {
+            assertEquals(1, f.socket.syncs())
+            f.updateMissing(summary.id)
+            assertTrue(f.source.replica.confirmsPlaylist(summary.id))
+            assertEquals(1, f.socket.commands().size)
+            f.playerSnapshot()
+            f.update(healthy)
+            assertEquals(2, f.socket.commands().size)
+        }
+    }
+
+    @Test fun invalidScopedPartRestartsOnceUnlessTheLastWatchClosed() = runTest {
+        val part = PlaylistPart(summary, token = "bad", offset = 0, rows = emptyList(), more = false)
+        for (close in listOf(false, true)) {
+            val f = Fixture(this, temporary.newFolder(), stale = false)
+            f.open()
+            f.update(healthy)
+            val watch = f.source.watch(summary.id)
+            f.update(PersonalUpdate(part = part))
+            if (close) watch.close()
+            advanceTimeBy(30_001)
+            assertEquals(if (close) 1 else 2, f.socket.commands().size)
+            f.update(PersonalUpdate(part = part))
+            advanceTimeBy(90_000)
+            assertEquals(if (close) 1 else 2, f.socket.commands().size)
+            assertEquals(0, f.socket.syncs())
+            assertTrue(f.source.replica.view.value.connected)
+        }
+    }
 
     @Test fun diskFirstAndAccountSyncCoalescesWithoutAcceptingRetiredGrant() = runTest {
         val f = Fixture(this, temporary.root, stale = true)
@@ -451,6 +598,52 @@ class AccountPersonalSourceTest {
         assertArrayEquals(byteArrayOf(4), reopened.artwork(dev.spofify.mobile.core.library.MusicKind.TRACK, "track"))
     }
 
+    @Test fun recentRecoversWithoutAnotherEventAndHonorsServerCooldownAcrossChanges() = runTest {
+        val full = RecentHistorySnapshot(listOf(recentRow("updated", "track", "100000001")))
+        var calls = 0
+        val f = Fixture(this, temporary.root, stale = false, recentRead = {
+            when (++calls) {
+                1 -> throw RecentHistoryUnavailable(10_000L)
+                2, 3 -> throw java.io.IOException()
+                else -> full
+            }
+        })
+        f.open()
+        val snapshot = PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), emptyList()))
+        f.update(snapshot)
+        f.source.watchRecent().use {
+            advanceTimeBy(600)
+            repeat(3) { f.update(snapshot) }
+            advanceTimeBy(9_500)
+            assertEquals(1, calls)
+            advanceTimeBy(8_000)
+            assertEquals(4, calls)
+            assertEquals(full, f.saved.read().recentV1)
+            advanceTimeBy(120_000)
+            assertEquals(4, calls)
+        }
+    }
+
+    @Test fun recentReadsStopOnLastUnwatchPermanentFailureAndOfflineMode() = runTest {
+        var calls = 0
+        val f = Fixture(this, temporary.root, stale = false, recentRead = {
+            if (++calls == 2) throw java.net.ProtocolException()
+            throw RecentHistoryUnavailable(null)
+        })
+        f.source.watchRecent().use { advanceTimeBy(600) }
+        advanceTimeBy(120_000)
+        assertEquals(1, calls)
+        f.source.watchRecent().use { advanceTimeBy(120_000) }
+        assertEquals(2, calls)
+        runCurrent()
+        f.source.watchRecent().use {
+            advanceTimeBy(600)
+            f.sessions.setManualOffline(true)
+            advanceTimeBy(120_000)
+            assertEquals(3, calls)
+        }
+    }
+
     @Test fun recentOnlyReadsWhileWatchedAndRetainsLastCompleteSnapshotOnFailure() = runTest {
         var calls = 0
         var reply: suspend () -> RecentHistorySnapshot? = { null } // old-server 404
@@ -483,7 +676,7 @@ class AccountPersonalSourceTest {
         reply = { throw RecentHistoryUnavailable(null) }
         f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, newest))))))
         advanceTimeBy(3_000)
-        assertEquals(4, calls) // One bounded retry, never a polling loop.
+        assertEquals(4, calls) // First retry after 2 seconds, without a second retry yet.
         assertEquals(full, f.saved.read().recentV1)
         assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Tail signals refresh, never overlays the feed.
         reply = { null }
@@ -696,6 +889,7 @@ class AccountPersonalSourceTest {
         private var open = true
         val sent = mutableListOf<JsonObject>()
         fun offer(frame: String) { check(inbox.trySend(frame).isSuccess) }
+        fun syncs() = sent.count { it["type"] == JsonPrimitive("sync") }
         fun commands() = sent.mapNotNull { it["command"]?.jsonObject }
         override fun close() { open = false; inbox.close() }
         override fun send(text: String): Boolean = open.also { if (it) sent += Json.parseToJsonElement(text).jsonObject }

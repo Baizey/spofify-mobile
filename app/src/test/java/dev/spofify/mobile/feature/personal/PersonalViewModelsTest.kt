@@ -23,6 +23,23 @@ class PersonalViewModelsTest {
     private val summary = PersonalPlaylistSummary("list", "Mix 2", "", PersonalPlaylistKind.MANUAL,
         PersonalCountState.EXACT, 2, 2, PersonalPlaylistCapabilities(true, true, false, true, false, true, true), 1, "", "")
 
+    @Test fun interruptedSyncKeepsSavedListsReadableUntilEditsAreConfirmedAgain() = runTest(dispatcher) {
+        val source = Source()
+        val model = keep(PlaylistsViewModel(source))
+        val snapshot = PersonalSnapshot(listOf(summary), emptyList())
+        source.replica.receiveSnapshot(snapshot)
+        source.replica.receiveUnavailable()
+        runCurrent()
+        assertTrue(model.state.value.syncing)
+        assertFalse(model.state.value.canCreate)
+        assertNull(model.state.value.message)
+        assertEquals(summary.name, model.state.value.items.single().name)
+        source.replica.receiveSnapshot(snapshot)
+        runCurrent()
+        assertTrue(model.state.value.canCreate)
+        assertFalse(model.state.value.syncing)
+    }
+
     @Test fun listUsesOnlyTheReplicaAndDoesNotInventUnconfirmedEdits() = runTest(dispatcher) {
         val source = Source()
         source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary.copy(id = "other", name = "Mix 10"), summary), emptyList()))

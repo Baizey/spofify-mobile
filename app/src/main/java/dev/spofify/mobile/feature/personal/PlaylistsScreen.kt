@@ -66,10 +66,10 @@ internal fun PlaylistsScreen(
             }
         }
         Box(Modifier.padding(horizontal = 20.dp)) {
-            PersonalStatus(!state.loaded && state.message == null, state.message)
+            PersonalStatus(!state.loaded || state.syncing && state.items.isEmpty(), state.message)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (state.loaded && state.items.isEmpty() && state.message == null) {
+            if (state.loaded && !state.syncing && state.items.isEmpty() && state.message == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -171,7 +171,7 @@ internal fun AddTrackToPlaylistSheet(
                 item("heading") {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         SheetHeading("Add to playlist")
-                        PersonalStatus(!state.loaded && state.message == null, state.message)
+                        PersonalStatus(!state.loaded || state.syncing, state.message)
                     }
                     SheetListAction("New playlist", SpofifyGlyph.Plus, state.canCreate) { creating = true }
                 }
@@ -181,7 +181,7 @@ internal fun AddTrackToPlaylistSheet(
                         model.add(track.id, summary)
                     }
                 }
-                if (state.loaded && state.message == null && state.items.none { it.capabilities.addTracks }) item("empty") {
+                if (state.canCreate && state.message == null && state.items.none { it.capabilities.addTracks }) item("empty") {
                     Text("No playlists", Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

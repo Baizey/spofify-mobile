@@ -163,14 +163,13 @@ internal fun CalendarTopContent(
     val selected = view.selection
     val listState = key(selected.tab, view.period, selected.kind, view.timeZone) { rememberLazyListState() }
     val player = playback?.observeRows()
-    var actionError by remember(result, playback, access) { mutableStateOf<String?>(null) }
+    val notice = LocalActionNotice.current
     var rankSheet by remember(selected.tab) { mutableStateOf(false) }
     var dateSheet by remember(selected.tab) { mutableStateOf(false) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
     Column(Modifier.fillMaxSize()) {
         TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
             openDate = { dateSheet = true }, openRank = { rankSheet = true })
-        actionError?.let { HistoryStatus(it) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(bottom = 8.dp)) {
             when (view.status) {
                 TopStatus.LOADING -> item("loading") {
@@ -189,7 +188,7 @@ internal fun CalendarTopContent(
                     })
                 }
                 items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
-                    RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, notice = { actionError = it })
+                    RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, notice = notice)
                 }
             }
         }

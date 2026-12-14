@@ -42,7 +42,7 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 if (summary == null) {
                     if (snapshot.ready) mutable.value = PlaylistDetailState(filter = mutable.value.filter,
                         deleted = id in snapshot.deletedPlaylists,
-                        message = if (snapshot.personalUnavailable) "Account library unavailable." else "Not saved on this device.")
+                        message = if (snapshot.personalUnavailable) null else "Not saved on this device.")
                     return@collect
                 }
                 val detail = snapshot.details[id]
@@ -55,14 +55,14 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                     canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
                     canEditRules = snapshot.connected && !snapshot.personalUnavailable && id in snapshot.definitions,
                     canRevalidateOnlineRow = id in snapshot.revalidatableManualPlaylistIds,
-                    showEmpty = detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
+                    showEmpty = !snapshot.personalUnavailable && detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
                     message = when {
                         summary.invalidRecipe -> "This playlist’s rules are no longer valid."
-                        snapshot.personalUnavailable -> "Account library unavailable."
+                        snapshot.personalUnavailable -> null
                         derived && snapshot.connected && summary.evaluationState == PersonalEvaluationState.ERROR ->
                             "Playlist update unavailable."
                         derived && snapshot.connected && detail == null -> "Updating playlist…"
-                        snapshot.ready && detail == null -> "Not saved on this device."
+                        snapshot.ready && !snapshot.connected && detail == null -> "Not saved on this device."
                         else -> null
                     },
                     context = detail?.let { playlistContext(summary) })

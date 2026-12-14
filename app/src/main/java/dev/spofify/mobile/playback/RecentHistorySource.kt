@@ -57,13 +57,15 @@ internal class RecentHistorySource(
                 while (currentCoroutineContext().isActive) {
                     refreshes.first { it != consumed }
                     delay(COALESCE_MS)
-                    consumed = refreshes.value
+                    val generation = refreshes.value
+                    consumed = generation
                     if (watches.value == 0) break
-                    // Mode/identity retirement cancels the entire operation, including the bounded retry.
+                    // Dropping the last watch or retiring the grant cancels the read and its backoff.
                     sessions.withOnlineGrant(access.grant) {
-                        val snapshot = withContext(io) { read(access.grant) } ?: return@withOnlineGrant
+                        val snapshot = withContext(io) { read(access.grant, generation) } ?: return@withOnlineGrant
                         sessions.publishIfCurrent(access.grant) {
-                            if (replica.snapshots.value.historyReset == access.clearGeneration && watches.value > 0) {
+                            if (refreshes.value == generation && replica.snapshots.value.historyReset == access.clearGeneration &&
+                                watches.value > 0) {
                                 replica.receiveRecentHistory(snapshot)
                             }
                         }
@@ -73,17 +75,24 @@ internal class RecentHistorySource(
         }
     }
 
-    private suspend fun read(grant: OnlineGrant): RecentHistorySnapshot? {
-        repeat(2) { attempt ->
+    private suspend fun read(grant: OnlineGrant, generation: Long): RecentHistorySnapshot? {
+        var backoff = 0L
+        while (refreshes.value == generation) {
+            currentCoroutineContext().ensureActive()
             try {
                 return fetch(grant)
             } catch (_: IllegalArgumentException) {
                 return null // Invalid representation; don't replace the last complete snapshot.
             } catch (failure: IOException) {
                 if (failure is ProtocolException || failure is AuthFailure && !failure.transient) return null
-                val wait = maxOf(RETRY_MS, (failure as? RecentHistoryUnavailable)?.retryAfterMs ?: 0L)
-                if (attempt != 0 || wait > MAX_RETRY_MS) return null
-                delay(wait)
+                val cooldown = (failure as? RecentHistoryUnavailable)?.retryAfterMs ?: 0L
+                if (cooldown == Long.MAX_VALUE) return null // Unusable Retry-After forbids automatic replay.
+                backoff = nextRecoveryDelayMs(backoff)
+                // A fresh history event can supersede our backoff, but never a server cooldown.
+                delay(cooldown)
+                if (backoff > cooldown) withTimeoutOrNull(backoff - cooldown) {
+                    refreshes.first { it != generation }
+                }
             }
         }
         return null
@@ -106,7 +115,5 @@ internal class RecentHistorySource(
 
     private companion object {
         const val COALESCE_MS = 500L
-        const val RETRY_MS = 1_000L
-        const val MAX_RETRY_MS = 2_000L
     }
 }

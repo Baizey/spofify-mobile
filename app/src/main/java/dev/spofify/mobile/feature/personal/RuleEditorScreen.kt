@@ -84,7 +84,7 @@ internal fun RuleEditorScreen(
     val status = when {
         model.problem != null -> model.problem
         model.stale -> "The playlist changed. Reopen it for the latest rules."
-        !online -> "Connect to preview and save."
+        !online && !snapshot.personalUnavailable -> "Connect to preview and save."
         else -> null
     }
     val blocked = model.stale || model.saving
