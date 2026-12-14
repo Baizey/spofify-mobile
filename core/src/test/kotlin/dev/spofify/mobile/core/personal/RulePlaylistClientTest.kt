@@ -6,12 +6,42 @@ import dev.spofify.mobile.core.origin.ServerOrigin
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
 
 class RulePlaylistClientTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun changingDraftKeepsTheCooldownButCancelsObsoletePreviewRetries() = runTest {
+        val grant = OnlineGrant(AccountIdentity("https://example.test", "id", "listener", 1), 1)
+        val recovery = PersonalReadRecovery { testScheduler.currentTime }
+        var old = 0
+        val obsolete = launch {
+            recovery.read(grant) {
+                old++
+                throw RulePlaylistFailure("EVALUATION_BUSY", 429, 10_000)
+            }
+        }
+        runCurrent()
+        obsolete.cancelAndJoin()
+        var calls = 0
+        val latest = async {
+            recovery.read(grant) {
+                if (++calls < 4) throw RulePlaylistFailure("UNAVAILABLE", 503)
+                "current"
+            }
+        }
+        advanceTimeBy(9_999)
+        assertEquals(0, calls)
+        advanceTimeBy(14_002)
+        assertTrue(latest.isCompleted)
+        assertEquals("current", latest.await())
+        assertEquals(4, calls)
+        assertEquals(1, old)
+    }
+
     private fun json(body: String, status: Int = 200) = MockResponse().setResponseCode(status)
         .setHeader("Content-Type", "application/json").setBody(body)
 

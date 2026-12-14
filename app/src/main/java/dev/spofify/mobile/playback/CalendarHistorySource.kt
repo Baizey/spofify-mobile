@@ -1,11 +1,9 @@
 package dev.spofify.mobile.playback
 
 import dev.spofify.mobile.core.auth.AccountIdentity
-import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.personal.*
-import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.*
@@ -84,6 +82,7 @@ internal class CalendarHistorySource(
     private val clock: () -> Instant = Instant::now,
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     private data class ClockReading(val instant: Instant, val zone: ZoneId, val wireZone: String?) {
         val currentMonth: HistoryPeriod? get() = runCatching { historyPeriod(instant, zone.id, HistoryUnit.MONTH) }.getOrNull()
@@ -96,6 +95,7 @@ internal class CalendarHistorySource(
     )
     private data class Request(val grant: OnlineGrant, val key: HistoryTopKey, val generation: Long)
     private val state = MutableStateFlow(Saved(readClock()))
+    private val recovery = PersonalReadRecovery(monotonicMs)
 
     fun snapshot(selection: TopSelection): CalendarHistoryView =
         render(state.value, selection, readClock(), sessions.onlineGrant.value)
@@ -145,7 +145,8 @@ internal class CalendarHistorySource(
         }.distinctUntilChanged().collectLatest { request ->
             if (request == null) return@collectLatest
             sessions.withOnlineGrant(request.grant) {
-                val result = guardedRead { api.top(request.grant, request.key) }
+                state.update { if (it.failed == request.key) it.copy(failed = null) else it }
+                val result = recovery.readHistory(request.grant) { withContext(io) { api.top(request.grant, request.key) } }
                 currentCoroutineContext().ensureActive()
                 sessions.publishIfCurrent(request.grant) {
                     val live = readClock()
@@ -173,25 +174,6 @@ internal class CalendarHistorySource(
             HistoryTab.TOP -> HistoryTopKey(null, selection.kind, zone, selection.artistId)
             HistoryTab.MONTH, HistoryTab.YEAR -> reading.currentMonth?.let { HistoryTopKey(selection.period(it), selection.kind, zone) }
         }
-    }
-
-    private suspend fun <T> guardedRead(read: suspend () -> T): T? {
-        repeat(2) { attempt ->
-            try {
-                return withContext(io) { read() }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                val wait = maxOf(450L, (failure as? HistoryCalendarHttpFailure)?.retryAfterMs ?: 0L)
-                val transient = when (failure) {
-                    is HistoryCalendarHttpFailure -> failure.temporary
-                    is AuthFailure -> failure.transient
-                    else -> failure is IOException
-                }
-                if (!transient || attempt != 0 || wait > 2_000L) return null
-                delay(wait)
-            }
-        }
-        return null
     }
 
     private companion object {

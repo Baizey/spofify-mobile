@@ -95,7 +95,8 @@ internal fun RuleEditorScreen(
             Text(if (id == null) "New rule playlist" else model.name, Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Button({ model.save() }, Modifier.padding(start = 4.dp, end = 6.dp), shape = SpofifySurfaces.control,
-                enabled = model.canSave && rules != null && preview.total != null && preview.error == null,
+                enabled = model.canSave && (id == null || id in snapshot.definitions) &&
+                    rules != null && preview.total != null && preview.error == null,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Text(if (model.saving) "Saving…" else "Save")
             }

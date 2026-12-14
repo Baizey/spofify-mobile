@@ -1,5 +1,15 @@
 package dev.spofify.mobile.playback
 
-/** Repeated, read-only recovery while the account is online. Reset to zero on success. */
-internal fun nextRecoveryDelayMs(previous: Long): Long =
-    if (previous == 0L) 2_000L else minOf(previous * 2, 60_000L)
+import dev.spofify.mobile.core.auth.OnlineGrant
+import dev.spofify.mobile.core.personal.PersonalReadRecovery
+import kotlinx.coroutines.CancellationException
+
+/** Permanent failures and invalid responses never replace the last complete history result. */
+internal suspend fun <T> PersonalReadRecovery.readHistory(grant: OnlineGrant, fetch: suspend () -> T): T? =
+    try {
+        read(grant, fetch)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
