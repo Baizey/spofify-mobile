@@ -132,7 +132,7 @@ private fun LazyListScope.destinations(labels: RuleLabels, query: String, librar
     }
     items(owned) { row ->
         val key = Destination("playlist", row.id)
-        Option(row.name, playlistSubtitle(row), selected == key) { choose(key) }
+        Option(row.name, playlistCount(row), selected == key) { choose(key) }
     }
     if (tracked.isNotEmpty()) item { SheetGroup("Tracked playlists") }
     items(tracked) { row ->

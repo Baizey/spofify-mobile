@@ -9,11 +9,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.playback.PlaylistOfflineStatus
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
@@ -22,6 +24,32 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class RuleFiltersTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun manualAndRuleRowsShowOnlyTheSongCount() {
+        val manual = PersonalPlaylistSummary("manual", "Spofify", "", PersonalPlaylistKind.MANUAL,
+            PersonalCountState.EXACT, 8, 8, PersonalPlaylistCapabilities(false, false, false, true, false, false, false),
+            1, "", "")
+        val derived = manual.copy(id = "derived", name = "All", kind = PersonalPlaylistKind.DERIVED,
+            trackCount = 1163, availableCount = 1163)
+        compose.setContent {
+            SpofifyTheme {
+                Surface(Modifier.testTag("playlist-rows"), color = MaterialTheme.colorScheme.background) {
+                    Column {
+                        PlaylistSummaryRow(manual, PlaylistOfflineStatus.Saved, onMore = {}) {}
+                        PlaylistSummaryRow(derived, PlaylistOfflineStatus.Saved, onMore = {}) {}
+                    }
+                }
+            }
+        }
+        fun left(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left
+        val edge = left("Spofify")
+        for (text in listOf("8 songs", "All", "1163 songs")) assertEquals(edge, left(text), 1f)
+        val rows = compose.onNodeWithTag("playlist-rows").captureToImage().asAndroidBitmap()
+        File(compose.activity.cacheDir, "playlist-counts.png").outputStream().use {
+            assertTrue(rows.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
 
     @Test fun namedSourcesAndNestedFiltersEditOnlyTheSelectedOccurrence() {
         val labels = RuleLabels(tracked = listOf(TrackedRuleSource("first", "Night bus", 11),

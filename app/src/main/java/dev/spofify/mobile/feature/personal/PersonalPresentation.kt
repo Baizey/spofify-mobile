@@ -85,9 +85,6 @@ internal fun naturalPlaylistOrder(items: List<PersonalPlaylistSummary>): List<Pe
 internal fun playlistContext(summary: PersonalPlaylistSummary): PlaybackContext =
     PlaybackContext(if (summary.kind == PersonalPlaylistKind.DERIVED) "derived" else "playlist", summary.id, summary.name)
 
-internal fun playlistSubtitle(summary: PersonalPlaylistSummary) =
-    (if (summary.kind == PersonalPlaylistKind.DERIVED) "Rule playlist · " else "") + playlistCount(summary)
-
 internal fun playlistCount(summary: PersonalPlaylistSummary): String = when {
     summary.trackCount == null -> "Count pending"
     summary.countState == PersonalCountState.STALE -> "${summary.trackCount} songs · stored result"
