@@ -100,7 +100,7 @@ internal fun PlaylistDetailScreen(
                 Text(summary?.name ?: "Playlist", style = MaterialTheme.typography.titleLarge.copy(
                     fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp),
                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                summary?.let { Text(playlistSubtitle(it), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall,
+                summary?.let { Text(playlistCount(it), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (offlineStatus != null) PlaylistOfflineIndicator(offlineStatus, Modifier.widthIn(max = 96.dp))
