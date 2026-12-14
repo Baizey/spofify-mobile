@@ -61,7 +61,7 @@ internal fun PlaylistDetailScreen(
     val downloading = music?.trackDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
     val canDownload = music?.canManageDownloads?.collectAsStateWithLifecycle()?.value == true
     var menu by remember(model) { mutableStateOf(false) }
-    var songMenu by remember(model) { mutableStateOf<PlaylistSong?>(null) }
+    var songMenu by remember(model, state.context) { mutableStateOf<PlaylistSong?>(null) }
     var renaming by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
@@ -87,7 +87,12 @@ internal fun PlaylistDetailScreen(
         val watch = model.watch()
         onDispose { watch.close() }
     }
-    LaunchedEffect(state.context, state.rows) { songMenu = null }
+    // Availability changes must not dispose an open Add to playlist draft. Follow the exact row.
+    LaunchedEffect(state.rows) {
+        songMenu = songMenu?.let { selected -> state.rows.firstOrNull {
+            it.identity == selected.identity && it.track.id == selected.track.id
+        } }
+    }
     LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
     BackHandler(onBack = onBack)
 

@@ -78,7 +78,10 @@ internal class RecentHistorySource(
     }
 
     fun watch(): AutoCloseable {
-        if (watches.value == 0) failed.value = null
+        if (watches.value == 0) {
+            failed.value = null
+            refreshes.value++ // A close and immediate reopen can coalesce in the watch count.
+        }
         watches.value++
         var closed = false
         return AutoCloseable {

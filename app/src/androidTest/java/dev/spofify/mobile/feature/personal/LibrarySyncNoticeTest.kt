@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.MusicNotices
 import dev.spofify.mobile.designsystem.SpofifyTheme
@@ -27,18 +28,20 @@ import org.junit.Test
 class LibrarySyncNoticeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private val source = object : LivePersonal {
+        val sent = mutableListOf<PersonalIntent>()
+        override val replica = AccountPersonalReplica()
+        override val recent = MutableStateFlow(RecentHistoryView())
+        override fun watchRecent() = AutoCloseable {}
+        override fun command(intent: PersonalIntent): Boolean { sent.add(intent); return false }
+        override fun watch(id: String) = AutoCloseable {}
+        override fun refreshAccount() = Unit
+    }
+    private val summary = PersonalPlaylistSummary("night", "Night drive", "", PersonalPlaylistKind.MANUAL,
+        PersonalCountState.EXACT, 8, 8, PersonalPlaylistCapabilities(true, true, false, true, false, true, true),
+        1, "", "")
+
     @Test fun dismissingDoesNotRestoreWritesAndRecoveryDoesNotMoveSavedRows() {
-        val source = object : LivePersonal {
-            override val replica = AccountPersonalReplica()
-            override val recent = MutableStateFlow(RecentHistoryView())
-            override fun watchRecent() = AutoCloseable {}
-            override fun command(intent: PersonalIntent) = error("Unexpected write")
-            override fun watch(id: String) = AutoCloseable {}
-            override fun refreshAccount() = Unit
-        }
-        val summary = PersonalPlaylistSummary("night", "Night drive", "", PersonalPlaylistKind.MANUAL,
-            PersonalCountState.EXACT, 8, 8, PersonalPlaylistCapabilities(true, true, false, true, false, true, true),
-            1, "", "")
         val snapshot = PersonalSnapshot(listOf(summary, summary.copy(id = "walks", name = "Long walks",
             trackCount = 24, availableCount = 24)), emptyList())
         source.replica.restore(PersonalCacheSnapshot())
@@ -109,33 +112,44 @@ class LibrarySyncNoticeTest {
     }
 
     @Test fun interruptedEditKeepsItsDraftAndBlocksBothSubmitPaths() {
-        var enabled by mutableStateOf(true)
-        var open by mutableStateOf(true)
-        val sent = mutableListOf<String>()
-        compose.setContent {
-            SpofifyTheme {
-                if (open) PlaylistNameSheet("New playlist", enabled = enabled, onDismiss = { open = false }) { name, _ ->
-                    sent.add(name)
-                    false
+        val list = summary.copy(trackCount = 1, availableCount = 1)
+        val track = PersonalTrack("track", "song", "Evening", true, PersonalCoverage(1, 1, 0))
+        val snapshot = PersonalSnapshot(listOf(list), emptyList())
+        source.replica.apply {
+            restore(PersonalCacheSnapshot())
+            availability(true, emptySet())
+            receiveSnapshot(snapshot)
+            replaceDetail(version(list.id), list, listOf(PersonalManualEntry("entry", 0, track)))
+        }
+        val loader = ImageLoader.Builder(compose.activity).build()
+        try {
+            compose.setContent {
+                SpofifyTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        PlaylistDetailScreen(source, list.id, loader, null, null, onBack = {}, onNavigate = {})
+                    }
                 }
             }
-        }
-        val field = compose.onNodeWithContentDescription("Playlist name")
-        field.performTextInput("Night drive")
-        compose.runOnIdle { enabled = false }
-        val create = compose.onNodeWithText("Create")
-        create.assertIsNotEnabled()
-        field.performImeAction()
-        compose.onNodeWithText("Playlist editing unavailable.").assertIsDisplayed()
-        compose.runOnIdle { assertTrue(sent.isEmpty()) }
-        val screen = captureSettledWindow()
-        File(compose.activity.cacheDir, "library-sync-draft.png").outputStream().use {
-            check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
-        }
-        compose.runOnIdle { enabled = true }
-        create.assertIsEnabled().performClick()
-        compose.onNodeWithText("Playlist couldn’t be sent.").assertIsDisplayed()
-        compose.runOnIdle { assertTrue(open); assertEquals(listOf("Night drive"), sent) }
+            compose.onNodeWithContentDescription("More actions for Evening").performClick()
+            compose.onNodeWithText("Add to playlist").performScrollTo().performClick()
+            compose.onNodeWithText("New playlist").performClick()
+            val field = compose.onNodeWithContentDescription("Playlist name")
+            field.performTextInput("Late walks")
+            compose.runOnIdle { source.replica.receiveUnavailable() }
+            val create = compose.onNodeWithText("Create")
+            create.assertIsNotEnabled()
+            field.performImeAction()
+            compose.onNodeWithText("Playlist editing unavailable.").assertIsDisplayed()
+            compose.runOnIdle { assertTrue(source.sent.isEmpty()) }
+            val screen = captureSettledWindow()
+            File(compose.activity.cacheDir, "library-sync-draft.png").outputStream().use {
+                check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            compose.runOnIdle { source.replica.receiveSnapshot(snapshot) }
+            create.assertIsEnabled().performClick()
+            compose.onNodeWithText("Playlist couldn’t be sent.").assertIsDisplayed()
+            compose.runOnIdle { assertEquals("Late walks", source.sent.single().name) }
+        } finally { loader.shutdown() }
     }
 
     private fun capture(name: String) {

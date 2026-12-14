@@ -1230,6 +1230,22 @@ class AccountChannelTest {
         assertEquals(1, f.opens)
     }
 
+    @Test fun personalAndPlaybackRepairEchoesCannotRollBackANativeAdvance() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.channel.syncPersonal())
+        f.delta(3, AccountDelta(repeat = "all"))
+        assertEquals(2, f.socket.sent.count { it.kind == "sync" })
+        f.snapshot(revision = 3)
+        f.audio.eof(42.0); runCurrent()
+        assertEquals(2L, f.view.current?.key)
+        val starts = f.audio.starts.size
+        f.snapshot(revision = 3)
+        assertEquals(2L, f.view.current?.key)
+        assertEquals(starts, f.audio.starts.size)
+        assertEquals(1, f.opens)
+    }
+
     @Test fun offerCannotStartAudioAndRefusedStartLeavesTargetSelected() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot(owner = "other")

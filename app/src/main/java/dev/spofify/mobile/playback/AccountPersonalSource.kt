@@ -141,6 +141,10 @@ internal class AccountPersonalSource(
                 connectionGrant = owner
                 awaitSnapshot(owner)
             }
+        }, onPlaybackSync = { owner ->
+            if (channel === next && connectionGrant === owner && !stopped && !waitingForAccount) {
+                sessions.publishIfCurrent(owner) { awaitSnapshot(owner) }
+            }
         }) { wire, owner ->
             if (channel !== next || !sessions.isCurrent(identity)) return@onPersonal
             if (wire == null) disconnect()

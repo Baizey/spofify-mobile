@@ -65,7 +65,7 @@ class AccountChannel(
     private val handledExecutions = linkedSetOf<String>()
     private fun nativeAhead() = advancing != null || transportCommit != null
     private var personalSync = false
-    private var personalEchoes = 0
+    private var syncEchoes = 0
     private var sequence = 0L
     private var commandCounter = 0L
     private var established = 0L
@@ -91,7 +91,8 @@ class AccountChannel(
     private var startInterruptedOutput = false
     private val settlements = ArrayList<AccountSettlement>()
     private var error: String? = null
-    private class PersonalListener(val ready: (OnlineGrant) -> Unit, val update: (JsonObject?, OnlineGrant?) -> Unit)
+    private class PersonalListener(val ready: (OnlineGrant) -> Unit, val playbackSync: (OnlineGrant) -> Unit,
+        val update: (JsonObject?, OnlineGrant?) -> Unit)
     private val listeners = mutableSetOf<PersonalListener>()
     private val history = PlaybackHistory(clock, recordPlay)
     private fun sampleHistory(facts: AudioFacts) {
@@ -142,11 +143,12 @@ class AccountChannel(
         }
     }
 
-    fun onPersonal(fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable = onPersonal({}, fn)
+    fun onPersonal(fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable = onPersonal({}, fn = fn)
 
     /** Start the initial personal read deadline even if its reply never arrives. */
-    fun onPersonal(onReady: (OnlineGrant) -> Unit, fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable {
-        val listener = PersonalListener(onReady, fn)
+    fun onPersonal(onReady: (OnlineGrant) -> Unit, onPlaybackSync: (OnlineGrant) -> Unit = {},
+        fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable {
+        val listener = PersonalListener(onReady, onPlaybackSync, fn)
         listeners += listener
         if (hasOpenPlaybackConnection && current()) socketGrant?.let(onReady)
         return AutoCloseable { listeners -= listener }
@@ -158,10 +160,14 @@ class AccountChannel(
         if (!hasOpenPlaybackConnection || !current()) return false
         // Playback repair has its own deadline and also sends a personal snapshot.
         if (desynced || personalSync && !afterTimeout) return true
+        return sendCombinedSync()
+    }
+
+    /** Either side's repair requests both snapshots. Account for all outstanding echoes,
+     * but let the first player reply release personal read coalescing. */
+    private fun sendCombinedSync(): Boolean {
         if (!send(fields("type" to "sync"))) return false
-        // A timed-out read can still echo the unchanged player alongside its replacement.
-        // Count both for playback, but let the first reply release read coalescing.
-        personalEchoes++
+        syncEchoes++
         personalSync = true
         return true
     }
@@ -373,7 +379,7 @@ class AccountChannel(
         orderedTrackPlay = false
         socketGrant = null
         personalSync = false
-        personalEchoes = 0
+        syncEchoes = 0
         val fallback = if (!replaced && !retainedLocal && online && !isOwner()) {
             // One queue per account: a controller keeps the latest confirmed shared
             // traversal, never its old isolated queue or an optimistic prediction.
@@ -436,6 +442,10 @@ class AccountChannel(
             socket?.close()
             return
         }
+        // A changed or superseded first reply still consumes only one ordered sync echo.
+        val echo = sameBinding && syncEchoes > 0
+        syncEchoes = if (echo) syncEchoes - 1 else 0
+        personalSync = false
         if (sameBinding) witnessGeneration(nextOwner.generation)
         if (repair != null && clock.monotonicMs() >= repair.deadline) { repair.socket.close(); return }
         if (online && nextSession == sessionId && (nextOwner.generation < witnessedGeneration ||
@@ -447,11 +457,8 @@ class AccountChannel(
         val previouslyOwner = isOwner()
         val old = confirmed
         val generationChanged = nextSession != sessionId || nextOwner.generation != owner.generation
-        val routineSync = personalEchoes > 0 && openingClaim == null && !desynced && previouslyOnline && !generationChanged &&
-            nextRevision == revision && next == old && nextOwner == owner && bindingId == connectionId
-        personalSync = false
-        // A changed first reply still consumes only one of several ordered sync echoes.
-        personalEchoes = if (sameBinding && personalEchoes > 0) personalEchoes - 1 else 0
+        val routineSync = echo && openingClaim == null && !desynced && !generationChanged &&
+            nextRevision == revision && next == old && nextOwner == owner
         orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
         if (initial) engine.cancelOrderedPlay()
         if (routineSync) {
@@ -991,7 +998,9 @@ class AccountChannel(
         }
         witnessGeneration(minGeneration)
         discardPlayStart(restore = false)
-        if (repair == null && live === socket) send(fields("type" to "sync"))
+        if (repair == null && live === socket && sendCombinedSync()) {
+            socketGrant?.let { grant -> listeners.toList().forEach { it.playbackSync(grant) } }
+        }
         publish()
     }
 

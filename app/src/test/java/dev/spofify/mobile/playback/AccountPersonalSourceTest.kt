@@ -223,6 +223,30 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun playbackRepairAlsoFencesPlaylistContinuations() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(trackCount = 2, availableCount = 2)
+        val other = summary.copy(id = "other")
+        val snapshot = PersonalUpdate(snapshot = PersonalSnapshot(listOf(list, other), emptyList()))
+        val row = PersonalManualEntry("one", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val first = PlaylistPart(list, token = "a".repeat(64), offset = 0, rows = listOf(row), more = true)
+        f.open()
+        f.update(snapshot)
+        f.source.watch(list.id).use {
+            f.source.watch(other.id).use {
+                f.socket.offer("""{"type":"state","revision":2,"generation":0,"delta":{"repeat":"all"}}""")
+                f.update(PersonalUpdate(part = first))
+                assertEquals(1, f.socket.syncs())
+                assertEquals(2, f.socket.commands().size)
+                f.update(unavailable)
+                f.playerSnapshot(revision = 2)
+                f.update(snapshot)
+                assertEquals(4, f.socket.commands().size)
+                assertTrue(f.socket.commands().all { it["offset"] == null })
+            }
+        }
+    }
+
     @Test fun rejectedTerminalPartStopsLoadingAndUnknownRulesDoNotDiscardPlayableRows() = runTest {
         val f = Fixture(this, temporary.root, stale = false)
         val list = summary.copy(revision = 2)
@@ -819,8 +843,7 @@ class AccountPersonalSourceTest {
         advanceTimeBy(600)
         assertEquals(1, calls) // Unrelated snapshots do not retry an unsupported endpoint.
         watch.close()
-        runCurrent()
-        watch = f.source.watchRecent()
+        watch = f.source.watchRecent() // Even if zero watches is coalesced, this is a fresh read.
         advanceTimeBy(600)
         assertEquals(2, calls)
         assertEquals(full, f.saved.read().recentV1)
@@ -1010,8 +1033,8 @@ class AccountPersonalSourceTest {
             test.runCurrent()
         }
 
-        fun playerSnapshot() {
-            socket.offer("""{"type":"snapshot","sessionId":"room","connectionId":"conn","revision":0,"owner":{"generation":0},"devices":[{"deviceId":"phone","name":"Phone","canPlay":true}],"player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},"serverTimeMs":${at.toEpochMilli()}}""")
+        fun playerSnapshot(revision: Long = 0) {
+            socket.offer("""{"type":"snapshot","sessionId":"room","connectionId":"conn","revision":$revision,"owner":{"generation":0},"devices":[{"deviceId":"phone","name":"Phone","canPlay":true}],"player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},"serverTimeMs":${at.toEpochMilli()}}""")
         }
 
         fun updateMissing(id: String) {
