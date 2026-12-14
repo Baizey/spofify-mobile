@@ -216,14 +216,15 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
 
     /** Temporary evaluation failures may retain continuity rows; invalid rules may not. */
     fun replaceDetail(version: Long, summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>,
-        definition: JsonObject? = null) {
+        definition: JsonObject? = null): Boolean {
         val id = summary.id
-        if (!confirmsPlaylist(id) || version != version(id)) return
+        if (!confirmsPlaylist(id) || version != version(id)) return false
         val data = durable.value
-        val prior = data.playlists.firstOrNull { it.id == id } ?: return
-        if (summary.revision < prior.revision || summary.kind != prior.kind) return
-        val projection = summary.projection() ?: return
-        if (rows.size.toLong() != (summary.trackCount ?: 0L)) return
+        val prior = data.playlists.firstOrNull { it.id == id } ?: return false
+        if (summary.revision < prior.revision || summary.kind != prior.kind) return false
+        val projection = summary.projection() ?: return false
+        if (rows.size.toLong() != (summary.trackCount ?: 0L)) return false
+        failedDetails.remove(id)
         definitions.remove(id)
         if (summary.kind == PersonalPlaylistKind.DERIVED && !summary.invalidRecipe && definition != null) {
             readRuleDefinition(definition)?.let { definitions[id] = it }
@@ -236,6 +237,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         }
         publish(data.copy(playlists = replace(data.playlists, summary), details =
             if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
+        return true
     }
 
     fun offlineMembershipUnavailable() {

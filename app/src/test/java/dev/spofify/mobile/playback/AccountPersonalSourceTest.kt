@@ -195,6 +195,74 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun aContinuationCannotCrossAnOutstandingRefreshEvenWhenItsReplyIsLate() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(trackCount = 2, availableCount = 2)
+        val snapshot = PersonalUpdate(snapshot = PersonalSnapshot(listOf(list), emptyList()))
+        val row = PersonalManualEntry("one", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val first = PlaylistPart(list, token = "a".repeat(64), offset = 0, rows = listOf(row), more = true)
+        f.open()
+        f.update(snapshot)
+        f.source.watch(list.id).use {
+            f.clock = Clock.offset(f.clock, java.time.Duration.ofMinutes(5))
+            f.source.refreshAccount()
+            assertEquals(1, f.socket.syncs())
+            f.update(PersonalUpdate(part = first))
+            assertEquals(1, f.socket.commands().size)
+            advanceTimeBy(20_001)
+            f.playerSnapshot()
+            f.update(snapshot)
+            assertEquals(2, f.socket.commands().size)
+            assertNull(f.socket.commands().last()["offset"])
+            f.update(PersonalUpdate(part = first))
+            assertEquals(JsonPrimitive(1), f.socket.commands().last()["offset"])
+            val last = row.copy(id = "two", position = 1)
+            f.update(PersonalUpdate(part = first.copy(offset = 1, rows = listOf(last), more = false)))
+            assertEquals(listOf(row, last), f.saved.read().details.getValue(list.id).rows)
+            assertTrue(f.source.replica.view.value.failedDetails.isEmpty())
+        }
+    }
+
+    @Test fun rejectedTerminalPartStopsLoadingAndUnknownRulesDoNotDiscardPlayableRows() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(revision = 2)
+        val rules = summary.copy(id = "rules", kind = PersonalPlaylistKind.DERIVED,
+            capabilities = summary.capabilities.copy(editDefinition = true, editEntries = false, addTracks = false),
+            evaluationState = PersonalEvaluationState.READY, trackCount = 1, availableCount = 1)
+        val song = PersonalManualEntry("one", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(list, rules), emptyList())))
+        f.source.watch(list.id).use {
+            f.update(PersonalUpdate(part = PlaylistPart(summary, token = "a".repeat(64), offset = 0, rows = emptyList(), more = false)))
+            assertEquals(setOf(list.id), f.source.replica.view.value.failedDetails)
+            assertNull(f.source.replica.view.value.details[list.id])
+        }
+        f.source.watch(rules.id).use {
+            f.update(PersonalUpdate(part = PlaylistPart(rules, JsonObject(emptyMap()), "b".repeat(64), 0, listOf(song), false)))
+            assertTrue(rules.id in f.source.replica.view.value.failedDetails)
+            assertTrue(f.source.replica.canPlaySharedPlaylist(rules.id))
+            assertTrue(f.source.replica.view.value.definitions.isEmpty())
+            assertEquals(listOf(song), f.saved.read().details.getValue(rules.id).rows)
+            advanceTimeBy(120_000)
+            assertEquals(2, f.socket.commands().size)
+        }
+    }
+
+    @Test fun malformedPersonalEnvelopeStopsRecoveryButKeepsPlaybackOnline() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        f.update(healthy)
+        f.update(unavailable)
+        f.socket.offer("""{"type":"personal","update":null}""")
+        advanceTimeBy(120_000)
+        assertEquals(0, f.socket.syncs())
+        assertTrue(f.socket.isOpen)
+        assertEquals(PersonalSyncIssue.UNAVAILABLE, f.source.replica.view.value.syncIssue)
+        assertFalse(f.source.command(PersonalIntent("createPlaylist", name = "Not sent")))
+        f.update(healthy)
+        assertTrue(f.source.replica.view.value.connected)
+    }
+
     @Test fun invalidScopedPartWaitsForAChangedRevisionWithoutInterruptingTheAccount() = runTest {
         val part = PlaylistPart(summary, token = "bad", offset = 0, rows = emptyList(), more = false)
         for (close in listOf(false, true)) {
@@ -739,7 +807,7 @@ class AccountPersonalSourceTest {
         advanceTimeBy(30_000)
         assertEquals(0, calls)
         assertEquals(listOf(first.id), state.value.items?.map { it.id })
-        val watch = f.source.watchRecent()
+        var watch = f.source.watchRecent()
         advanceTimeBy(600)
         assertEquals(1, calls)
         assertEquals(listOf(first.id), state.value.items?.map { it.id })
@@ -748,6 +816,11 @@ class AccountPersonalSourceTest {
         val full = RecentHistorySnapshot(listOf(first, recentRow("new-feed-only", "only-full", "050000001")))
         reply = { full }
         repeat(5) { f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(first, older)))) }
+        advanceTimeBy(600)
+        assertEquals(1, calls) // Unrelated snapshots do not retry an unsupported endpoint.
+        watch.close()
+        runCurrent()
+        watch = f.source.watchRecent()
         advanceTimeBy(600)
         assertEquals(2, calls)
         assertEquals(full, f.saved.read().recentV1)
@@ -767,6 +840,9 @@ class AccountPersonalSourceTest {
         assertEquals(5, calls)
         assertEquals(full.items.map { it.id }, state.value.items?.map { it.id }) // Empty legacy isn't a clear.
         val empty = RecentHistorySnapshot(emptyList())
+        watch.close()
+        runCurrent()
+        watch = f.source.watchRecent()
         reply = { empty }
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(newest))))
         advanceTimeBy(600)

@@ -145,6 +145,7 @@ class CalendarHistorySourceTest {
         val hidden = f.watch()
         advanceTimeBy(3000)
         assertEquals(TopStatus.UNAVAILABLE, f.snapshot().status)
+        repeat(3) { f.source.accountRefreshed(); runCurrent() }
         assertEquals(1, f.requested.size)
         assertNotNull(f.sessions.onlineGrant.value)
         hidden.cancelAndJoin()

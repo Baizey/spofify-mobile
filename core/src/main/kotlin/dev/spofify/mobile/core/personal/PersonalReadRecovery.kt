@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.OnlineGrant
 import java.io.IOException
 import java.net.ProtocolException
+import java.nio.charset.CharacterCodingException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,6 +15,15 @@ import kotlinx.coroutines.sync.withLock
 
 private val retryDelays = listOf(2_000L, 4_000L, 8_000L)
 fun personalRetryDelayMs(retries: Int): Long? = retryDelays.getOrNull(retries)
+
+/** Only transient reads may be rearmed by a later account refresh. */
+fun Throwable.isTransientPersonalRead(): Boolean = when (this) {
+    is HistoryCalendarHttpFailure -> temporary
+    is RulePlaylistFailure -> temporary
+    is AuthFailure -> transient
+    is ProtocolException, is CharacterCodingException, is SSLHandshakeException, is SSLPeerUnverifiedException -> false
+    else -> this is IOException
+}
 
 /** One per read endpoint. Each read has a fresh budget, but even the last failure can impose
  * a Retry-After on another view or draft. The grant owns cancellation. Never used for writes. */
@@ -38,12 +48,11 @@ class PersonalReadRecovery(private val monotonicMs: () -> Long = { System.nanoTi
                     return fetch()
                 } catch (failure: IOException) {
                     currentCoroutineContext().ensureActive()
+                    if (!failure.isTransientPersonalRead()) throw failure
                     val wait = when (failure) {
-                        is HistoryCalendarHttpFailure -> if (failure.temporary) failure.retryAfterMs else throw failure
+                        is HistoryCalendarHttpFailure -> failure.retryAfterMs
                         is RecentHistoryUnavailable -> failure.retryAfterMs
-                        is RulePlaylistFailure -> if (failure.temporary) failure.retryAfterMs else throw failure
-                        is AuthFailure -> if (failure.transient) null else throw failure
-                        is ProtocolException, is SSLHandshakeException, is SSLPeerUnverifiedException -> throw failure
+                        is RulePlaylistFailure -> failure.retryAfterMs
                         else -> null
                     } ?: 0L
                     if (wait > 0) {

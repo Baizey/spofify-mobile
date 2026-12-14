@@ -40,9 +40,8 @@ internal class PlaylistsViewModel(private val source: LivePersonal, private val 
 
     fun refresh() = source.refreshAccount()
 
-    fun create(name: String, description: String) {
+    fun create(name: String, description: String) = source.replica.view.value.connected &&
         source.command(PersonalIntent("createPlaylist", name = name, description = description))
-    }
 
     fun add(trackId: String, summary: PersonalPlaylistSummary) {
         if (summary.capabilities.addTracks && source.command(PersonalIntent("addEntry", playlistId = summary.id, trackId = trackId))) {

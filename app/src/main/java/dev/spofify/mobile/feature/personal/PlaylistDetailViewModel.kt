@@ -21,6 +21,7 @@ internal data class PlaylistDetailState(
     val deleted: Boolean = false,
     val canRevalidateOnlineRow: Boolean = false,
     val canEditRules: Boolean = false,
+    val canRemoveEntries: Boolean = false,
 ) {
     val visibleRows: List<PlaylistSong> by lazy(LazyThreadSafetyMode.NONE) {
         val query = filter.trim()
@@ -29,6 +30,10 @@ internal data class PlaylistDetailState(
     }
     val noMatches: Boolean get() = loaded && filter.isNotBlank() && visibleRows.isEmpty()
     val canEdit: Boolean get() = summary != null && (loaded || summary.invalidRecipe || canEditRules) && !deleted
+    fun canRename(original: PersonalPlaylistSummary) =
+        summary?.revision == original.revision && summary.capabilities.editMetadata
+    fun canDelete(original: PersonalPlaylistSummary) =
+        summary?.revision == original.revision && summary.capabilities.delete
 }
 
 internal class PlaylistDetailViewModel(private val source: LivePersonal, private val id: String) : ViewModel() {
@@ -57,6 +62,7 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                 }
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
                     canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
+                    canRemoveEntries = summary.capabilities.editEntries && detail?.hasContinuity == true && detail.revision == summary.revision,
                     canEditRules = snapshot.connected && !snapshot.personalUnavailable && id in snapshot.definitions,
                     canRevalidateOnlineRow = id in snapshot.revalidatableManualPlaylistIds,
                     showEmpty = !snapshot.personalUnavailable && detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
@@ -80,15 +86,23 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
 
     fun filter(value: String) { mutable.value = mutable.value.copy(filter = value) }
 
-    fun rename(name: String, description: String) {
-        source.command(PersonalIntent("renamePlaylist", playlistId = id, name = name, description = description))
+    // A sheet may outlive both its rendered revision and a loss of edit authority.
+    private fun current() = source.replica.view.value.takeIf { it.connected }?.playlists?.firstOrNull { it.id == id }
+
+    fun rename(original: PersonalPlaylistSummary, name: String, description: String) =
+        current()?.let { it.revision == original.revision && it.capabilities.editMetadata } == true &&
+            source.command(PersonalIntent("renamePlaylist", playlistId = id, name = name, description = description))
+
+    fun remove(row: PlaylistSong): Boolean {
+        val entryId = row.entryId ?: return false
+        val list = current() ?: return false
+        val detail = source.replica.view.value.details[id] ?: return false
+        if (!list.capabilities.editEntries || !detail.hasContinuity || detail.revision != list.revision ||
+            detail.rows.none { it.id == entryId && it.track.id == row.track.id }) return false
+        return source.command(PersonalIntent("removeEntry", playlistId = id, entryId = entryId))
     }
 
-    fun remove(row: PlaylistSong) {
-        val entryId = row.entryId ?: return
-        if (mutable.value.summary?.capabilities?.editEntries != true) return
-        source.command(PersonalIntent("removeEntry", playlistId = id, entryId = entryId))
-    }
-
-    fun delete() { source.command(PersonalIntent("deletePlaylist", playlistId = id)) }
+    fun delete(original: PersonalPlaylistSummary) =
+        current()?.let { it.revision == original.revision && it.capabilities.delete } == true &&
+            source.command(PersonalIntent("deletePlaylist", playlistId = id))
 }

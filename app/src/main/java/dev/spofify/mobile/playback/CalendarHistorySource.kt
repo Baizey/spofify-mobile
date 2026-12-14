@@ -92,6 +92,7 @@ internal class CalendarHistorySource(
         val results: Map<HistoryTopKey, HistoryTopResult> = emptyMap(),
         val generation: Long = 0,
         val failed: HistoryTopKey? = null,
+        val temporaryFailure: Boolean = false,
     )
     private data class Request(val grant: OnlineGrant, val key: HistoryTopKey, val generation: Long)
     private val state = MutableStateFlow(Saved(readClock()))
@@ -125,7 +126,7 @@ internal class CalendarHistorySource(
 
     /** A fresh account snapshot can restore a failed visible rank without discarding its rows. */
     fun accountRefreshed() {
-        state.update { if (it.failed == null) it else it.copy(generation = it.generation + 1) }
+        state.update { if (it.failed == null || !it.temporaryFailure) it else it.copy(generation = it.generation + 1) }
     }
 
     /** Also called for Android civil-time broadcasts while resumed. The ticker covers clock rollover. */
@@ -151,14 +152,15 @@ internal class CalendarHistorySource(
             if (request == null) return@collectLatest
             sessions.withOnlineGrant(request.grant) {
                 state.update { if (it.failed == request.key) it.copy(failed = null) else it }
-                val result = recovery.readHistory(request.grant) { withContext(io) { api.top(request.grant, request.key) } }
+                val read = recovery.readHistory(request.grant) { withContext(io) { api.top(request.grant, request.key) } }
+                val result = read.value
                 currentCoroutineContext().ensureActive()
                 sessions.publishIfCurrent(request.grant) {
                     val live = readClock()
                     state.update { saved ->
                         if (saved.generation != request.generation || saved.clock.zone != live.zone ||
                             key(selection.value, live) != request.key) return@update saved
-                        if (result == null) saved.copy(failed = request.key)
+                        if (result == null) saved.copy(failed = request.key, temporaryFailure = read.temporaryFailure)
                         else saved.copy(failed = null, results = (saved.results - request.key + (request.key to result))
                             .entries.toList().takeLast(MAX_BUCKETS).associate { it.key to it.value })
                     }

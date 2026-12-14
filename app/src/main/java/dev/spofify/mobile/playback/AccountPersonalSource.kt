@@ -277,11 +277,16 @@ internal class AccountPersonalSource(
             return
         }
         if (rows != null) {
-            replica.replaceDetail(transfer.version, part.summary, rows, part.definition)
+            val accepted = replica.replaceDetail(transfer.version, part.summary, rows, part.definition)
+            if (!accepted || replica.needsRuleDefinition(id)) replica.detailFailed(id)
             // An unchanged non-ready result is not permission to loop on screen re-entry.
-            if (replica.detailStale(id) || replica.needsRuleDefinition(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
+            else if (replica.detailStale(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
             else failedUntil.remove(id)
-        } else if (id in watching) sendTransfer(transfer)
+        } else if (id in watching && !waitingForAccount) {
+            // Never send a continuation behind a pending snapshot. Its late reply could then
+            // satisfy a replacement transfer started by that snapshot (there are no request IDs).
+            sendTransfer(transfer)
+        }
     }
 
     private fun afterRestore(action: () -> Unit) {

@@ -334,7 +334,11 @@ class AccountChannel(
                         "offer" -> if (frame.long("generation") == owner.generation && online && !desynced)
                             send(fields("type" to "accept", "id" to frame.string("id"), "generation" to owner.generation))
                         "pong" -> { sampleClock.accept(frame.long("clientTimeMs"), frame.long("serverTimeMs")); publish() }
-                        "personal" -> listeners.toList().forEach { it.update(frame.getValue("update").jsonObject, personalGrant) }
+                        "personal" -> {
+                            // A malformed personal envelope withdraws edit authority, not the player.
+                            val update = frame["update"] as? JsonObject ?: JsonObject(emptyMap())
+                            listeners.toList().forEach { it.update(update, personalGrant) }
+                        }
                         else -> error("Unknown account frame")
                     }
                 }
@@ -446,7 +450,8 @@ class AccountChannel(
         val routineSync = personalEchoes > 0 && openingClaim == null && !desynced && previouslyOnline && !generationChanged &&
             nextRevision == revision && next == old && nextOwner == owner && bindingId == connectionId
         personalSync = false
-        personalEchoes = if (routineSync) personalEchoes - 1 else 0
+        // A changed first reply still consumes only one of several ordered sync echoes.
+        personalEchoes = if (sameBinding && personalEchoes > 0) personalEchoes - 1 else 0
         orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
         if (initial) engine.cancelOrderedPlay()
         if (routineSync) {

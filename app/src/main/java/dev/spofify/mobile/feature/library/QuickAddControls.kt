@@ -106,7 +106,7 @@ internal fun QuickAddPicker(
     var selected by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(api) { api.refreshAccount() }
-    LaunchedEffect(view.connected) { if (!view.connected) onDismiss() }
+    LaunchedEffect(view.connected, creating) { if (!view.connected && !creating) onDismiss() }
     val target = selected
     if (track != null && target != null) LaunchedEffect(target, track.id) {
         when (quick.addOnce(target.id, track.id)) {
@@ -117,9 +117,8 @@ internal fun QuickAddPicker(
         }
         selected = null
     }
-    if (creating) PlaylistNameSheet("New playlist", onDismiss = { creating = false }) { name, description ->
-        creating = false
-        if (!api.command(PersonalIntent("createPlaylist", name = name, description = description))) notice = "Playlist not created"
+    if (creating) PlaylistNameSheet("New playlist", enabled = view.connected, onDismiss = { creating = false }) { name, description ->
+        api.command(PersonalIntent("createPlaylist", name = name, description = description))
     } else SpofifySheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {

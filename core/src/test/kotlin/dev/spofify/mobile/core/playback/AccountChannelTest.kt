@@ -1215,6 +1215,21 @@ class AccountChannelTest {
         assertEquals(4, f.socket.sent.count { it.kind == "sync" })
     }
 
+    @Test fun changedFirstSyncReplyStillProtectsALaterEchoDuringNativeAdvance() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.channel.syncPersonal())
+        assertTrue(f.channel.syncPersonal(afterTimeout = true))
+        f.snapshot(revision = 2)
+        f.audio.eof(42.0); runCurrent()
+        assertEquals(2L, f.view.current?.key)
+        val starts = f.audio.starts.size
+        f.snapshot(revision = 2)
+        assertEquals(2L, f.view.current?.key)
+        assertEquals(starts, f.audio.starts.size)
+        assertEquals(1, f.opens)
+    }
+
     @Test fun offerCannotStartAudioAndRefusedStartLeavesTargetSelected() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot(owner = "other")

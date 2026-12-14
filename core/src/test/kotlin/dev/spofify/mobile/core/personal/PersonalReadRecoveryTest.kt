@@ -45,7 +45,7 @@ class PersonalReadRecoveryTest {
     @Test fun permanentFailuresAndCancellationAreNotRetried() = runTest {
         for (error in listOf(
             RulePlaylistFailure("REVISION_CONFLICT", 409), HistoryCalendarHttpFailure(403, null),
-            AuthFailure(AuthFailure.Kind.INVALID_RESPONSE), ProtocolException(), CancellationException(),
+            AuthFailure(AuthFailure.Kind.INVALID_RESPONSE), ProtocolException(), java.nio.charset.CharacterCodingException(), CancellationException(),
         )) {
             var attempts = 0
             val recovery = PersonalReadRecovery { testScheduler.currentTime }

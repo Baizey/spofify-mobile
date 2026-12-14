@@ -33,7 +33,8 @@ internal class RecentHistorySource(
     private data class LegacyStatus(val ready: Boolean, val connected: Boolean, val issue: PersonalSyncIssue?)
     private data class ReadScope(val grant: OnlineGrant, val clearGeneration: Long, val refresh: Long)
     private val recovery = PersonalReadRecovery(monotonicMs)
-    private val failed = MutableStateFlow<OnlineGrant?>(null)
+    private data class Failure(val grant: OnlineGrant, val temporary: Boolean)
+    private val failed = MutableStateFlow<Failure?>(null)
 
     private val recent = replica.snapshots.distinctUntilChanged { a, b ->
         a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
@@ -44,7 +45,7 @@ internal class RecentHistorySource(
         availability, failed, sessions.onlineGrant) { data, status, (online, ids), failure, grant ->
         val items = if (status.ready) recentHistoryRows(data.recentV1, data, online, ids,
             legacyCurrent = status.connected && online) else null
-        RecentHistoryView(items, status.ready, status.issue, failure != null && failure === grant)
+        RecentHistoryView(items, status.ready, status.issue, failure != null && failure.grant === grant)
     }.distinctUntilChanged()
 
     init {
@@ -55,18 +56,20 @@ internal class RecentHistorySource(
                 grant?.takeIf { it.identity == identity && count > 0 && loaded }?.let { ReadScope(it, clear, refresh) }
             }.distinctUntilChanged().collectLatest { access ->
                 if (access == null) return@collectLatest
+                val last = failed.value
+                if (last?.grant === access.grant && !last.temporary) return@collectLatest
                 // New events, retiring the grant and closing the last view cancel the whole read.
                 delay(COALESCE_MS)
                 sessions.withOnlineGrant(access.grant) {
-                    val snapshot = recovery.readHistory(access.grant) {
+                    val read = recovery.readHistory(access.grant) {
                         withContext(io) { fetch(access.grant) }
                     }
                     currentCoroutineContext().ensureActive()
                     sessions.publishIfCurrent(access.grant) {
                         if (refreshes.value == access.refresh && replica.snapshots.value.historyReset == access.clearGeneration &&
                             watches.value > 0) {
-                            failed.value = access.grant.takeIf { snapshot == null }
-                            if (snapshot != null) replica.receiveRecentHistory(snapshot)
+                            failed.value = if (read.value == null) Failure(access.grant, read.temporaryFailure) else null
+                            read.value?.let(replica::receiveRecentHistory)
                         }
                     }
                 }
@@ -75,6 +78,7 @@ internal class RecentHistorySource(
     }
 
     fun watch(): AutoCloseable {
+        if (watches.value == 0) failed.value = null
         watches.value++
         var closed = false
         return AutoCloseable {

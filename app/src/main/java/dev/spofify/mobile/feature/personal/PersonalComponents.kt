@@ -77,13 +77,15 @@ internal fun PersonalSongFilter(value: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-internal fun PersonalConfirmSheet(title: String, consequence: String, confirm: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun PersonalConfirmSheet(title: String, consequence: String, confirm: String, enabled: Boolean = true,
+    onDismiss: () -> Unit, onConfirm: () -> Unit) {
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(title)
             Text(consequence, Modifier.padding(bottom = 20.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PersonalSheetButtons(confirm, true, onDismiss, onConfirm)
+            if (!enabled) PersonalStatus(false, "Playlist editing unavailable.")
+            PersonalSheetButtons(confirm, enabled, onDismiss, onConfirm)
         }
     }
 }
@@ -103,10 +105,12 @@ internal fun PlaylistNameSheet(
     title: String,
     initialName: String = "",
     initialDescription: String = "",
+    enabled: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String) -> Boolean,
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
+    var refused by remember(name, enabled) { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
     val problem = when {
@@ -114,7 +118,11 @@ internal fun PlaylistNameSheet(
         name.any(Char::isISOControl) -> "Remove line breaks and control characters."
         else -> null
     }
-    val valid = name.isNotBlank() && problem == null
+    val valid = enabled && name.isNotBlank() && problem == null
+    fun submit() {
+        if (!valid) return
+        if (onSave(name, initialDescription)) onDismiss() else refused = true
+    }
     val colors = MaterialTheme.colorScheme
     val amount by animateFloatAsState(if (focused) 1f else 0f, tween(240), label = "name illumination")
     val glow = colors.tertiary.copy(alpha = .16f * amount)
@@ -131,12 +139,18 @@ internal fun PlaylistNameSheet(
                 .padding(horizontal = 20.dp, vertical = 14.dp).semantics { contentDescription = "Playlist name" },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface), singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (valid) onSave(name, initialDescription) }),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
                 cursorBrush = SolidColor(colors.tertiary))
-            if (problem != null) Text(problem, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            val message = when {
+                problem != null -> problem
+                !enabled -> "Playlist editing unavailable."
+                refused -> "Playlist couldn’t be sent."
+                else -> null
+            }
+            if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = MaterialTheme.typography.bodySmall)
             Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
-                PersonalSheetButtons(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss) { onSave(name, initialDescription) }
+                PersonalSheetButtons(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss, ::submit)
             }
         }
     }

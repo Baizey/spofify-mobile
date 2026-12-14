@@ -161,26 +161,25 @@ internal fun PlaylistDetailScreen(
         PersonalSongActions(api, row.track, loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
             onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onNavigate = onNavigate,
             queueable = canQueuePlaylistRow(state, row, player, rowDownloaded),
-            onRemove = if (state.canEdit && summary?.capabilities?.editEntries == true && row.entryId != null) ({
+            onRemove = if (state.canRemoveEntries && row.entryId != null) ({
                 removing = row
             }) else null, onDismiss = { songMenu = null }, downloadAction = downloadAction, downloading = row.track.id in downloading)
     }
     renaming?.let { original ->
-        PlaylistNameSheet("Edit details", original.name, original.description, onDismiss = { renaming = null }) { name, description ->
-            renaming = null
-            model.rename(name, description)
-        }
+        PlaylistNameSheet("Edit details", original.name, original.description, state.canRename(original),
+            onDismiss = { renaming = null }) { name, description -> model.rename(original, name, description) }
     }
-    if (deleting != null) {
-        PersonalConfirmSheet("Delete playlist?", "This removes the playlist, not the songs.", "Delete", onDismiss = { deleting = null }) {
-            deleting = null
-            model.delete()
+    deleting?.let { original ->
+        PersonalConfirmSheet("Delete playlist?", "This removes the playlist, not the songs.", "Delete",
+            enabled = state.canDelete(original), onDismiss = { deleting = null }) {
+            if (model.delete(original)) deleting = null
         }
     }
     removing?.let { row ->
-        PersonalConfirmSheet("Remove this entry?", "Other occurrences and music files are unchanged.", "Remove", onDismiss = { removing = null }) {
-            removing = null
-            model.remove(row)
+        PersonalConfirmSheet("Remove this entry?", "Other occurrences and music files are unchanged.", "Remove",
+            enabled = state.canRemoveEntries && state.rows.any { it.entryId == row.entryId && it.track.id == row.track.id },
+            onDismiss = { removing = null }) {
+            if (model.remove(row)) removing = null
         }
     }
 }

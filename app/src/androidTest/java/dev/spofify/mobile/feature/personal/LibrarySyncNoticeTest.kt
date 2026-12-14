@@ -108,6 +108,36 @@ class LibrarySyncNoticeTest {
         compose.runOnIdle { assertNull(action) }
     }
 
+    @Test fun interruptedEditKeepsItsDraftAndBlocksBothSubmitPaths() {
+        var enabled by mutableStateOf(true)
+        var open by mutableStateOf(true)
+        val sent = mutableListOf<String>()
+        compose.setContent {
+            SpofifyTheme {
+                if (open) PlaylistNameSheet("New playlist", enabled = enabled, onDismiss = { open = false }) { name, _ ->
+                    sent.add(name)
+                    false
+                }
+            }
+        }
+        val field = compose.onNodeWithContentDescription("Playlist name")
+        field.performTextInput("Night drive")
+        compose.runOnIdle { enabled = false }
+        val create = compose.onNodeWithText("Create")
+        create.assertIsNotEnabled()
+        field.performImeAction()
+        compose.onNodeWithText("Playlist editing unavailable.").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(sent.isEmpty()) }
+        val screen = captureSettledWindow()
+        File(compose.activity.cacheDir, "library-sync-draft.png").outputStream().use {
+            check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        compose.runOnIdle { enabled = true }
+        create.assertIsEnabled().performClick()
+        compose.onNodeWithText("Playlist couldn’t be sent.").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(open); assertEquals(listOf("Night drive"), sent) }
+    }
+
     private fun capture(name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(compose.activity.cacheDir, "$name.png").outputStream().use {

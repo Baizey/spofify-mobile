@@ -46,6 +46,36 @@ class PersonalViewModelsTest {
         assertFalse(model.state.value.syncing)
     }
 
+    @Test fun sheetsCannotSendAgainstRetiredAuthorityOrAnOlderRevision() = runTest(dispatcher) {
+        val source = Source()
+        val model = keep(PlaylistDetailViewModel(source, summary.id))
+        val snapshot = PersonalSnapshot(listOf(summary), emptyList())
+        val rows = listOf(PersonalManualEntry("first", 3, track), PersonalManualEntry("second", 8, track))
+        source.replica.receiveSnapshot(snapshot)
+        source.replica.replaceDetail(source.replica.version(summary.id), summary, rows)
+        runCurrent()
+        val original = requireNotNull(model.state.value.summary)
+        val oldRow = model.state.value.rows.first()
+        source.replica.receiveUnavailable()
+        assertFalse(model.rename(original, "Old", "Description"))
+        assertFalse(model.delete(original))
+        assertFalse(model.remove(oldRow))
+        val fresh = summary.copy(name = "Later", revision = 2)
+        source.replica.receiveSnapshot(snapshot.copy(playlists = listOf(fresh)))
+        runCurrent()
+        assertFalse(model.state.value.canRename(original))
+        assertFalse(model.state.value.canDelete(original))
+        assertFalse(model.state.value.canRemoveEntries)
+        assertFalse(model.rename(original, "Old", "Description"))
+        assertFalse(model.delete(original))
+        assertFalse(model.remove(oldRow))
+        assertTrue(source.commands.isEmpty())
+        assertTrue(model.rename(fresh, "New", ""))
+        source.replica.replaceDetail(source.replica.version(summary.id), fresh, rows)
+        assertTrue(model.remove(oldRow))
+        assertEquals(listOf("renamePlaylist", "removeEntry"), source.commands.map { it.type })
+    }
+
     @Test fun listUsesOnlyTheReplicaAndDoesNotInventUnconfirmedEdits() = runTest(dispatcher) {
         val source = Source()
         source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary.copy(id = "other", name = "Mix 10"), summary), emptyList()))

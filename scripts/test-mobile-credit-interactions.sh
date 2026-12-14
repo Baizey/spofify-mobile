@@ -56,7 +56,7 @@ renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-row
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
-    library-sync-notice.png library-sync-unavailable.png library-sync-restored.png
+    library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
     settings-version-normal.png settings-version-large-text.png
     recent-short.png recent-100-top.png recent-100-bottom.png
     history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png

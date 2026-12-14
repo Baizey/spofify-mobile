@@ -98,10 +98,8 @@ internal fun PlaylistsScreen(
             }
         }
     }
-    if (creating) PlaylistNameSheet("New playlist", onDismiss = { creating = false }) { name, description ->
-        creating = false
-        model.create(name, description)
-    }
+    if (creating) PlaylistNameSheet("New playlist", enabled = state.canCreate,
+        onDismiss = { creating = false }, onSave = model::create)
     more?.let { selection ->
         state.items.firstOrNull { it.id == selection.id }?.let { summary ->
             PlaylistSummaryActions(api, summary, playback, music, onRules = { onRules(it) }, onDismiss = { more = null })
@@ -161,10 +159,9 @@ internal fun AddTrackToPlaylistSheet(
     val priorSent = remember(model) { model.state.value.addSent }
     LaunchedEffect(state.addSent) { if (state.addSent != priorSent) onDismiss() }
     LaunchedEffect(model) { model.refresh() }
-    if (creating) PlaylistNameSheet("New playlist", onDismiss = { creating = false }) { name, description ->
-        creating = false
-        model.create(name, description)
-    } else SpofifySheet(onDismiss) {
+    if (creating) PlaylistNameSheet("New playlist", enabled = state.canCreate,
+        onDismiss = { creating = false }, onSave = model::create)
+    else SpofifySheet(onDismiss) {
         Box {
             LazyColumn(Modifier.fillMaxWidth(), state = scroll,
                 contentPadding = PaddingValues(bottom = 22.dp)) {
