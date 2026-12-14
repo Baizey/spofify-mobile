@@ -159,6 +159,7 @@ internal fun MusicRow(
     stackAvailability: Boolean = false,
     cover: TrackCoverPreference? = null,
     gutter: Int = MusicRowGeometry.EDGE_GUTTER,
+    quickAction: (@Composable () -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
@@ -169,10 +170,10 @@ internal fun MusicRow(
     } else emptyList()
     val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null || artistActions.isNotEmpty()
     val cue = currentTrackCue(item.kind, item.id)
-    SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
-        excludeEnd = geometry.swipeEndExclusion(hasMore).dp) {
+    val excluded = geometry.swipeEndExclusion(hasMore) + if (quickAction != null) MusicRowGeometry.ACTION_SLOT else 0
+    SwipeActionSurface(binding = gestureBinding, onRight = onQueue, excludeEnd = excluded.dp) {
         Surface(color = containerColor) {
-            // Title and credits share one row target; only the More button handles its own tap.
+            // Title and credits share one row target; trailing controls handle their own taps.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
@@ -213,6 +214,7 @@ internal fun MusicRow(
                     }
                     if (reservePopularity) Spacer(Modifier.width(MusicRowGeometry.POPULARITY_SLOT.dp)
                         .height(MusicRowGeometry.ACTION_SLOT.dp))
+                    quickAction?.invoke()
                     if (hasMore || !stackAvailability) Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
                         if (hasMore) {
                             IconButton({ if (onMore != null) onMore() else menu = true }, Modifier.fillMaxSize()) {

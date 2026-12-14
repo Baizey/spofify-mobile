@@ -79,6 +79,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val onlinePlayback = MutableStateFlow(false)
     private val mutableSources = MutableStateFlow(localSources)
     val sources = mutableSources.asStateFlow()
+    val quickAdd by lazy { PlaylistQuickAdd(personal, scope) }
     private val metadataVersion = MutableStateFlow(0L)
     val canManageDownloads = onlinePlayback.asStateFlow()
     val directDownloads: StateFlow<Set<String>> = flow {

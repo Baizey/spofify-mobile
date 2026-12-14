@@ -23,13 +23,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
+import kotlinx.coroutines.delay
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.QuickAddPicker
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
 
@@ -53,6 +57,7 @@ internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
 @Composable
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
+    quickAdd: PlaylistQuickAdd? = null,
 ) {
     val playback = controller.observeState()
     val state = playback.project { it.miniPlayerState() }.value
@@ -121,6 +126,9 @@ internal fun MiniPlayer(
                             cover = state.cover)
                     }
                 }
+                if (quickAdd != null && track != null) key(quickAdd, track.key, track.id) {
+                    MiniAddButton(quickAdd, track)
+                }
                 PlayerOutputButton(playback, onDevices)
                 IconButton({ controller.toggle() }, enabled = ready && track != null, modifier = Modifier.size(PlayerTouchTarget)) {
                     SpofifyIcon(if (state.wantsPause) SpofifyGlyph.Pause else SpofifyGlyph.Play,
@@ -136,6 +144,33 @@ internal fun MiniPlayer(
             SheetAction("Previous", SpofifyGlyph.Previous, previousSwipe != null) { actions = false; previousSwipe?.invoke() }
         }
     }
+}
+
+@Composable
+private fun MiniAddButton(quick: PlaylistQuickAdd, track: PlaybackTrack) {
+    var choosing by remember { mutableStateOf(false) }
+    var sent by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
+    val target = sent
+    var status by remember(target) { mutableStateOf(if (target == null) AddStatus.READY else AddStatus.PENDING) }
+    val online by quick.state.collectAsStateWithLifecycle().project { it.online }
+    if (target != null) LaunchedEffect(target) {
+        status = quick.receipt(target.id, track.id)
+        delay(2_000)
+        sent = null
+    }
+    val colors = MaterialTheme.colorScheme
+    IconButton({ choosing = true }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
+        when (status) {
+            AddStatus.PENDING -> CircularProgressIndicator(Modifier.size(18.dp).semantics {
+                contentDescription = "Adding ${track.name} to ${target?.name}"
+            }, strokeWidth = 2.dp)
+            AddStatus.PRESENT -> SpofifyIcon(SpofifyGlyph.Check, "Added ${track.name} to ${target?.name}", tint = colors.primary)
+            AddStatus.UNCONFIRMED -> SpofifyIcon(SpofifyGlyph.DownloadFailed, "Add unconfirmed", tint = colors.tertiary)
+            else -> SpofifyIcon(SpofifyGlyph.Plus, "Add ${track.name} to playlist",
+                tint = if (online) colors.primary else colors.onSurfaceVariant)
+        }
+    }
+    if (choosing) QuickAddPicker(quick, track, onSent = { sent = it }) { choosing = false }
 }
 
 /** Install immediately before the miniplayer's own focusable click target. */
