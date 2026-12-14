@@ -1,7 +1,6 @@
 package dev.spofify.mobile.core.personal
 
 import dev.spofify.mobile.core.auth.AccountIdentity
-import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.http.FeatureResponse
@@ -9,9 +8,6 @@ import dev.spofify.mobile.core.http.isTransientReadStatus
 import dev.spofify.mobile.core.json.StrictJsonObject
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -25,7 +21,9 @@ interface RulePlaylistApi {
         cursor: String? = null): RulePreview
 }
 
-class RulePlaylistFailure(val code: String, val status: Int) : IOException("Playlist read failed")
+class RulePlaylistFailure(val code: String, val status: Int, val retryAfterMs: Long? = null) : IOException("Playlist read failed") {
+    val temporary get() = isTransientReadStatus(status) || status == 429 && code == "EVALUATION_BUSY"
+}
 
 private const val SOURCES_LIMIT = 100
 private const val PREVIEW_LIMIT = 40
@@ -81,7 +79,8 @@ internal fun decodeRulePreview(raw: JsonObject, revision: Long?, cursor: String?
 
 /** Account-scoped read-only requests. The server admits one preview per listener at a time. */
 class RulePlaylistClient(private val sessions: SessionRepository, private val identity: AccountIdentity) : RulePlaylistApi {
-    private val previews = Mutex()
+    private val sourcesRecovery = PersonalReadRecovery()
+    private val previewRecovery = PersonalReadRecovery()
 
     private suspend fun <T : Any> read(block: suspend (OnlineGrant) -> T): T {
         val grant = sessions.onlineGrant.value?.takeIf { it.identity == identity }
@@ -95,7 +94,9 @@ class RulePlaylistClient(private val sessions: SessionRepository, private val id
         var end = Int.MAX_VALUE
         while (offset < end) {
             val query = listOf("limit" to SOURCES_LIMIT.toString(), "offset" to offset.toString())
-            val raw = request { sessions.get(identity, path + "sources", query, requiredGrant = grant) }
+            val raw = sourcesRecovery.read(grant) {
+                responseBody(sessions.get(identity, path + "sources", query, requiredGrant = grant))
+            }
             val page = wire.decodeFromJsonElement<Choices>(raw)
             require(page.offset == offset && page.limit == SOURCES_LIMIT && page.total >= 0)
             end = minOf(end, page.total)
@@ -120,34 +121,22 @@ class RulePlaylistClient(private val sessions: SessionRepository, private val id
     override suspend fun preview(definition: RuleDefinition, playlistId: String?, revision: Long?,
         cursor: String?): RulePreview = read { grant ->
         val body = previewRequest(definition, playlistId, revision, cursor)
-        previews.withLock {
-            val raw = request { sessions.postJson(identity, path + "preview", body, requiredGrant = grant) }
-            decodeRulePreview(raw, revision, cursor)
+        // Preview is a read-only POST. Release the single-preview slot during backoff.
+        val raw = previewRecovery.read(grant) {
+            responseBody(sessions.postJson(identity, path + "preview", body, requiredGrant = grant))
         }
+        decodeRulePreview(raw, revision, cursor)
     }
 
-    // Only the two read operations above, including the read-only preview POST, may be retried.
-    private suspend fun request(fetch: suspend () -> FeatureResponse): JsonObject {
-        for (attempt in 0..2) {
-            val backoff = if (attempt == 0) 300L else 900L
-            val response = try { fetch() } catch (failure: IOException) {
-                if (attempt == 2 || failure is AuthFailure && !failure.transient) throw failure
-                delay(backoff)
-                continue
-            }
-            if (response.status == 200) {
-                require(response.mediaType?.substringBefore(';')?.trim().equals("application/json", ignoreCase = true))
-                return StrictJsonObject.parse(response.bytes, 2 * 1024 * 1024, maxDepth = 16)
-            }
-            val code = runCatching {
-                val error = StrictJsonObject.parse(response.bytes, 8192, maxDepth = 6).getValue("error").jsonObject
-                error.getValue("code").jsonPrimitive.content.takeIf(errorCode::matches)
-            }.getOrNull() ?: "UNAVAILABLE"
-            val transient = isTransientReadStatus(response.status) || response.status == 429 && code == "EVALUATION_BUSY"
-            val wait = maxOf(response.retryAfterMs ?: 0L, backoff)
-            if (!transient || attempt == 2 || wait > 3000) throw RulePlaylistFailure(code, response.status)
-            delay(wait)
+    private fun responseBody(response: FeatureResponse): JsonObject {
+        if (response.status == 200) {
+            require(response.mediaType?.substringBefore(';')?.trim().equals("application/json", ignoreCase = true))
+            return StrictJsonObject.parse(response.bytes, 2 * 1024 * 1024, maxDepth = 16)
         }
-        error("Unreachable retry state")
+        val code = runCatching {
+            val error = StrictJsonObject.parse(response.bytes, 8192, maxDepth = 6).getValue("error").jsonObject
+            error.getValue("code").jsonPrimitive.content.takeIf(errorCode::matches)
+        }.getOrNull() ?: "UNAVAILABLE"
+        throw RulePlaylistFailure(code, response.status, response.retryAfterMs)
     }
 }

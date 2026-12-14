@@ -45,6 +45,8 @@ import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
+import dev.spofify.mobile.designsystem.LocalActionNotice
+import dev.spofify.mobile.designsystem.MusicNotices
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
 import dev.spofify.mobile.feature.personal.RuleEditorScreen
@@ -53,6 +55,8 @@ import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
 import dev.spofify.mobile.storage.SeekbarPreferences
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private const val PlayerCreditReturnKey = "playerCreditReturn"
 
@@ -103,7 +107,8 @@ internal fun MusicRoot(
     var devices by rememberSaveable { mutableStateOf(false) }
     var actions by remember { mutableStateOf<MusicActionSelection?>(null) }
     val entry by navigation.currentBackStackEntryAsState()
-    var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
+    var actionNotice by remember(player, entry?.id) { mutableStateOf<String?>(null) }
+    val notice: (String?) -> Unit = remember(player, entry?.id) { { text -> actionNotice = text } }
     val search = entry?.destination?.route == MusicTab.SEARCH.route
     val editingRules = entry?.destination?.route in setOf("new-rules", "rules/{id}")
     val ime = WindowInsets.ime
@@ -132,7 +137,6 @@ internal fun MusicRoot(
             if (route != null) {
                 focus.clearFocus()
                 keyboard?.hide()
-                rowPlaybackNotice = null
                 navigation.navigate(route)
             }
         }
@@ -147,7 +151,7 @@ internal fun MusicRoot(
     }
     val playbackState = target?.observeState()
     val rowReadiness = playbackState?.project { it.canLoadTrack to it.onlineReady }?.value
-    val open: (MusicItem) -> Unit = remember(navigate, focus, keyboard, target, rowReadiness) {
+    val open: (MusicItem) -> Unit = remember(navigate, focus, keyboard, target, rowReadiness, notice) {
         { item ->
             focus.clearFocus()
             keyboard?.hide()
@@ -155,9 +159,7 @@ internal fun MusicRoot(
                 play = { target?.playTrack(it) },
                 connectionLost = { target?.lostConnectionSince(rowReadiness?.second == true) == true },
                 openDetails = { navigate(MusicDestination.Detail(item.kind, item.id)) },
-                notice = { text -> rowPlaybackNotice = text?.let { message ->
-                    navigation.currentBackStackEntry?.id?.let { it to message }
-                } })
+                notice = notice)
             else navigate(MusicDestination.Detail(item.kind, item.id))
         }
     }
@@ -227,13 +229,26 @@ internal fun MusicRoot(
     }
     val currentTrack = playbackState?.project { it.currentTrackCue }?.value
     val hasTrack = playbackState?.project { it.queue?.current != null }?.value == true
-    LaunchedEffect(target, source) { devices = false; actions = null; rowPlaybackNotice = null }
+    LaunchedEffect(target, source) { devices = false; actions = null; actionNotice = null }
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
     CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
     Column(Modifier.fillMaxSize()) {
-        PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
-        NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f),
-            enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
+        PlayerConnectionStatus(playbackState?.project { playbackStatus(it.view) }?.value)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            CompositionLocalProvider(LocalActionNotice provides notice) {
+                NavHost(navigation, startDestination = "history", modifier = Modifier.fillMaxSize(),
+                    enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
+            }
+            key(player) {
+                val syncIssue by remember(player) {
+                    player.music.personal.replica.view.map { it.syncIssue }.distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = null)
+                val failure = playbackState?.project { commandFailure(it.view) ?: it.error }?.value
+                MusicNotices(syncIssue = syncIssue.takeUnless { workOffline },
+                    playbackError = failure, action = actionNotice, clearAction = { actionNotice = null },
+                    bottomAnchoredList = search || entry?.destination?.route in setOf("playlists", "playlist/{id}"))
+            }
+        }
         if (!(search || editingRules) || !imeOpen) {
             target?.let {
                 MiniPlayer(it, loader, {
@@ -249,7 +264,7 @@ internal fun MusicRoot(
                 expanded = false
                 pendingPlayerReturn = null
                 actions = null
-                rowPlaybackNotice = null
+                actionNotice = null
                 if (destination == MusicTab.SEARCH) focusIntent++
                 // Never recreate a visible root or lose its scroll position on a second tap.
                 if (destination == tab) {
@@ -319,10 +334,8 @@ internal fun MusicNavigationBar(tab: MusicTab, select: (MusicTab) -> Unit) {
 }
 
 @Composable
-private fun PlayerConnectionStatus(player: AppPlayback?, rowNotice: String?) {
-    val modeNotice = player?.observeState()?.project { playbackNotice(it.view) }?.value
-    val notice = (rowNotice ?: modeNotice).orEmpty()
-    if (notice.isNotEmpty()) {
+private fun PlayerConnectionStatus(notice: String?) {
+    if (!notice.isNullOrEmpty()) {
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = 20.dp, vertical = 5.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             SelectionContainer(Modifier.weight(1f)) {

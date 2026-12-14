@@ -31,6 +31,7 @@ import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.MusicRowGeometry
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
+import dev.spofify.mobile.designsystem.LocalActionNotice
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,21 +61,19 @@ internal fun PlaylistDetailScreen(
     val downloading = music?.trackDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
     val canDownload = music?.canManageDownloads?.collectAsStateWithLifecycle()?.value == true
     var menu by remember(model) { mutableStateOf(false) }
-    var songMenu by remember(model) { mutableStateOf<PlaylistSong?>(null) }
+    var songMenu by remember(model, state.context) { mutableStateOf<PlaylistSong?>(null) }
     var renaming by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
-    // A refusal only describes the playlist, connection, and local inventory seen at that tap.
-    var actionError by remember(model, state.context, state.rows, state.message, summary?.capabilities?.play, state.canRevalidateOnlineRow,
-        player?.gestureContext?.connection, player?.offline, ready, downloaded) { mutableStateOf<String?>(null) }
+    val notice = LocalActionNotice.current
     val send: (() -> Boolean?) -> Unit = { action ->
-        actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
+        notice(if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE)
     }
     val playRow: (PlaylistSong) -> Unit = { row ->
-        actionError = activatePlaylistRow(state, row, playback?.presentation?.forRows(),
+        notice(activatePlaylistRow(state, row, playback?.presentation?.forRows(),
             downloaded = music?.hasDownloadedTrack(row.track.id),
             play = { track, playlist -> playback?.playTrack(track, playlist) == true },
-            openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) })
+            openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) }))
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
         send {
@@ -88,7 +87,12 @@ internal fun PlaylistDetailScreen(
         val watch = model.watch()
         onDispose { watch.close() }
     }
-    LaunchedEffect(state.context, state.rows) { songMenu = null }
+    // Availability changes must not dispose an open Add to playlist draft. Follow the exact row.
+    LaunchedEffect(state.rows) {
+        songMenu = songMenu?.let { selected -> state.rows.firstOrNull {
+            it.identity == selected.identity && it.track.id == selected.track.id
+        } }
+    }
     LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
     BackHandler(onBack = onBack)
 
@@ -108,11 +112,8 @@ internal fun PlaylistDetailScreen(
                 SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary?.name ?: "playlist"}", Modifier.size(24.dp))
             }
         }
-        val refusal = player?.commandError == "unavailable" || player?.commandError == "failed"
-        val failure = playlistPlaybackNotice(state, actionError,
-            if (refusal) PLAYBACK_ACTION_UNAVAILABLE else player?.error)
         Box(Modifier.padding(horizontal = 20.dp)) {
-            PersonalStatus(!state.loaded && failure == null && !state.deleted, failure)
+            PersonalStatus(!state.loaded && state.message == null && !state.deleted, state.message)
         }
         if (state.rows.isNotEmpty() || state.filter.isNotBlank()) PersonalSongFilter(state.filter, model::filter)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -157,34 +158,33 @@ internal fun PlaylistDetailScreen(
     songMenu?.let { row ->
         val downloadAction: Pair<String, () -> Unit>? = when {
             music == null -> null
-            row.track.id in direct -> "Remove download" to { music.removeDownload(row.track.id) { actionError = "Couldn’t remove download." } }
-            canDownload && state.canSaveOnline && row.track.hasAudio && row.track.id !in downloaded -> "Download" to { music.download(row.track, id, row.identity) { actionError = "Couldn’t download this song." } }
+            row.track.id in direct -> "Remove download" to { music.removeDownload(row.track.id) { notice("Couldn’t remove download.") } }
+            canDownload && state.canSaveOnline && row.track.hasAudio && row.track.id !in downloaded -> "Download" to { music.download(row.track, id, row.identity) { notice("Couldn’t download this song.") } }
             else -> null
         }
         val rowDownloaded = music?.let { row.track.id in downloaded }
         PersonalSongActions(api, row.track, loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
             onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onNavigate = onNavigate,
             queueable = canQueuePlaylistRow(state, row, player, rowDownloaded),
-            onRemove = if (state.canEdit && summary?.capabilities?.editEntries == true && row.entryId != null) ({
+            onRemove = if (state.canRemoveEntries && row.entryId != null) ({
                 removing = row
             }) else null, onDismiss = { songMenu = null }, downloadAction = downloadAction, downloading = row.track.id in downloading)
     }
     renaming?.let { original ->
-        PlaylistNameSheet("Edit details", original.name, original.description, onDismiss = { renaming = null }) { name, description ->
-            renaming = null
-            model.rename(name, description)
-        }
+        PlaylistNameSheet("Edit details", original.name, original.description, state.canRename(original),
+            onDismiss = { renaming = null }) { name, description -> model.rename(original, name, description) }
     }
-    if (deleting != null) {
-        PersonalConfirmSheet("Delete playlist?", "This removes the playlist, not the songs.", "Delete", onDismiss = { deleting = null }) {
-            deleting = null
-            model.delete()
+    deleting?.let { original ->
+        PersonalConfirmSheet("Delete playlist?", "This removes the playlist, not the songs.", "Delete",
+            enabled = state.canDelete(original), onDismiss = { deleting = null }) {
+            if (model.delete(original)) deleting = null
         }
     }
     removing?.let { row ->
-        PersonalConfirmSheet("Remove this entry?", "Other occurrences and music files are unchanged.", "Remove", onDismiss = { removing = null }) {
-            removing = null
-            model.remove(row)
+        PersonalConfirmSheet("Remove this entry?", "Other occurrences and music files are unchanged.", "Remove",
+            enabled = state.canRemoveEntries && state.rows.any { it.entryId == row.entryId && it.track.id == row.track.id },
+            onDismiss = { removing = null }) {
+            if (model.remove(row)) removing = null
         }
     }
 }

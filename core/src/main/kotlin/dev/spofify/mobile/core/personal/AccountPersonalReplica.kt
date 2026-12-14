@@ -97,6 +97,8 @@ data class PersonalCacheSnapshot(
     val historyReset: Long = 0,
 )
 
+enum class PersonalSyncIssue { RETRYING, UNAVAILABLE }
+
 data class PersonalReplicaView(
     val connected: Boolean = false,
     val playlists: List<PersonalPlaylistSummary> = emptyList(),
@@ -108,10 +110,13 @@ data class PersonalReplicaView(
     val listsComplete: Boolean = false,
     val deletedPlaylists: Set<String> = emptySet(),
     val sharedPlayablePlaylistIds: Set<String> = emptySet(),
-    val personalUnavailable: Boolean = false,
+    val syncIssue: PersonalSyncIssue? = null,
+    val failedDetails: Set<String> = emptySet(),
     val revalidatableManualPlaylistIds: Set<String> = emptySet(),
     val definitions: Map<String, RuleDefinition> = emptyMap(),
-)
+) {
+    val personalUnavailable get() = syncIssue != null
+}
 
 /** Player-looper reducer. Only complete scoped reads replace accepted rows; versions fence
  * transfers against intervening confirmed changes. Recent deltas target the sole server window. */
@@ -121,7 +126,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     private val durable = MutableStateFlow(PersonalCacheSnapshot())
     val snapshots = durable.asStateFlow()
     private var connected = false
-    private var unavailable = false
+    private var syncIssue: PersonalSyncIssue? = null
+    private val failedDetails = mutableSetOf<String>()
     private var confirmed = emptySet<String>()
     private var online = false
     private var ready = false
@@ -141,6 +147,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     fun version(id: String) = versions[id] ?: 0L
     private fun changed(id: String) {
         versions[id] = version(id) + 1
+        failedDetails.remove(id)
         definitions.remove(id)
     }
 
@@ -152,14 +159,22 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         publish(durable.value)
     }
 
-    fun disconnected() = withdrawPersonalAuthority(unavailable = false)
+    fun disconnected() {
+        failedDetails.clear()
+        withdrawPersonalAuthority(null)
+    }
 
     /** Keep saved rows for local reading, but retire all live commands and pulls. */
-    fun receiveUnavailable() = withdrawPersonalAuthority(unavailable = true)
+    fun receiveUnavailable(issue: PersonalSyncIssue = PersonalSyncIssue.RETRYING) = withdrawPersonalAuthority(issue)
 
-    private fun withdrawPersonalAuthority(unavailable: Boolean) {
+    /** Invalid parts cannot be repaired by reading the same representation again. */
+    fun detailFailed(id: String) {
+        if (confirmsPlaylist(id) && failedDetails.add(id)) publish(durable.value)
+    }
+
+    private fun withdrawPersonalAuthority(issue: PersonalSyncIssue?) {
         connected = false
-        this.unavailable = unavailable
+        syncIssue = issue
         confirmed = emptySet()
         definitions.clear()
         publish(durable.value)
@@ -192,7 +207,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     }
 
     private fun canRevalidateManualRows(data: PersonalCacheSnapshot, summary: PersonalPlaylistSummary) =
-        online && ready && !connected && !unavailable && summary.kind == PersonalPlaylistKind.MANUAL &&
+        online && ready && !connected && syncIssue == null && summary.kind == PersonalPlaylistKind.MANUAL &&
             summary.capabilities.play && summary.id !in data.deletedPlaylists && summary.id in data.details
 
     private fun sharedPlayable(summary: PersonalPlaylistSummary, detail: ReplicaPlaylist?): Boolean =
@@ -201,14 +216,15 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
 
     /** Temporary evaluation failures may retain continuity rows; invalid rules may not. */
     fun replaceDetail(version: Long, summary: PersonalPlaylistSummary, rows: List<PersonalManualEntry>,
-        definition: JsonObject? = null) {
+        definition: JsonObject? = null): Boolean {
         val id = summary.id
-        if (!confirmsPlaylist(id) || version != version(id)) return
+        if (!confirmsPlaylist(id) || version != version(id)) return false
         val data = durable.value
-        val prior = data.playlists.firstOrNull { it.id == id } ?: return
-        if (summary.revision < prior.revision || summary.kind != prior.kind) return
-        val projection = summary.projection() ?: return
-        if (rows.size.toLong() != (summary.trackCount ?: 0L)) return
+        val prior = data.playlists.firstOrNull { it.id == id } ?: return false
+        if (summary.revision < prior.revision || summary.kind != prior.kind) return false
+        val projection = summary.projection() ?: return false
+        if (rows.size.toLong() != (summary.trackCount ?: 0L)) return false
+        failedDetails.remove(id)
         definitions.remove(id)
         if (summary.kind == PersonalPlaylistKind.DERIVED && !summary.invalidRecipe && definition != null) {
             readRuleDefinition(definition)?.let { definitions[id] = it }
@@ -221,6 +237,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         }
         publish(data.copy(playlists = replace(data.playlists, summary), details =
             if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
+        return true
     }
 
     fun offlineMembershipUnavailable() {
@@ -279,7 +296,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         invalidated.forEach(::changed)
         confirmed = ids.keys
         connected = true
-        unavailable = false
+        syncIssue = null
         val now = clock.millis()
         publish(mergeServerHistory(data, snap.recent).copy(
             playlists = snap.playlists,
@@ -374,7 +391,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         }
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
-            data.listsComplete, data.deletedPlaylists, shared - saved.keys, personalUnavailable = unavailable,
+            data.listsComplete, data.deletedPlaylists, shared - saved.keys, syncIssue = syncIssue, failedDetails = failedDetails.toSet(),
             revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap())
     }
 

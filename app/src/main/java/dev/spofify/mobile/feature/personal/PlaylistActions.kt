@@ -110,16 +110,14 @@ internal fun PlaylistSummaryActions(
     when {
         editing != null -> {
             val original = requireNotNull(editing)
-            PlaylistNameSheet("Edit details", original.name, original.description, onDismiss = { editing = null }) { name, description ->
-                editing = null
-                model.rename(name, description)
-            }
+            PlaylistNameSheet("Edit details", original.name, original.description, state.canRename(original),
+                onDismiss = { editing = null }) { name, description -> model.rename(original, name, description) }
         }
         deleting != null -> {
+            val original = requireNotNull(deleting)
             PersonalConfirmSheet("Delete playlist?", "This removes the playlist, not the songs.", "Delete",
-                onDismiss = { deleting = null }) {
-                deleting = null
-                model.delete()
+                enabled = state.canDelete(original), onDismiss = { deleting = null }) {
+                if (model.delete(original)) deleting = null
             }
         }
         else -> PlaylistCollectionSheet(if (state.summary == null) state.copy(summary = summary) else state, playable, music,

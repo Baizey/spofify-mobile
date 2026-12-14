@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.personal.PersonalUpdate
 import org.junit.Assert.*
@@ -434,6 +436,32 @@ class AccountChannelTest {
         assertEquals(listOf("newer"), f.audio.starts.map { it.trackId })
         assertEquals("newer", f.view.current?.id) // Recovered socket preserves only the existing local visit.
         assertTrue(f.view.isolatedOutput)
+    }
+
+    @Test fun personalReadStartsOncePerValidatedBindingEvenWithoutAPersonalFrame() = runTest {
+        val f = Fixture(this)
+        val grant = OnlineGrant(AccountIdentity("https://example.test", "id", "listener", 1), 1)
+        val ready = mutableListOf<OnlineGrant>()
+        val listener = f.channel.onPersonal(onReady = { ready += it }) { _, _ -> }
+        f.channel.connect("Phone", "self", grant)
+        runCurrent()
+        assertTrue(ready.isEmpty())
+        f.snapshot()
+        assertEquals(listOf(grant), ready)
+        val late = mutableListOf<OnlineGrant>()
+        f.channel.onPersonal(onReady = { late += it }) { _, _ -> }
+        assertEquals(listOf(grant), late)
+        f.channel.syncPersonal()
+        f.snapshot()
+        assertEquals(listOf(grant), ready)
+        listener.close()
+        f.disconnect()
+        assertFalse(f.channel.syncPersonal(afterTimeout = true))
+        f.channel.connect("Phone", "self", grant)
+        runCurrent()
+        f.snapshot(connection = "socket-2")
+        assertEquals(listOf(grant), ready)
+        assertEquals(listOf(grant, grant), late)
     }
 
     @Test fun personalUnavailableDoesNotDisconnectOrStopCatalogCommands() = runTest {
@@ -1164,6 +1192,60 @@ class AccountChannelTest {
         assertEquals(successor.toOccurrence, f.view.snapshot?.state?.occurrence?.eventId)
     }
 
+    @Test fun timedOutPersonalReadSendsOnlySyncAndLateEchoesKeepTheNativeAdvance() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.channel.syncPersonal())
+        advanceTimeBy(20_000); runCurrent()
+        assertTrue(f.channel.syncPersonal(afterTimeout = true))
+        assertTrue(f.channel.syncPersonal())
+        assertEquals(2, f.socket.sent.count { it.kind == "sync" })
+        assertFalse(f.socket.sent.any { it.kind == "personal" || it.kind == "command" })
+        f.audio.eof(42.0); runCurrent()
+        f.snapshot()
+        // A's reply releases coalescing. A new read C must not forget the pending echo B.
+        assertTrue(f.channel.syncPersonal())
+        assertEquals(3, f.socket.sent.count { it.kind == "sync" })
+        f.snapshot()
+        f.snapshot()
+        assertEquals(2L, f.view.current?.key)
+        assertEquals(2, f.audio.starts.size)
+        assertEquals(1, f.opens)
+        assertTrue(f.channel.syncPersonal())
+        assertEquals(4, f.socket.sent.count { it.kind == "sync" })
+    }
+
+    @Test fun changedFirstSyncReplyStillProtectsALaterEchoDuringNativeAdvance() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.channel.syncPersonal())
+        assertTrue(f.channel.syncPersonal(afterTimeout = true))
+        f.snapshot(revision = 2)
+        f.audio.eof(42.0); runCurrent()
+        assertEquals(2L, f.view.current?.key)
+        val starts = f.audio.starts.size
+        f.snapshot(revision = 2)
+        assertEquals(2L, f.view.current?.key)
+        assertEquals(starts, f.audio.starts.size)
+        assertEquals(1, f.opens)
+    }
+
+    @Test fun personalAndPlaybackRepairEchoesCannotRollBackANativeAdvance() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        assertTrue(f.channel.syncPersonal())
+        f.delta(3, AccountDelta(repeat = "all"))
+        assertEquals(2, f.socket.sent.count { it.kind == "sync" })
+        f.snapshot(revision = 3)
+        f.audio.eof(42.0); runCurrent()
+        assertEquals(2L, f.view.current?.key)
+        val starts = f.audio.starts.size
+        f.snapshot(revision = 3)
+        assertEquals(2L, f.view.current?.key)
+        assertEquals(starts, f.audio.starts.size)
+        assertEquals(1, f.opens)
+    }
+
     @Test fun offerCannotStartAudioAndRefusedStartLeavesTargetSelected() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot(owner = "other")
@@ -1310,6 +1392,7 @@ class AccountChannelTest {
         val oldSocket = f.socket
         f.delta(3, AccountDelta(repeat = "all"))
         advanceTimeBy(4_000); runCurrent()
+        assertTrue(f.channel.syncPersonal(afterTimeout = true))
         f.delta(4, AccountDelta(repeat = "one")) // Repeat gaps do not renew the repair deadline.
         f.snapshot(owner = "other", revision = 3) // Valid wire snapshot, but below the known watermark.
         assertEquals(1, oldSocket.sent.count { it.kind == "sync" })

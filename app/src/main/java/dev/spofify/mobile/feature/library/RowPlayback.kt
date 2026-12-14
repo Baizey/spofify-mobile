@@ -14,15 +14,13 @@ internal data class RowPlayback(
     val gestureContext: PlaybackGestureContext,
     val stateVersion: Long?,
     val isolatedOutput: Boolean,
-    val error: String?,
-    val commandError: String?,
 ) {
     val offline get() = gestureContext.offline
     val requiresDownloadedRecording get() = offline || isolatedOutput
 }
 
 internal fun PlayerPresentation.forRows() = RowPlayback(
-    canLoadTrack, onlineReady, gestureContext, view.snapshot?.stateVersion, view.isolatedOutput, error, view.error,
+    canLoadTrack, onlineReady, gestureContext, view.snapshot?.stateVersion, view.isolatedOutput,
 )
 
 @Composable

@@ -69,11 +69,6 @@ class PlaylistRowActionsTest {
             play = { _, _ -> error("Unexpected play") }, openDetails = { error("Unexpected fallback") }))
     }
 
-    @Test fun recentPlayRefusalIsVisibleOverTheRetainedPlaylistStatus() {
-        assertEquals(PLAYBACK_ACTION_UNAVAILABLE, playlistPlaybackNotice(
-            state.copy(message = "Account library unavailable."), PLAYBACK_ACTION_UNAVAILABLE, null))
-    }
-
     @Test fun loadingLocalIndexCannotEstablishAnOfflineMiss() {
         val loading = PlayerPresentation(PlaybackView(offline = true, localOutput = true), localIndexReady = false).forRows()
         val unprojected = selected.copy(track = track.copy(hasAudio = false))

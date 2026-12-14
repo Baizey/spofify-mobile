@@ -84,7 +84,8 @@ internal fun RuleEditorScreen(
     val status = when {
         model.problem != null -> model.problem
         model.stale -> "The playlist changed. Reopen it for the latest rules."
-        !online -> "Connect to preview and save."
+        snapshot.syncIssue == PersonalSyncIssue.UNAVAILABLE || id in snapshot.failedDetails -> "Playlist rules unavailable."
+        !online && !snapshot.personalUnavailable -> "Connect to preview and save."
         else -> null
     }
     val blocked = model.stale || model.saving
@@ -95,7 +96,8 @@ internal fun RuleEditorScreen(
             Text(if (id == null) "New rule playlist" else model.name, Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Button({ model.save() }, Modifier.padding(start = 4.dp, end = 6.dp), shape = SpofifySurfaces.control,
-                enabled = model.canSave && rules != null && preview.total != null && preview.error == null,
+                enabled = model.canSave && (id == null || id in snapshot.definitions) &&
+                    rules != null && preview.total != null && preview.error == null,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Text(if (model.saving) "Saving…" else "Save")
             }

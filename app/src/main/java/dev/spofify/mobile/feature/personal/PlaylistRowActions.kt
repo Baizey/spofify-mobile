@@ -5,10 +5,6 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.RowPlayback
 
-internal fun playlistPlaybackNotice(state: PlaylistDetailState, action: String?, player: String?): String? =
-    if (state.summary?.invalidRecipe == true) state.message ?: action ?: player
-    else action ?: state.message ?: player
-
 private fun playlistRowFailure(state: PlaylistDetailState, row: PlaylistSong, player: RowPlayback, downloaded: Boolean?): String? {
     if (state.deleted || state.context == null) return PLAYBACK_ACTION_UNAVAILABLE
     if (state.summary?.capabilities?.play != true && !(player.onlineReady && state.canRevalidateOnlineRow))

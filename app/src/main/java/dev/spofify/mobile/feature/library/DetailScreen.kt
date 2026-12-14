@@ -46,6 +46,7 @@ import dev.spofify.mobile.designsystem.SheetHeading
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.SpofifySheet
+import dev.spofify.mobile.designsystem.LocalActionNotice
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,20 +65,20 @@ internal fun DetailScreen(
     val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     var menuItem by remember(model) { mutableStateOf<MusicItem?>(null) }
-    var actionError by remember(model) { mutableStateOf<String?>(null) }
+    val notice = LocalActionNotice.current
     val item = state.item
     val context = item?.collectionContext(state.revision)
     val send: (() -> Boolean?) -> Unit = { action ->
-        actionError = if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE
+        notice(if (action() == true) null else PLAYBACK_ACTION_UNAVAILABLE)
     }
     val playRow: (MusicItem) -> Unit = { row ->
         when {
             playback == null -> onOpen(row)
-            !row.hasAudio -> actionError = "Audio unavailable for this song."
+            !row.hasAudio -> notice("Audio unavailable for this song.")
             !ready -> onOpen(row)
             // The server selects/rotates the complete album, not a local page or subset.
             else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context) },
-                openDetails = null, notice = { actionError = it },
+                openDetails = null, notice = notice,
                 connectionLost = { playback.lostConnectionSince(player?.onlineReady == true) })
         }
     }
@@ -99,7 +100,6 @@ internal fun DetailScreen(
                 Column {
                     DetailHeading(item, loader, onNavigate)
                     DetailControls(item, ready && item.canPlay(), playCollection, { menuItem = item })
-                    DetailActionError(actionError)
                     DetailTopTracks(state.rankMode, model::toggleRankMode)
                     if (state.rankMode == DetailRankMode.PERSONAL && music != null) {
                         ArtistPlays(item.id, music, workOffline, loader, onNavigate, playback)
@@ -116,7 +116,6 @@ internal fun DetailScreen(
                     Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
                         DetailHeading(item, loader, onNavigate)
                         DetailControls(item, ready && item.canPlay(), playCollection, { menuItem = item })
-                        DetailActionError(actionError)
                     }
                 }
                 if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId)?.let { album ->
@@ -291,13 +290,12 @@ private fun ArtistPlays(
         val access = HistoryTrackAccess(workOffline, verified)
         val player = playback?.observeRows()
         val ids = remember(result) { result.items.map { it.id } }
-        var notice by remember(playback, result, access) { mutableStateOf<String?>(null) }
-        DetailActionError(notice)
+        val notice = LocalActionNotice.current
         val largeText = LocalDensity.current.fontScale > 1.3f
         result.items.forEach { row ->
             key(row.id) {
                 RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player,
-                    largeText, rowGutter = 0, notice = { notice = it })
+                    largeText, rowGutter = 0, notice = notice)
             }
         }
     }
@@ -307,13 +305,6 @@ private fun ArtistPlays(
 private fun RankStatus(message: String) {
     Text(message, Modifier.padding(vertical = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.25.sp))
-}
-
-@Composable
-private fun DetailActionError(error: String?) {
-    if (error != null) Text(error, Modifier.padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
