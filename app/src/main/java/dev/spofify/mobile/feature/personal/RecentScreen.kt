@@ -25,6 +25,7 @@ import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.library.MusicRowGeometry
+import dev.spofify.mobile.designsystem.LocalActionNotice
 
 /** History's Recent list: latest occurrence of each recording. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -42,17 +43,17 @@ internal fun RecentScreen(
     val state by model.state.collectAsStateWithLifecycle()
     val player = playback?.observeRows()
     var menu by remember(model, state.items) { mutableStateOf<PersonalHistoryEntry?>(null) }
-    var actionError by remember(model) { mutableStateOf<String?>(null) }
+    val notice = LocalActionNotice.current
     val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
     val play: (PersonalHistoryEntry) -> Unit = { entry ->
         playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
-            notice = { actionError = it }, access = access, shownPlayer = player)
+            notice = notice, access = access, shownPlayer = player)
     }
     fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
         if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation?.forRows())) {
-            actionError = if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next) == true) null
-                else PLAYBACK_ACTION_UNAVAILABLE
+            notice(if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next) == true) null
+                else PLAYBACK_ACTION_UNAVAILABLE)
         }
     }
     LifecycleResumeEffect(model) {
@@ -61,8 +62,7 @@ internal fun RecentScreen(
     }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
-            val error = state.error ?: actionError ?: player?.error
-            PersonalStatus(state.items == null && error == null, error)
+            PersonalStatus(state.items == null && state.error == null, state.error)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.items?.isEmpty() == true && state.error == null) {

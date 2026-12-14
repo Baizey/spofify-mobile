@@ -64,10 +64,17 @@ internal class AccountPersonalSource(
     val calendarHistory = CalendarHistorySource(identity, sessions, io = io)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
-    private val transfers = mutableMapOf<String, PlaylistTransfer>()
+    private class PendingPart(val transfer: PlaylistTransfer, val deadline: Job)
+    private val transfers = mutableMapOf<String, PendingPart>()
+    private val abandoned = mutableSetOf<String>()
     private val failedUntil = mutableMapOf<String, Long>()
-    private var waitingForAccount = false
-    private var nextAccountReadAt = 0L
+    private val deferredReads = mutableMapOf<String, Job>()
+    private var snapshotDeadline: Job? = null
+    private var retry: Job? = null
+    private var retryDelayMs = 0L
+    private val waitingForAccount get() = snapshotDeadline != null || retry != null
+    // The socket may still request a fresh snapshot after the personal data became unavailable.
+    // Only a validated snapshot enables commands on this binding.
     private var connectionGrant: OnlineGrant? = null
     private var channel: AccountChannel? = null
     private var subscription: AutoCloseable? = null
@@ -128,15 +135,17 @@ internal class AccountPersonalSource(
         subscription?.close()
         disconnect()
         channel = next
-        subscription = next?.onPersonal { wire, owner ->
+        subscription = next?.onPersonal(onReady = { owner ->
+            if (channel === next && owner.identity == identity) sessions.publishIfCurrent(owner) {
+                connectionGrant = owner
+                awaitSnapshot(owner)
+            }
+        }) { wire, owner ->
             if (channel !== next || !sessions.isCurrent(identity)) return@onPersonal
             if (wire == null) disconnect()
-            else if (owner?.identity == identity) {
+            else if (owner != null && connectionGrant === owner) {
                 val update = runCatching { codec.decodeFromJsonElement(PersonalUpdate.serializer(), wire) }.getOrNull()
-                if (update != null) receive(owner, update)
-                else if ("snapshot" in wire && connectionGrant === owner) {
-                    sessions.publishIfCurrent(owner) { waitingForAccount = false }
-                }
+                receive(owner, update)
             }
         }
     }
@@ -144,39 +153,79 @@ internal class AccountPersonalSource(
     private fun disconnect() {
         connectionGrant = null
         connectionEpoch++
-        waitingForAccount = false
-        // Preserve the cooldown for interrupted scoped reads on a later binding.
-        val until = monotonicMs() + READ_COOLDOWN_MS
-        transfers.keys.forEach { failedUntil[it] = until }
-        transfers.clear()
+        stopAccountTimers()
+        retryDelayMs = 0L
+        cancelTransfers()
         replica.disconnected()
     }
 
-    private fun receive(owner: OnlineGrant, update: PersonalUpdate) {
+    private fun stopAccountTimers() {
+        snapshotDeadline?.cancel()
+        snapshotDeadline = null
+        retry?.cancel()
+        retry = null
+    }
+
+    private fun cancelTransfers() {
+        transfers.values.forEach { it.deadline.cancel() }
+        transfers.clear()
+        abandoned.clear()
+        deferredReads.values.forEach { it.cancel() }
+        deferredReads.clear()
+    }
+
+    private fun later(owner: OnlineGrant, ms: Long, action: () -> Unit): Job {
+        val epoch = connectionEpoch
+        return scope.launch {
+            delay(ms)
+            if (epoch == connectionEpoch) sessions.publishIfCurrent(owner, action)
+        }
+    }
+
+    private fun awaitSnapshot(owner: OnlineGrant) {
+        snapshotDeadline?.cancel()
+        snapshotDeadline = later(owner, READ_TIMEOUT_MS) { recover(afterTimeout = true) }
+    }
+
+    private fun recover(afterTimeout: Boolean = false) {
+        val owner = connectionGrant ?: return
+        if (retry != null) return // Further failure frames must not postpone a scheduled repair.
+        snapshotDeadline?.cancel()
+        snapshotDeadline = null
+        retryDelayMs = nextRecoveryDelayMs(retryDelayMs)
+        retry = later(owner, retryDelayMs) {
+            retry = null
+            requestAccount(repair = true, afterTimeout = afterTimeout)
+        }
+        // Scoped reads have no request ID. Wait for a full snapshot on the server's ordered
+        // personal queue before restarting current watches. Never replay a mutation.
+        cancelTransfers()
+        replica.receiveUnavailable()
+    }
+
+    private fun receive(owner: OnlineGrant, update: PersonalUpdate?) {
         val epoch = connectionEpoch
         afterRestore {
             if (epoch != connectionEpoch) return@afterRestore
             sessions.publishIfCurrent(owner) {
+                if (update == null || update.unavailable != null) {
+                    recover()
+                    return@publishIfCurrent
+                }
                 val snapshot = update.snapshot
-                if (update.unavailable != null) {
-                    // A terminal personal status, not a playback disconnect and
-                    // not an empty snapshot. No writes or reads are replayed.
-                    connectionGrant = null
-                    waitingForAccount = false
-                    transfers.clear()
-                    replica.receiveUnavailable()
-                } else if (snapshot != null) {
-                    waitingForAccount = false
+                if (snapshot != null) {
                     val watchedVersions = watching.keys.associateWith(replica::version)
-                    try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) { return@publishIfCurrent }
+                    try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) {
+                        recover()
+                        return@publishIfCurrent
+                    }
+                    stopAccountTimers()
                     recentHistory.historyChanged()
-                    nextAccountReadAt = 0L
-                    connectionGrant = owner
                     for ((id, version) in watchedVersions) {
                         if (replica.version(id) != version) failedUntil.remove(id)
                         requestDetail(id)
                     }
-                } else if (connectionGrant === owner) {
+                } else if (replica.view.value.connected) {
                     update.change?.let { change ->
                         try {
                             val before = replica.snapshots.value
@@ -195,12 +244,17 @@ internal class AccountPersonalSource(
                         takeCurrentTransfer(reply.playlistId)?.let { replica.receiveMissing(reply.playlistId, it.version) }
                     }
                 }
+                // A healthy list can still lead to a failing watched playlist. Do not restart
+                // at the shortest delay until the whole recovery has settled.
+                if (!waitingForAccount && transfers.isEmpty()) retryDelayMs = 0L
             }
         }
     }
 
     private fun takeCurrentTransfer(id: String): PlaylistTransfer? {
-        val transfer = transfers.remove(id) ?: return null
+        val pending = transfers.remove(id) ?: return null
+        pending.deadline.cancel()
+        val transfer = pending.transfer
         if (transfer.version == replica.version(id) && replica.confirmsPlaylist(id)) return transfer
         // Consume the obsolete reply before starting again: the wire has no request ID.
         requestDetail(id)
@@ -211,13 +265,16 @@ internal class AccountPersonalSource(
         val id = part.summary.id
         val transfer = takeCurrentTransfer(id) ?: return
         val rows = try { transfer.accept(part) } catch (_: IllegalArgumentException) {
-            failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
+            // Restart once from offset zero. A repeatedly invalid representation must wait
+            // for a changed revision instead of polling or replacing the last good rows.
+            if (failedUntil.put(id, monotonicMs() + READ_COOLDOWN_MS) == null) requestDetail(id)
             return
         }
         if (rows != null) {
             replica.replaceDetail(transfer.version, part.summary, rows, part.definition)
             // An unchanged non-ready result is not permission to loop on screen re-entry.
             if (replica.detailStale(id) || replica.needsRuleDefinition(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
+            else failedUntil.remove(id)
         } else if (id in watching) sendTransfer(transfer)
     }
 
@@ -234,8 +291,12 @@ internal class AccountPersonalSource(
 
     private fun send(intent: PersonalIntent): Boolean {
         val owner = connectionGrant ?: return false
+        if (!replica.view.value.connected) return false
         var sent = false
-        sessions.publishIfCurrent(owner) { sent = channel?.sendPersonal(codec.encodeToJsonElement(intent) as JsonObject) == true }
+        sessions.publishIfCurrent(owner) {
+            sent = channel?.sendPersonal(codec.encodeToJsonElement(intent) as JsonObject) == true
+            if (!sent) recover()
+        }
         return sent
     }
 
@@ -246,12 +307,12 @@ internal class AccountPersonalSource(
 
     override fun refreshAccount() = requestAccount(repair = false)
 
-    private fun requestAccount(repair: Boolean) {
-        val owner = connectionGrant ?: return // Opening the account socket already sends a snapshot.
-        if (waitingForAccount || monotonicMs() < nextAccountReadAt || !repair && !replica.accountStale()) return
+    private fun requestAccount(repair: Boolean, afterTimeout: Boolean = false) {
+        val owner = connectionGrant ?: return
+        if (waitingForAccount || !repair && !replica.accountStale()) return
         sessions.publishIfCurrent(owner) {
-            waitingForAccount = channel?.syncPersonal() == true
-            if (waitingForAccount) nextAccountReadAt = monotonicMs() + READ_COOLDOWN_MS
+            if (channel?.syncPersonal(afterTimeout = afterTimeout) == true) awaitSnapshot(owner)
+            else recover()
         }
     }
 
@@ -261,19 +322,49 @@ internal class AccountPersonalSource(
         requestDetail(id)
         return AutoCloseable {
             val count = watching[id] ?: return@AutoCloseable
-            if (count == 1) watching.remove(id) else watching[id] = count - 1
+            if (count == 1) {
+                watching.remove(id)
+                deferredReads.remove(id)?.cancel()
+            } else watching[id] = count - 1
         }
     }
 
     private fun requestDetail(id: String) {
         if (waitingForAccount || id !in watching || id in transfers || !replica.confirmsPlaylist(id)) return
         if (!replica.detailStale(id) && !replica.needsRuleDefinition(id)) return
-        if (failedUntil[id]?.let { monotonicMs() < it } == true) return
-        if (connectionGrant != null) sendTransfer(PlaylistTransfer(id, replica.version(id)))
+        val owner = connectionGrant ?: return
+        // A late "missing" reply is indistinguishable from one for a new request.
+        // Only pay for an ordered snapshot if the abandoned read is needed again.
+        if (abandoned.remove(id)) {
+            requestAccount(repair = true)
+            return
+        }
+        val remaining = (failedUntil[id] ?: 0L) - monotonicMs()
+        if (remaining > 0) {
+            deferredReads.getOrPut(id) {
+                later(owner, remaining) {
+                    deferredReads.remove(id)
+                    requestDetail(id)
+                }
+            }
+            return
+        }
+        deferredReads.remove(id)?.cancel()
+        sendTransfer(PlaylistTransfer(id, replica.version(id)))
     }
 
     private fun sendTransfer(transfer: PlaylistTransfer) {
-        if (send(transfer.command())) transfers[transfer.id] = transfer
+        val owner = connectionGrant ?: return
+        if (send(transfer.command())) {
+            val id = transfer.id
+            transfers[id] = PendingPart(transfer, later(owner, READ_TIMEOUT_MS) {
+                if (id in watching && replica.confirmsPlaylist(id)) recover()
+                else {
+                    transfers.remove(id)
+                    abandoned += id
+                }
+            })
+        }
     }
 
     suspend fun persistPlaylistForDownload(id: String, occurrenceId: String, trackId: String, owner: OnlineGrant) {
@@ -318,3 +409,4 @@ internal class AccountPersonalSource(
 }
 
 private const val READ_COOLDOWN_MS = 30_000L
+private const val READ_TIMEOUT_MS = 20_000L // Server personal jobs have a 15-second deadline.

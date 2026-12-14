@@ -65,6 +65,7 @@ class AccountChannel(
     private val handledExecutions = linkedSetOf<String>()
     private fun nativeAhead() = advancing != null || transportCommit != null
     private var personalSync = false
+    private var personalEchoes = 0
     private var sequence = 0L
     private var commandCounter = 0L
     private var established = 0L
@@ -90,7 +91,8 @@ class AccountChannel(
     private var startInterruptedOutput = false
     private val settlements = ArrayList<AccountSettlement>()
     private var error: String? = null
-    private val listeners = mutableSetOf<(JsonObject?, OnlineGrant?) -> Unit>()
+    private class PersonalListener(val ready: (OnlineGrant) -> Unit, val update: (JsonObject?, OnlineGrant?) -> Unit)
+    private val listeners = mutableSetOf<PersonalListener>()
     private val history = PlaybackHistory(clock, recordPlay)
     private fun sampleHistory(facts: AudioFacts) {
         val q = engine.state.value
@@ -140,18 +142,28 @@ class AccountChannel(
         }
     }
 
-    fun onPersonal(fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable {
-        listeners += fn
-        return AutoCloseable { listeners -= fn }
+    fun onPersonal(fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable = onPersonal({}, fn)
+
+    /** Start the initial personal read deadline even if its reply never arrives. */
+    fun onPersonal(onReady: (OnlineGrant) -> Unit, fn: (JsonObject?, OnlineGrant?) -> Unit): AutoCloseable {
+        val listener = PersonalListener(onReady, fn)
+        listeners += listener
+        if (hasOpenPlaybackConnection && current()) socketGrant?.let(onReady)
+        return AutoCloseable { listeners -= listener }
     }
     val hasOpenPlaybackConnection: Boolean get() = online && socket?.isOpen == true
 
     fun sendPersonal(command: JsonObject) = online && send(fields("type" to "personal", "command" to command))
-    fun syncPersonal(): Boolean {
-        if (!online) return false
-        if (desynced || personalSync) return true // Playback repair also sends a personal snapshot.
-        personalSync = send(fields("type" to "sync"))
-        return personalSync
+    fun syncPersonal(afterTimeout: Boolean = false): Boolean {
+        if (!hasOpenPlaybackConnection || !current()) return false
+        // Playback repair has its own deadline and also sends a personal snapshot.
+        if (desynced || personalSync && !afterTimeout) return true
+        if (!send(fields("type" to "sync"))) return false
+        // A timed-out read can still echo the unchanged player alongside its replacement.
+        // Count both for playback, but let the first reply release read coalescing.
+        personalEchoes = if (personalSync) personalEchoes + 1 else 1
+        personalSync = true
+        return true
     }
     /** Map the unchanged native token to its published occurrence, never to a speculative one. */
     fun confirmedAudioEvent(binding: AudioBinding): String? =
@@ -301,6 +313,9 @@ class AccountChannel(
                             if (initial) {
                                 initial = false
                                 handshake.cancel()
+                                if (personalGrant != null && live === socket && hasOpenPlaybackConnection && current()) {
+                                    listeners.toList().forEach { it.ready(personalGrant) }
+                                }
                                 pulser = launch {
                                     while (isActive && life == attempt && current()) {
                                         pulse()
@@ -319,7 +334,7 @@ class AccountChannel(
                         "offer" -> if (frame.long("generation") == owner.generation && online && !desynced)
                             send(fields("type" to "accept", "id" to frame.string("id"), "generation" to owner.generation))
                         "pong" -> { sampleClock.accept(frame.long("clientTimeMs"), frame.long("serverTimeMs")); publish() }
-                        "personal" -> listeners.toList().forEach { it(frame.getValue("update").jsonObject, personalGrant) }
+                        "personal" -> listeners.toList().forEach { it.update(frame.getValue("update").jsonObject, personalGrant) }
                         else -> error("Unknown account frame")
                     }
                 }
@@ -354,6 +369,7 @@ class AccountChannel(
         orderedTrackPlay = false
         socketGrant = null
         personalSync = false
+        personalEchoes = 0
         val fallback = if (!replaced && !retainedLocal && online && !isOwner()) {
             // One queue per account: a controller keeps the latest confirmed shared
             // traversal, never its old isolated queue or an optimistic prediction.
@@ -381,7 +397,7 @@ class AccountChannel(
         connection = PlaybackConnectionState.DISCONNECTED
         fallback?.let { engine.adopt(it, execute = false) }
         publish()
-        listeners.toList().forEach { it(null, null) }
+        listeners.toList().forEach { it.update(null, null) }
     }
 
     private fun snapshot(m: JsonObject, initial: Boolean) {
@@ -427,9 +443,10 @@ class AccountChannel(
         val previouslyOwner = isOwner()
         val old = confirmed
         val generationChanged = nextSession != sessionId || nextOwner.generation != owner.generation
-        val routineSync = personalSync && openingClaim == null && !desynced && previouslyOnline && !generationChanged &&
+        val routineSync = personalEchoes > 0 && openingClaim == null && !desynced && previouslyOnline && !generationChanged &&
             nextRevision == revision && next == old && nextOwner == owner && bindingId == connectionId
         personalSync = false
+        personalEchoes = if (routineSync) personalEchoes - 1 else 0
         orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
         if (initial) engine.cancelOrderedPlay()
         if (routineSync) {
@@ -1220,7 +1237,7 @@ class AccountChannel(
         engine.retire()
         nativeView.cancel()
         ticker.cancel()
-        listeners.toList().forEach { it(null, null) }
+        listeners.toList().forEach { it.update(null, null) }
         listeners.clear()
         syncRepair = null
         witnessedGeneration = 0L
