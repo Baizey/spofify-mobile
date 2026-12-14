@@ -63,11 +63,22 @@ class LibrarySyncNoticeTest {
         val dismiss = compose.onNodeWithContentDescription("Dismiss")
         val row = compose.onNodeWithText("Night drive", useUnmergedTree = true)
         val original = row.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        // The first scheduled repair succeeds before the notice would appear.
+        compose.runOnIdle { source.replica.receiveUnavailable() }
+        create.assertIsNotEnabled()
+        compose.mainClock.advanceTimeBy(2_200)
+        dismiss.assertDoesNotExist()
+        compose.runOnIdle { source.replica.receiveSnapshot(snapshot) }
+        create.assertIsEnabled()
+        compose.mainClock.advanceTimeBy(1_500)
+        dismiss.assertDoesNotExist()
+
         compose.runOnIdle { source.replica.receiveUnavailable() }
         create.assertIsNotEnabled()
         dismiss.assertDoesNotExist()
         compose.mainClock.advanceTimeBy(3_500)
         dismiss.assertIsDisplayed()
+        compose.onNodeWithText("Retrying playlist and history sync…").assertIsDisplayed()
         assertEquals(original, row.fetchSemanticsNode().boundsInRoot)
         capture("library-sync-notice")
         dismiss.performClick()
