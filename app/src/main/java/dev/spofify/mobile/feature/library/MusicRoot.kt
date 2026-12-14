@@ -47,6 +47,7 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
+import dev.spofify.mobile.feature.personal.RuleEditorScreen
 import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
 import dev.spofify.mobile.core.search.SearchClient
@@ -104,6 +105,7 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var rowPlaybackNotice by remember(navigation) { mutableStateOf<Pair<String, String>?>(null) }
     val search = entry?.destination?.route == MusicTab.SEARCH.route
+    val editingRules = entry?.destination?.route in setOf("new-rules", "rules/{id}")
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
@@ -177,13 +179,22 @@ internal fun MusicRoot(
                     quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
             }
             composable("playlists") {
-                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music) { id ->
+                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music,
+                    onRules = { id -> navigation.navigate(if (id == null) "new-rules" else "rules/${Uri.encode(id)}") }) { id ->
                     navigation.navigate("playlist/${Uri.encode(id)}")
                 }
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,
-                    currentController.value, currentPlayer.value.music, { navigation.popBackStack() }, navigate)
+                    currentController.value, currentPlayer.value.music, { navigation.popBackStack() }, navigate,
+                    onRules = { id -> navigation.navigate("rules/${Uri.encode(id)}") })
+            }
+            composable("new-rules") {
+                RuleEditorScreen(currentSource, null, currentLoader, currentOpen, navigate) { navigation.popBackStack() }
+            }
+            composable("rules/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
+                RuleEditorScreen(currentSource, requireNotNull(owner.arguments?.getString("id")), currentLoader,
+                    currentOpen, navigate) { navigation.popBackStack() }
             }
             composable("music/{kind}/{id}", arguments = listOf(
                 navArgument("kind") { type = NavType.StringType }, navArgument("id") { type = NavType.StringType },
@@ -223,7 +234,7 @@ internal fun MusicRoot(
         PlayerConnectionStatus(target, rowPlaybackNotice?.takeIf { it.first == entry?.id }?.second)
         NavHost(navigation, startDestination = "history", modifier = Modifier.weight(1f),
             enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
-        if (!search || !imeOpen) {
+        if (!(search || editingRules) || !imeOpen) {
             target?.let {
                 MiniPlayer(it, loader, {
                     focus.clearFocus()
@@ -231,8 +242,8 @@ internal fun MusicRoot(
                     expanded = true
                 }, { devices = true }, navigate, quickAdd = if (source.local) null else player.music.quickAdd)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            MusicNavigationBar(tab) { destination ->
+            if (!editingRules) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (!editingRules) MusicNavigationBar(tab) { destination ->
                 focus.clearFocus()
                 keyboard?.hide()
                 expanded = false

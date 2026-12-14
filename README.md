@@ -97,3 +97,16 @@ app. For signing and publishing to GitHub Releases, see [Mobile releases](docs/m
   (debug app).
 - **UI design:** [Player layout](docs/player-layout.md) and the [interactive
   design prototype](docs/reference/index.html), which doesn't track every native change.
+
+## Rule playlists
+
+Choose **Playlists → + → Rule playlist** to start with your library. Tap the
+library row to replace it with a personal or tracked playlist. **Add source**
+combines sources in order. Each source and the finished playlist can keep the
+first or last songs.
+
+Use **Include** and **Exclude** to match any or all of a group of conditions.
+Tap a condition to edit or remove it. **Preview** shows matching songs before
+you save. Tap **⋯** on a preview song to include or exclude its artist, album or genre.
+To change an existing rule playlist, choose **⋯ → Edit rules**.
+Creating, previewing and editing rules require a connection.

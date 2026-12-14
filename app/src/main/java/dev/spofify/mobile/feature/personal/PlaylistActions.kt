@@ -33,6 +33,7 @@ internal fun PlaylistCollectionSheet(
     onPlay: () -> Unit,
     onQueue: () -> Unit,
     onEdit: () -> Unit,
+    onRules: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -69,6 +70,9 @@ internal fun PlaylistCollectionSheet(
                 if (summary.kind == PersonalPlaylistKind.MANUAL && summary.capabilities.editMetadata) {
                     item("edit") { SheetAction("Edit details", SpofifyGlyph.Edit, state.canEdit, onEdit) }
                 }
+                if (summary.kind == PersonalPlaylistKind.DERIVED && summary.capabilities.editDefinition) {
+                    item("rules") { SheetAction("Edit rules", SpofifyGlyph.Edit, state.canEditRules, onRules) }
+                }
                 if (summary.capabilities.delete) item("delete") {
                     SheetAction("Delete playlist", SpofifyGlyph.Trash, state.canEdit, onDelete)
                 }
@@ -84,6 +88,7 @@ internal fun PlaylistSummaryActions(
     summary: PersonalPlaylistSummary,
     playback: AppPlayback?,
     music: AccountMusic?,
+    onRules: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val id = summary.id
@@ -124,6 +129,7 @@ internal fun PlaylistSummaryActions(
             onQueue = {
                 if (context != null && playback?.queueCollection(context) == true) onDismiss()
             },
+            onRules = { onDismiss(); onRules(id) },
             onEdit = { editing = state.summary }, onDelete = { deleting = state.summary },
             onDismiss = onDismiss)
     }

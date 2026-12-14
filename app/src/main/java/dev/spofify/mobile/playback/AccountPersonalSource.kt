@@ -20,10 +20,29 @@ import kotlinx.serialization.json.encodeToJsonElement
 internal interface LivePersonal {
     val replica: AccountPersonalReplica
     val recent: Flow<RecentHistoryView>
+    val rules: RulePlaylistApi? get() = null
     fun watchRecent(): AutoCloseable
     fun command(intent: PersonalIntent): Boolean
     fun watch(id: String): AutoCloseable
     fun refreshAccount()
+
+    /** A true result means sent. Only an observed playlist change can confirm the edit. */
+    fun saveRules(definition: RuleDefinition, name: String, description: String,
+        playlistId: String? = null, revision: Long? = null): Boolean {
+        val view = replica.view.value
+        if (!view.connected || !definition.isValid()) return false
+        if (playlistId == null) {
+            val title = name.trim()
+            if (revision != null || title.isEmpty() || title.codePointCount(0, title.length) > 100 ||
+                title.any(Char::isISOControl) || description.codePointCount(0, description.length) > 500 ||
+                description.any { it.isISOControl() && it != '\n' && it != '\t' }) return false
+            return command(PersonalIntent("createPlaylist", name = title, description = description, definition = definition))
+        }
+        val current = view.playlists.firstOrNull { it.id == playlistId } ?: return false
+        if (current.revision != revision || current.kind != PersonalPlaylistKind.DERIVED ||
+            !current.capabilities.editDefinition || playlistId !in view.definitions) return false
+        return command(PersonalIntent("setPlaylistRules", playlistId = playlistId, definition = definition))
+    }
 }
 
 /** The account scope serializes socket results and view changes on the player looper. */
@@ -41,6 +60,7 @@ internal class AccountPersonalSource(
     private val file = PersonalCacheFile(root, identity)
     private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, recentRead)
     override val recent = recentHistory.view
+    override val rules = RulePlaylistClient(sessions, identity)
     val calendarHistory = CalendarHistorySource(identity, sessions, io = io)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
@@ -195,9 +215,9 @@ internal class AccountPersonalSource(
             return
         }
         if (rows != null) {
-            replica.replaceDetail(transfer.version, part.summary, rows)
+            replica.replaceDetail(transfer.version, part.summary, rows, part.definition)
             // An unchanged non-ready result is not permission to loop on screen re-entry.
-            if (replica.detailStale(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
+            if (replica.detailStale(id) || replica.needsRuleDefinition(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS
         } else if (id in watching) sendTransfer(transfer)
     }
 
@@ -246,7 +266,8 @@ internal class AccountPersonalSource(
     }
 
     private fun requestDetail(id: String) {
-        if (waitingForAccount || id !in watching || id in transfers || !replica.confirmsPlaylist(id) || !replica.detailStale(id)) return
+        if (waitingForAccount || id !in watching || id in transfers || !replica.confirmsPlaylist(id)) return
+        if (!replica.detailStale(id) && !replica.needsRuleDefinition(id)) return
         if (failedUntil[id]?.let { monotonicMs() < it } == true) return
         if (connectionGrant != null) sendTransfer(PlaylistTransfer(id, replica.version(id)))
     }

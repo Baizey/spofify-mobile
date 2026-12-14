@@ -148,6 +148,48 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun liveRulesUseTheAcceptedDefinitionAndFenceEditsByRevisionAndConnection() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(id = "rules", kind = PersonalPlaylistKind.DERIVED,
+            capabilities = summary.capabilities.copy(editDefinition = true, editEntries = false, addTracks = false),
+            evaluationState = PersonalEvaluationState.READY)
+        val draft = RuleDefinition(include = RulePredicate.Genre("rock"))
+        val definition = Json.encodeToJsonElement(draft).jsonObject
+        assertFalse(f.source.saveRules(draft, "Test", ""))
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(list), emptyList())))
+        assertTrue(f.source.saveRules(draft, "Test", ""))
+        val create = f.socket.commands().last()
+        assertEquals(setOf("type", "name", "description", "definition"), create.keys)
+        assertEquals("createPlaylist", create.getValue("type").jsonPrimitive.content)
+        assertEquals(definition, create["definition"])
+        f.source.watch(list.id).use {
+            assertFalse(f.source.saveRules(draft, list.name, "", list.id, list.revision))
+            f.update(PersonalUpdate(part = PlaylistPart(list, definition, "a".repeat(64), 0, emptyList(), false)))
+            assertEquals(draft, f.source.replica.view.value.definitions[list.id])
+            val edited = draft.copy(sort = "title")
+            assertFalse(f.source.saveRules(edited, list.name, "", list.id, list.revision - 1))
+            assertTrue(f.source.saveRules(edited, list.name, "", list.id, list.revision))
+            val change = f.socket.commands().last()
+            assertEquals(setOf("type", "playlistId", "definition"), change.keys)
+            assertEquals("setPlaylistRules", change.getValue("type").jsonPrimitive.content)
+            assertEquals(Json.encodeToJsonElement(edited), change["definition"])
+            assertEquals(draft, f.source.replica.view.value.definitions[list.id])
+            val pending = list.copy(revision = 2, countState = PersonalCountState.PENDING, trackCount = null,
+                availableCount = null, evaluationState = PersonalEvaluationState.PENDING)
+            f.update(PersonalUpdate(change = PersonalChange(playlist = pending, rowsInvalid = true)))
+            assertTrue(f.source.replica.view.value.definitions.isEmpty())
+            assertFalse(f.source.saveRules(draft, list.name, "", list.id, pending.revision))
+            f.update(PersonalUpdate(part = PlaylistPart(pending, Json.encodeToJsonElement(edited).jsonObject,
+                "b".repeat(64), 0, emptyList(), false)))
+            assertEquals(edited, f.source.replica.view.value.definitions[list.id])
+            f.sessions.setManualOffline(true)
+            runCurrent()
+            assertTrue(f.source.replica.view.value.definitions.isEmpty())
+            assertFalse(f.source.saveRules(edited, list.name, "", list.id, pending.revision))
+        }
+    }
+
     @Test fun nonReadyWirePartsKeepLastGoodAndReadyChangeRepairsWithoutWaitingForCooldown() = runTest {
         val f = Fixture(this, temporary.root, stale = false)
         val list = summary.copy(kind = PersonalPlaylistKind.DERIVED, evaluationState = PersonalEvaluationState.READY,

@@ -146,8 +146,8 @@ class SessionRepository(
     }
 
     internal suspend fun postJson(
-        expected: AccountIdentity, segments: List<String>, body: String,
-    ): FeatureResponse = featureExchange(expected) { client, record, headers, _ ->
+        expected: AccountIdentity, segments: List<String>, body: String, requiredGrant: OnlineGrant? = null,
+    ): FeatureResponse = featureExchange(expected, requiredGrant) { client, record, headers, _ ->
         featureTransport(client).post(segments, body, record.cookie, record.session.csrfToken, headers)
     }
 
