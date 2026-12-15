@@ -1,9 +1,13 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.auth.OnlineValidation
 import dev.spofify.mobile.core.playback.PlaybackConnectionState
 import dev.spofify.mobile.core.playback.PlaybackView
 
 internal const val PLAYBACK_ACTION_UNAVAILABLE = "Playback action unavailable"
+
+internal fun isAccountOffline(manual: Boolean, validation: OnlineValidation) =
+    manual || validation == OnlineValidation.UNAVAILABLE
 
 internal fun playbackStatus(view: PlaybackView): String? = when {
     view.superseded -> "Playback connection replaced"

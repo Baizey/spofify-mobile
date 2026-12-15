@@ -39,7 +39,6 @@ import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import androidx.navigation.compose.*
 import dev.spofify.mobile.core.auth.AccountIdentity
-import dev.spofify.mobile.core.auth.OnlineValidation
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.content.TrackContentClient
 import dev.spofify.mobile.core.library.*
@@ -169,8 +168,8 @@ internal fun MusicRoot(
     val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
     val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
     val validation by sessions.onlineValidation.collectAsStateWithLifecycle()
-    val offline by rememberUpdatedState(workOffline || validation == OnlineValidation.UNAVAILABLE ||
-        playbackState?.project { it.view.offlineConfirmed }?.value == true)
+    val accountOffline = isAccountOffline(workOffline, validation)
+    val offline by rememberUpdatedState(accountOffline || playbackState?.project { it.view.offlineConfirmed }?.value == true)
     val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic, seekbarPreferences) {
         {
             composable("history") {
@@ -240,8 +239,7 @@ internal fun MusicRoot(
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
     CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
     Column(Modifier.fillMaxSize()) {
-        PlayerConnectionStatus(if (workOffline || validation == OnlineValidation.UNAVAILABLE) "Offline"
-            else playbackState?.project { playbackStatus(it.view) }?.value)
+        PlayerConnectionStatus(if (accountOffline) "Offline" else playbackState?.project { playbackStatus(it.view) }?.value)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalActionNotice provides notice) {
                 NavHost(navigation, startDestination = "history", modifier = Modifier.fillMaxSize(),

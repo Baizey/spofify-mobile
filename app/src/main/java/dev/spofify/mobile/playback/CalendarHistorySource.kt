@@ -97,23 +97,27 @@ internal class CalendarHistorySource(
     private data class Request(val grant: OnlineGrant, val key: HistoryTopKey, val generation: Long)
     private val state = MutableStateFlow(Saved(readClock()))
     private val recovery = PersonalReadRecovery(monotonicMs)
+    private val offline = combine(sessions.manualOffline, sessions.onlineValidation, ::isAccountOffline)
 
     fun snapshot(selection: TopSelection): CalendarHistoryView =
-        render(state.value, selection, readClock(), sessions.onlineGrant.value)
+        render(state.value, selection, readClock(), sessions.onlineGrant.value,
+            isAccountOffline(sessions.manualOffline.value, sessions.onlineValidation.value))
 
     fun view(selection: Flow<TopSelection>): Flow<CalendarHistoryView> =
-        combine(state, selection, sessions.onlineGrant, sessions.state) { saved, selected, grant, _ ->
-            render(saved, selected, readClock(), grant)
+        combine(state, selection, sessions.onlineGrant, sessions.state, offline) { saved, selected, grant, _, disconnected ->
+            render(saved, selected, readClock(), grant, disconnected)
         }.distinctUntilChanged()
 
-    private fun render(saved: Saved, selected: TopSelection, reading: ClockReading, grant: OnlineGrant?): CalendarHistoryView {
+    private fun render(saved: Saved, selected: TopSelection, reading: ClockReading, grant: OnlineGrant?,
+        disconnected: Boolean): CalendarHistoryView {
         if (!sessions.isCurrent(identity)) return CalendarHistoryView(selected, status = TopStatus.OFFLINE)
         val current = reading.currentMonth
         val key = key(selected, reading)
         val sameZone = saved.clock.zone == reading.zone
         val result = if (sameZone) saved.results[key] else null
         val status = when {
-            grant?.identity != identity -> TopStatus.OFFLINE
+            disconnected -> TopStatus.OFFLINE
+            grant?.identity != identity -> if (result == null) TopStatus.LOADING else TopStatus.READY
             key == null || sameZone && key == saved.failed -> TopStatus.UNAVAILABLE
             result != null -> TopStatus.READY
             else -> TopStatus.LOADING
