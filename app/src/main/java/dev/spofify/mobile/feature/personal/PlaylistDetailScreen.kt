@@ -74,6 +74,7 @@ internal fun PlaylistDetailScreen(
     val playRow: (PlaylistSong) -> Unit = { row ->
         notice(activatePlaylistRow(state, row, playback?.presentation?.forRows(),
             downloaded = music?.hasDownloadedTrack(row.track.id),
+            offlineConfirmed = offline,
             play = { track, playlist -> playback?.playTrack(track, playlist) == true },
             openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) }))
     }

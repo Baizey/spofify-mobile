@@ -125,13 +125,15 @@ class LibrarySyncNoticeTest {
         }
         source.replica.restore(PersonalCacheSnapshot(playlists = listOf(list),
             details = mapOf(list.id to ReplicaPlaylist(list.revision, rows, refreshedAt = 1))))
+        var offline by mutableStateOf(false)
+        var downloads by mutableStateOf<Set<String>?>(emptySet())
         val loader = ImageLoader.Builder(compose.activity).build()
         try {
             compose.setContent {
                 SpofifyTheme {
                     Surface(Modifier.fillMaxSize()) {
                         PlaylistDetailScreen(source, list.id, loader, null, null, onBack = {}, onNavigate = {},
-                            verifiedDownloads = emptySet())
+                            offline = offline, verifiedDownloads = downloads)
                     }
                 }
             }
@@ -162,6 +164,16 @@ class LibrarySyncNoticeTest {
             }
             compose.onNodeWithText("Unavailable", useUnmergedTree = true).assertIsDisplayed()
             capture("playlist-availability-confirmed")
+            compose.runOnIdle {
+                offline = true
+                downloads = null
+                source.replica.availability(false, emptySet())
+            }
+            assertClear()
+            compose.runOnIdle { downloads = rows.dropLast(1).mapTo(hashSetOf()) { it.track.id } }
+            compose.onNodeWithText("Not downloaded", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("Unavailable", useUnmergedTree = true).assertDoesNotExist()
+            capture("playlist-availability-offline")
         } finally { loader.shutdown() }
     }
 

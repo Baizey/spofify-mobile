@@ -163,6 +163,8 @@ data class PlaybackView(
     val localDecodedElapsedSeconds: Double? = null,
     val localRecording: MusicRecording? = null,
     val localContentReady: Boolean = false,
+    /** Manual mode or a failed connection. Local playback alone also works during startup. */
+    val offlineConfirmed: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

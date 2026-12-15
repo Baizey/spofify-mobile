@@ -52,6 +52,12 @@ class PlaylistRowActionsTest {
 
     @Test fun actualOfflineMissDoesNotDispatchUsingStaleOnlineAudioAvailability() {
         assertEquals("Not available offline", activatePlaylistRow(state, selected, offline, downloaded = false,
+            offlineConfirmed = true,
+            play = { _, _ -> error("Unexpected play") }, openDetails = { error("Unexpected fallback") }))
+    }
+
+    @Test fun pendingConnectionCannotEstablishAnOfflineMiss() {
+        assertEquals("Still connecting", activatePlaylistRow(state, selected, offline, downloaded = false,
             play = { _, _ -> error("Unexpected play") }, openDetails = { error("Unexpected fallback") }))
     }
 
@@ -64,7 +70,7 @@ class PlaylistRowActionsTest {
 
     @Test fun unavailableDownloadInventoryCannotEstablishAnOfflineMiss() {
         val unprojected = selected.copy(track = track.copy(hasAudio = false))
-        assertEquals("Audio unavailable", activatePlaylistRow(state.copy(rows = listOf(first, unprojected)),
+        assertEquals(PLAYBACK_ACTION_UNAVAILABLE, activatePlaylistRow(state.copy(rows = listOf(first, unprojected)),
             unprojected, offline, downloaded = null,
             play = { _, _ -> error("Unexpected play") }, openDetails = { error("Unexpected fallback") }))
     }

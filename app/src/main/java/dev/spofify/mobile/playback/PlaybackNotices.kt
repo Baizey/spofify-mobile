@@ -7,8 +7,8 @@ internal const val PLAYBACK_ACTION_UNAVAILABLE = "Playback action unavailable"
 
 internal fun playbackStatus(view: PlaybackView): String? = when {
     view.superseded -> "Playback connection replaced"
-    view.offline -> "Offline"
     view.connection == PlaybackConnectionState.CLOSED -> "Playback unavailable"
+    view.offlineConfirmed -> "Offline"
     else -> null
 }
 

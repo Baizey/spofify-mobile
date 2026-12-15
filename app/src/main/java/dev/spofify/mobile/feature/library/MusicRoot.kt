@@ -168,6 +168,9 @@ internal fun MusicRoot(
     val currentOpen by rememberUpdatedState(open)
     val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
     val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
+    val validation by sessions.onlineValidation.collectAsStateWithLifecycle()
+    val offline by rememberUpdatedState(workOffline || validation == OnlineValidation.UNAVAILABLE ||
+        playbackState?.project { it.view.offlineConfirmed }?.value == true)
     val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic, seekbarPreferences) {
         {
             composable("history") {
@@ -188,12 +191,11 @@ internal fun MusicRoot(
                 }
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
-                val validation by sessions.onlineValidation.collectAsStateWithLifecycle()
                 val music = currentPlayer.value.music
-                val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle(initialValue = null).value }
+                val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,
                     currentController.value, music, { navigation.popBackStack() }, navigate,
-                    offline = workOffline || validation == OnlineValidation.UNAVAILABLE, verifiedDownloads = verified,
+                    offline = offline, verifiedDownloads = verified,
                     onRules = { id -> navigation.navigate("rules/${Uri.encode(id)}") })
             }
             composable("new-rules") {
@@ -238,7 +240,8 @@ internal fun MusicRoot(
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
     CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
     Column(Modifier.fillMaxSize()) {
-        PlayerConnectionStatus(playbackState?.project { playbackStatus(it.view) }?.value)
+        PlayerConnectionStatus(if (workOffline || validation == OnlineValidation.UNAVAILABLE) "Offline"
+            else playbackState?.project { playbackStatus(it.view) }?.value)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalActionNotice provides notice) {
                 NavHost(navigation, startDestination = "history", modifier = Modifier.fillMaxSize(),

@@ -128,6 +128,36 @@ class ForegroundReconnectTest {
         override fun close() { isOpen = false; frames.close() }
     }
 
+    @Test fun localPlaybackDuringAdmissionDoesNotAnnounceOfflineUntilThereIsEvidence() = runTest {
+        Fixture(this).use { f ->
+            assertTrue(f.view.offline)
+            assertNull(playbackNotice(f.view))
+            f.repository.start()
+            runCurrent()
+            assertEquals(PlaybackConnectionState.CONNECTING, f.view.connection)
+            assertNull(playbackNotice(f.view))
+            f.manual(true)
+            assertEquals("Offline", playbackNotice(f.view))
+            f.manual(false)
+            assertNull(playbackNotice(f.view))
+            f.snapshot()
+            assertNull(playbackNotice(f.view))
+            f.drop()
+            assertEquals("Offline", playbackNotice(f.view))
+        }
+        Fixture(this).use { f ->
+            f.socketUp = false
+            f.repository.start()
+            runCurrent()
+            assertEquals("Offline", playbackNotice(f.view))
+            f.socketUp = true
+            f.tick(2_000)
+            assertEquals("Offline", playbackNotice(f.view))
+            f.snapshot()
+            assertNull(playbackNotice(f.view))
+        }
+    }
+
     @Test fun withoutHintsTheCappedWaitAndFirstSnapshotStillApply() = runTest {
         Fixture(this).use { f ->
             f.start(); f.drop(); f.tick(260_000) // More than the cap; the next capped wait has just begun.

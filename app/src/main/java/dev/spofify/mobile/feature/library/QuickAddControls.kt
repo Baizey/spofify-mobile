@@ -32,14 +32,13 @@ internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, onPick:
     val colors = MaterialTheme.colorScheme
     val summary = state.destination
     var unavailable by remember(pin, state.members == null, state.online) { mutableStateOf(false) }
-    if (state.members == null && state.online) LaunchedEffect(pin) {
+    if (state.members == null) LaunchedEffect(pin, state.online) {
         delay(QUICK_ADD_TIMEOUT_MS)
         unavailable = true
     }
     val detail = when {
-        !state.online || summary == null -> "Offline"
         unavailable -> "Playlist unavailable"
-        state.members == null -> "Checking playlist…"
+        !state.online || summary == null || state.members == null -> "Checking playlist…"
         AddStatus.NOT_SENT in state.pinnedAttempts.values -> "Add not sent"
         AddStatus.UNCONFIRMED in state.pinnedAttempts.values -> "Add unconfirmed"
         else -> playlistCount(summary)

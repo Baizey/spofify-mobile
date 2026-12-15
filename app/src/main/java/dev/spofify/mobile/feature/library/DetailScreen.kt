@@ -286,7 +286,7 @@ private fun ArtistPlays(
     }
     val result = view.result
     if (result != null) {
-        val verified by music.verifiedDownloads.collectAsStateWithLifecycle(initialValue = null)
+        val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
         val access = HistoryTrackAccess(workOffline, verified)
         val player = playback?.observeRows()
         val ids = remember(result) { result.items.map { it.id } }
