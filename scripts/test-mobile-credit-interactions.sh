@@ -105,7 +105,7 @@ for width in 320 600; do
     "$adb" -s "$serial" shell am instrument -w -r -e seekbarWidth "$width" -e class "$seekbar_test" "$runner" \
         > "$state/seekbar-${width}dp.txt" || status=$?
     renders=()
-    for key in picker 0 1 2 3 4 5 focus; do
+    for key in picker 0 1 2 3 4 5 loading-{0..5} local focus; do
         name="seekbar-$key-${width}dp.png"
         renders+=("$name")
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
@@ -148,7 +148,7 @@ run_lyrics_case 1.0 keyboardFocusColorsThePlaybackThumbAndTrackWithoutMovingPlay
     lyrics-compact-320dp-keyboard.png || lyrics_status=1
 run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence lyrics-credit-return.png || lyrics_status=1
 run_lyrics_case 1.0 measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout \
-    full-player-measured-waveform-320dp.png || lyrics_status=1
+    full-player-measured-waveform-320dp.png full-player-waiting-320dp.png || lyrics_status=1
 "$adb" -s "$serial" shell wm size 640x1480
 run_lyrics_case 1.0 newSelectionShowsItsTitleBeforeTheDeviceResponds pending-track-title.png || lyrics_status=1
 # Capture the transition too. Some virtual devices have no video encoder, so require the PNGs independently.

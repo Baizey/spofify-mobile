@@ -27,6 +27,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.playback.*
@@ -124,19 +125,34 @@ class SeekbarStyleTest {
                 assertTrue("$label must render differently", rendered.add(image.fingerprint()))
                 save("seekbar-$index-${screenWidth}dp.png", image)
             }
-            compose.runOnIdle { content.value = TrackContentState(loadingWaveform = true) }
-            seek.assertContentDescriptionEquals("Playback position").assert(position)
-            assertEquals(bounds, seek.getUnclippedBoundsInRoot())
-            val fallback = seek.captureToImage().asAndroidBitmap().fingerprint()
-            compose.runOnIdle { preferences.select(SeekbarStyle.RIBBON) }
-            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
-            assertEquals(SeekbarStyle.RIBBON, SeekbarPreferences(activity).style.value)
+            // Only a live request can show the level version of the chosen design.
+            compose.runOnIdle { content.value = TrackContentState(trackId = track.id, loadingWaveform = true) }
+            val waiting = mutableSetOf<Int>()
+            SeekbarStyle.entries.forEachIndexed { index, style ->
+                compose.runOnIdle { preferences.select(style) }
+                seek.assertContentDescriptionEquals("Playback position").assert(position)
+                assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+                val image = seek.captureToImage().asAndroidBitmap()
+                assertTrue("$style lost its form during download", waiting.add(image.fingerprint()))
+                if (style == SeekbarStyle.PLAIN) assertEquals(rendered.first(), image.fingerprint())
+                save("seekbar-loading-$index-${screenWidth}dp.png", image)
+            }
+            compose.runOnIdle {
+                preferences.select(SeekbarStyle.RIBBON)
+                content.value = content.value.copy(recording = MusicRecording("digest", "instance"))
+            }
+            val local = seek.captureToImage().asAndroidBitmap()
+            assertFalse("A local read showed a download placeholder", local.fingerprint() in waiting)
+            save("seekbar-local-${screenWidth}dp.png", local)
             compose.runOnIdle {
                 content.value = readyContent.copy(waveform = waveform.copy(durationSeconds = 120.0))
             }
-            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
-            compose.runOnIdle { content.value = readyContent }
+            assertEquals("Stale samples must never shape the ribbon", local.fingerprint(), seek.captureToImage().asAndroidBitmap().fingerprint())
+            compose.runOnIdle { content.value = readyContent.copy(loadingWaveform = true) }
             seek.assertContentDescriptionEquals("Waveform seek")
+            assertEquals("A refresh replaced the real peaks", rendered.elementAt(SeekbarStyle.RIBBON.ordinal),
+                seek.captureToImage().asAndroidBitmap().fingerprint())
+            compose.runOnIdle { content.value = readyContent }
 
             seek.performTouchInput {
                 down(Offset(width * .32f, centerY))

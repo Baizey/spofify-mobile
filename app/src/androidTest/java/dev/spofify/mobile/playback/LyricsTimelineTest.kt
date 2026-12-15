@@ -412,10 +412,14 @@ class LyricsTimelineTest {
         compose.waitUntilExactlyOneExists(waveform, 5_000)
         val unmeasured = controlBounds()
         compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
-        // Observe fallback before releasing the measured reply, so the first waveform cannot satisfy the wait.
+        // Wait for the new visit to discard the previous analysis before releasing the reply.
         compose.waitUntilExactlyOneExists(hasContentDescription("Playback position"), 5_000)
+        val waiting = compose.onNodeWithContentDescription("Playback position")
+        val bounds = waiting.assertIsDisplayed().getUnclippedBoundsInRoot()
+        save("full-player-waiting-320dp.png")
         releaseMeasured.complete(Unit)
         compose.waitUntilExactlyOneExists(waveform, 5_000)
+        assertEquals(bounds, seek.getUnclippedBoundsInRoot())
         compose.onNode(hasText("LUFS", substring = true), useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Measured metadata moved seek, Play, output, or queue", unmeasured, controlBounds())
 
@@ -493,25 +497,34 @@ class LyricsTimelineTest {
             override suspend fun detail(kind: MusicKind, id: String) = error("No browsing")
             override suspend fun artwork(kind: MusicKind, id: String) = bytes
         })
+        var expanded by mutableStateOf(false)
+        var waveformReads = 0
         val api = object : TrackContentApi {
             override val active = MutableStateFlow(true)
             override val isCurrent get() = active.value
-            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.READY, "wave", "product",
-                "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
-                durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
+            override suspend fun waveform(trackId: String): TrackWaveform {
+                waveformReads++
+                return TrackWaveform(trackId, WaveformState.READY, "wave", "product",
+                    "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
+                    durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
+            }
             override suspend fun lyrics(trackId: String) = timedLyrics
         }
         try {
             compose.setContent {
                 SpofifyTheme {
-                    FullPlayer(fixture.playback, loader, api, localContent = false, creditReturn = null,
+                    FullPlayer(fixture.playback, loader, api, localContent = false, creditReturn = null, expanded = expanded,
                         onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Navigation") }, onDismiss = {})
                 }
             }
+            // The mini player has already selected this visit. Opening the dialog must
+            // paint its measured envelope immediately without starting a second read.
+            compose.runOnIdle { assertEquals(1, waveformReads); expanded = true }
             val seek = compose.onNodeWithContentDescription("Waveform seek")
+            seek.assertIsDisplayed()
+            compose.runOnIdle { assertEquals(1, waveformReads) }
             val line = compose.onNodeWithText(lines[5].text)
             line.assertIsDisplayed()
-            seek.assertIsDisplayed()
             save("transport-paused.png")
             compose.onNodeWithContentDescription("Play").performClick()
             compose.onNodeWithContentDescription("Pause").assertIsDisplayed()

@@ -37,6 +37,31 @@ class TrackContentViewModelTest {
 
     private fun model(api: Api) = TrackContentViewModel(api).also { store.put("content", it) }
 
+    @Test fun expandingUsesTheCurrentWaveformEvenWhenTheReadIsStillInFlight() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val api = Api().apply { readWave = { id -> gate.await(); wave(id) } }
+        val model = model(api)
+        fun show(expanded: Boolean) = model.select("one", "visit", null, true, null, expanded)
+        show(false)
+        runCurrent()
+        assertEquals(listOf("one"), api.waveReads)
+        assertTrue(api.lyricReads.isEmpty())
+        show(true)
+        runCurrent()
+        assertTrue(model.state.value.loadingWaveform)
+        assertEquals(text("one"), model.state.value.lyrics)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val ready = model.state.value.waveform
+        assertEquals(wave("one"), ready)
+        show(false)
+        show(true)
+        assertSame(ready, model.state.value.waveform)
+        advanceUntilIdle()
+        assertEquals(listOf("one"), api.waveReads)
+        assertEquals(listOf("one"), api.lyricReads)
+    }
+
     @Test fun fetchesOncePerActualOccurrenceNotClockRecompositionsAndClearsBeforeNextFetch() = runTest(dispatcher) {
         val api = Api()
         val model = model(api)

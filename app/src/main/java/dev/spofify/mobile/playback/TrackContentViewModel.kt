@@ -50,6 +50,7 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
     private val mutable = MutableStateFlow(TrackContentState())
     val state = mutable.asStateFlow()
     private var generation = 0L
+    private var lyricReads = 0L
     private var waveformRequest: Job? = null
     private var lyricsRequest: Job? = null
     private var retired = false
@@ -69,20 +70,19 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
     fun select(trackId: String?, binding: String) = select(trackId, binding, null, true, null)
 
     internal fun select(trackId: String?, binding: String, recording: MusicRecording?, allowLive: Boolean,
-        readRetained: (suspend () -> RetainedTrackContent?)?) {
+        readRetained: (suspend () -> RetainedTrackContent?)?, expanded: Boolean = true) {
         if (!api.isCurrent || retired) { retire(); return }
         val existing = mutable.value
         if (trackId != null && existing.trackId == trackId && existing.binding == binding && existing.recording == recording &&
             useLive == allowLive && (cached == null) == (readRetained == null)) {
-            // Reopening the player can recover an unfinished read without replacing
-            // the other, already loaded part of the song.
-            if (waveformRequest?.isActive == true || lyricsRequest?.isActive == true) return
+            if (!expanded) return
             if (cached != null) {
-                if (existing.waveform == null && existing.lyrics == null) fetch()
+                if (!existing.loading && existing.waveform == null && existing.lyrics == null) fetch()
             } else if (useLive) {
-                val wave = existing.waveformFailure != null || existing.waveform?.state in setOf(
-                    WaveformState.QUEUED, WaveformState.RUNNING, WaveformState.STALE, WaveformState.ERROR, WaveformState.TIMEOUT)
-                val lines = existing.lyricsFailure != null || existing.lyrics?.state in setOf(LyricsState.PENDING, LyricsState.ERROR)
+                // Opening can start lyrics while the mini player's waveform is still in flight.
+                val wave = waveformRequest?.isActive != true && (existing.waveformFailure != null || existing.waveform?.state in setOf(
+                    WaveformState.QUEUED, WaveformState.RUNNING, WaveformState.STALE, WaveformState.ERROR, WaveformState.TIMEOUT))
+                val lines = lyricsRequest?.isActive != true && (existing.lyrics == null || existing.lyrics.state in setOf(LyricsState.PENDING, LyricsState.ERROR))
                 if (wave || lines) fetch(wave, lines)
             }
             return
@@ -95,7 +95,7 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
         lyricRecording = null
         // Clearing happens synchronously, before a successor job can start.
         mutable.value = TrackContentState(trackId = trackId, binding = if (trackId == null) "" else binding, recording = recording)
-        if (trackId != null) fetch()
+        if (trackId != null) fetch(readLyrics = expanded)
     }
 
     /** Action-time check against the live API owner, not the lifecycle-collected UI snapshot. */
@@ -110,11 +110,13 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
 
     private fun fetch(readWaveform: Boolean = true, readLyrics: Boolean = true) {
         val trackId = mutable.value.trackId ?: return
-        val token = ++generation
+        // Only replacing the selection retires requests. Each lyric read has
+        // its own identity so a refresh still invalidates an old lyric tap.
+        val token = generation
         val binding = mutable.value.binding
         val read = cached
         if (read != null) {
-            mutable.value = mutable.value.copy(loadingWaveform = true, loadingLyrics = true, lyricsRead = token)
+            mutable.value = mutable.value.copy(loadingWaveform = true, loadingLyrics = true, lyricsRead = ++lyricReads)
             waveformRequest = viewModelScope.launch {
                 val result = try { read() } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
@@ -125,8 +127,8 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
             return
         }
         if (!useLive) return
-        mutable.value = mutable.value.copy(loadingWaveform = readWaveform && !local, loadingLyrics = readLyrics && !local,
-            waveformFailure = null, lyricsFailure = null, lyricsRead = if (readLyrics) token else mutable.value.lyricsRead)
+        if (readWaveform) mutable.value = mutable.value.copy(loadingWaveform = !local, waveformFailure = null)
+        if (readLyrics) mutable.value = mutable.value.copy(loadingLyrics = !local, lyricsFailure = null, lyricsRead = ++lyricReads)
         if (readWaveform) waveformRequest = viewModelScope.launch {
             try {
                 if (!current(token, trackId, binding)) return@launch

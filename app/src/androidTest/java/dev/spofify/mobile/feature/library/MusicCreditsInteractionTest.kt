@@ -5,12 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -35,6 +37,38 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class MusicCreditsInteractionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun albumCreditOnlyAccentsTheTextDuringAPress() {
+        var accent = 0
+        var background = 0
+        val destinations = mutableListOf<MusicDestination>()
+        compose.setContent {
+            SpofifyTheme {
+                val input = LocalInputModeManager.current
+                SideEffect { input.requestInputMode(InputMode.Keyboard) }
+                accent = MaterialTheme.colorScheme.primary.toArgb()
+                background = MaterialTheme.colorScheme.background.toArgb()
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    MusicCreditLabel(requireNotNull(albumCredit("Midnight", "album")),
+                        { destinations += it }, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+        val link = compose.onNodeWithText("Midnight").requestFocus().assertIsFocused().assertHasClickAction()
+        fun checkInk(pressed: Boolean) {
+            val image = link.captureToImage().asAndroidBitmap()
+            assertEquals(background, image.getPixel(image.width - 3, image.height / 2))
+            val pixels = IntArray(image.width * image.height)
+            image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+            assertEquals(pressed, accent in pixels)
+        }
+        checkInk(false)
+        link.performTouchInput { down(center) }
+        checkInk(true)
+        link.performTouchInput { up() }
+        checkInk(false)
+        assertEquals(listOf(MusicDestination.Detail(MusicKind.ALBUM, "album")), destinations)
+    }
 
     @Test fun subtitleAndTitlePlayOncePerTapWhileSwipeAndMoreRemainSeparate() {
         val loader = ImageLoader.Builder(compose.activity).build()

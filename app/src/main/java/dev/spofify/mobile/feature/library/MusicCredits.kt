@@ -93,7 +93,7 @@ internal fun MusicCreditLabel(
 ) {
     val source = remember { MutableInteractionSource() }
     val destination = credit.destination
-    val action = if (destination == null) Modifier else Modifier.clickable(interactionSource = source, role = Role.Button) {
+    val action = if (destination == null) Modifier else Modifier.clickable(interactionSource = source, indication = null, role = Role.Button) {
         onNavigate(destination)
     }
     Box(modifier.then(action), contentAlignment = Alignment.CenterStart) {
@@ -118,8 +118,7 @@ internal fun MusicCredits(
         Text(labels + suffix, modifier, style = style, color = colors.onSurfaceVariant, maxLines = maxLines, overflow = overflow)
         return
     }
-    val active = SpanStyle(color = colors.primary)
-    val styles = TextLinkStyles(focusedStyle = active, hoveredStyle = active, pressedStyle = active)
+    val styles = TextLinkStyles(pressedStyle = SpanStyle(color = colors.primary))
     val text = buildAnnotatedString {
         credits.filter { it.label.isNotBlank() }.forEachIndexed { index, credit ->
             if (index > 0) append(", ")

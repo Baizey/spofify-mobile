@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 
-internal fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, inset: Float = 0f) {
+private fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, inset: Float) {
     val right = size.width - inset
     val split = cursor.coerceIn(inset, right)
     val y = size.height / 2f
@@ -30,7 +30,9 @@ internal fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed:
 }
 
 @Composable
-internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: Float, seeking: Boolean, played: Color) {
+internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float, seeking: Boolean, played: Color) {
+    val bins = samples.orEmpty()
+    val form = style.takeIf { it == SeekbarStyle.PLAIN || bins.isNotEmpty() }
     val colors = MaterialTheme.colorScheme
     val unplayed = colors.onSurfaceVariant.copy(alpha = if (style == SeekbarStyle.PLAIN) .5f else .65f)
     val background = colors.background
@@ -38,16 +40,16 @@ internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: F
     val isSeeking = rememberUpdatedState(seeking)
     Spacer(Modifier.fillMaxWidth().height(48.dp).drawWithCache {
         val middle = size.height / 2f
-        val step = size.width / bins.size
+        val step = size.width / bins.size.coerceAtLeast(1)
         val barWidth = min(step * .64f, 6.dp.toPx())
         val halfHeights = bins.map { it / 255f * 17.dp.toPx() }
-        val ribbon = if (style == SeekbarStyle.RIBBON) Path().apply {
+        val ribbon = if (form == SeekbarStyle.RIBBON) Path().apply {
             trace(halfHeights, middle, size.width, -1f)
             lineTo(size.width, middle + halfHeights.last())
             trace(halfHeights, middle, size.width, 1f, reverse = true)
             close()
         } else null
-        val threads = if (style == SeekbarStyle.THREADED_RIBBON) {
+        val threads = if (form == SeekbarStyle.THREADED_RIBBON) {
             listOf(-1f, -.64f, -.28f, .28f, .64f, 1f).map { thickness ->
                 Path().apply { trace(halfHeights, middle, size.width, thickness) }
             }
@@ -56,14 +58,16 @@ internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: F
             val stops = bins.map { color.copy(alpha = color.alpha * (.22f + .78f * it / 255f)) }
             return Brush.horizontalGradient(if (stops.size == 1) stops + stops else stops, endX = size.width)
         }
-        val playedIntensity = if (style == SeekbarStyle.INTENSITY) intensity(played) else null
-        val unplayedIntensity = if (style == SeekbarStyle.INTENSITY) intensity(unplayed) else null
+        val playedIntensity = if (form == SeekbarStyle.INTENSITY) intensity(played) else null
+        val unplayedIntensity = if (form == SeekbarStyle.INTENSITY) intensity(unplayed) else null
 
         onDrawBehind {
             val cursor = size.width * currentProgress.value
             val inset = min(7.dp.toPx(), size.width / 2f)
-            when (style) {
+            // A pending recording has a position, but no shape yet.
+            when (form) {
                 SeekbarStyle.PLAIN -> drawPlainSeekRail(cursor, played, unplayed, inset)
+                null -> Unit
                 SeekbarStyle.INTENSITY -> {
                     val height = 8.dp.toPx()
                     val topLeft = Offset(0f, middle - height / 2f)
@@ -73,7 +77,7 @@ internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: F
                 }
                 else -> {
                     fun DrawScope.drawEnvelope(color: Color) {
-                        when (style) {
+                        when (form) {
                             SeekbarStyle.CAPSULE_BARS -> halfHeights.forEachIndexed { index, halfHeight ->
                                 if (halfHeight > 0f) {
                                     val height = halfHeight * 2f
