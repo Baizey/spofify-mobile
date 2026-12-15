@@ -49,8 +49,9 @@ background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
 lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
 picker_test=dev.spofify.mobile.playback.DevicePickerTest
 seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
+skip_test=dev.spofify.mobile.playback.OfflineSkipTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -197,4 +198,26 @@ if [[ "$expect_early" == true ]]; then
         "$adb" -s "$serial" logcat -d -t 200 > "$outputs/playlist-fast-start-logcat.txt"
         exit 1
     fi
+fi
+
+# Last on the disposable emulator. Only loopback is needed to install the test downloads.
+"$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
+"$adb" -s "$serial" shell wm density 320
+"$adb" -s "$serial" shell wm size 640x1480
+"$adb" -s "$serial" shell cmd connectivity airplane-mode enable
+"$adb" -s "$serial" shell svc wifi disable
+"$adb" -s "$serial" shell svc data disable
+sleep 2
+"$adb" -s "$serial" shell screenrecord --time-limit 35 --bit-rate 8000000 /sdcard/offline-skips.mp4 > "$state/skips.log" 2>&1 &
+recorder=$!
+status=0
+"$adb" -s "$serial" shell am instrument -w -r -e class "$skip_test" "$runner" \
+    | tee "$outputs/offline-skips.txt" || status=$?
+if wait "$recorder"; then "$adb" -s "$serial" pull /sdcard/offline-skips.mp4 "$outputs/offline-skips.mp4" || true; fi
+for index in {0..6}; do
+    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/skip-$index.png" > "$outputs/skip-$index.png"
+done
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/offline-skips.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/offline-skips-logcat.txt"
+    exit 1
 fi
