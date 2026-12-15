@@ -1,6 +1,5 @@
 package dev.spofify.mobile.playback
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -73,7 +72,7 @@ internal fun PlaybackSeek(
             showFocus -> colors.tertiary
             else -> colors.primary
         }
-        val style = if (waveform == null) SeekbarStyle.PLAIN else preferredStyle
+        val hasWaveform = waveform != null && preferredStyle != SeekbarStyle.PLAIN
         Column(Modifier.fillMaxWidth()) {
             Slider(value, onValueChange = { drag = state.drag(drag, it) }, enabled = enabled,
                 valueRange = 0f..state.axisEnd,
@@ -84,22 +83,13 @@ internal fun PlaybackSeek(
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus }.semantics {
                     stateDescription = "${duration((value * 1000).toLong())} of ${duration((total * 1000).toLong())}"
-                    contentDescription = if (style == SeekbarStyle.PLAIN) "Playback position" else "Waveform seek"
+                    contentDescription = if (hasWaveform) "Waveform seek" else "Playback position"
                 },
-                thumb = {
-                    // Preserve Material Slider's original pointer-to-time mapping for both
-                    // track layouts. While analysis is present, style only changes the paint.
-                    if (waveform == null) Canvas(Modifier.size(14.dp)) { drawCircle(active) }
-                    else Spacer(Modifier.size(0.dp))
-                },
+                // A single thumb and track keep pointer mapping stable as samples arrive.
+                thumb = { Spacer(Modifier.size(0.dp)) },
                 track = {
-                    val progress = value / state.axisEnd
-                    if (waveform == null) Canvas(Modifier.fillMaxWidth().height(48.dp)) {
-                        drawPlainSeekRail(size.width * progress, active, inactive.copy(alpha = .5f))
-                    } else {
-                        val bins = remember(waveform) { displayWaveformBins(waveform.bins) }
-                        AnalyzedSeekTrack(style, bins, progress, preview != null, active)
-                    }
+                    val bins = remember(waveform) { waveform?.let { displayWaveformBins(it.bins) } }
+                    SeekTrack(preferredStyle, bins, value / state.axisEnd, preview != null, active)
                 })
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f).playerTimeLabelColumn(end = false)) {
@@ -131,7 +121,7 @@ private fun Modifier.playerTimeLabelColumn(end: Boolean): Modifier = layout { me
 }
 
 /** Max pooling preserves peaks and original amplitude; there is no per-song gain/autoscaling. */
-internal fun displayWaveformBins(bins: List<Int>, maximum: Int = 56): List<Int> {
+internal fun displayWaveformBins(bins: List<Int>, maximum: Int = SeekBarCount): List<Int> {
     require(maximum > 0)
     if (bins.size <= maximum) return bins
     return List(maximum) { index ->

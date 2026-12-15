@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,7 +67,7 @@ internal fun SheetMetadataAction(label: String, glyph: SpofifyGlyph, onClick: ()
     val source = remember { MutableInteractionSource() }
     Column {
         SheetActionContent(label, glyph, true,
-            Modifier.clickable(interactionSource = source, role = Role.Button, onClick = onClick),
+            Modifier.clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick),
             textColor = metadataActionColor(source))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
@@ -77,11 +75,9 @@ internal fun SheetMetadataAction(label: String, glyph: SpofifyGlyph, onClick: ()
 
 @Composable
 internal fun metadataActionColor(source: InteractionSource): Color {
-    val focused by source.collectIsFocusedAsState()
-    val hovered by source.collectIsHoveredAsState()
     val pressed by source.collectIsPressedAsState()
     val colors = MaterialTheme.colorScheme
-    return if (focused || hovered || pressed) colors.primary else colors.onSurfaceVariant
+    return if (pressed) colors.primary else colors.onSurfaceVariant
 }
 
 @Composable

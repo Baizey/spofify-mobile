@@ -20,7 +20,13 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 
-internal fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, inset: Float = 0f) {
+internal const val SeekBarCount = 56
+
+// A level rail uses the selected geometry without implying any peaks in the music.
+// These values are paint only. Seek timing always comes from the playback frame.
+private val uniformRail = List(SeekBarCount) { 102 }
+
+private fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, inset: Float) {
     val right = size.width - inset
     val split = cursor.coerceIn(inset, right)
     val y = size.height / 2f
@@ -30,7 +36,8 @@ internal fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed:
 }
 
 @Composable
-internal fun AnalyzedSeekTrack(style: SeekbarStyle, bins: List<Int>, progress: Float, seeking: Boolean, played: Color) {
+internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float, seeking: Boolean, played: Color) {
+    val bins = samples ?: uniformRail
     val colors = MaterialTheme.colorScheme
     val unplayed = colors.onSurfaceVariant.copy(alpha = if (style == SeekbarStyle.PLAIN) .5f else .65f)
     val background = colors.background

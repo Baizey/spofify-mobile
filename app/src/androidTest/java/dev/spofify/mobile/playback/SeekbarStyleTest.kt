@@ -124,17 +124,24 @@ class SeekbarStyleTest {
                 assertTrue("$label must render differently", rendered.add(image.fingerprint()))
                 save("seekbar-$index-${screenWidth}dp.png", image)
             }
+            // No samples yet. Keep every selected shape, the time axis and the same slider.
             compose.runOnIdle { content.value = TrackContentState(loadingWaveform = true) }
-            seek.assertContentDescriptionEquals("Playback position").assert(position)
-            assertEquals(bounds, seek.getUnclippedBoundsInRoot())
-            val fallback = seek.captureToImage().asAndroidBitmap().fingerprint()
+            val waiting = mutableSetOf<Int>()
+            SeekbarStyle.entries.forEachIndexed { index, style ->
+                compose.runOnIdle { preferences.select(style) }
+                seek.assertContentDescriptionEquals("Playback position").assert(position)
+                assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+                val image = seek.captureToImage().asAndroidBitmap()
+                assertTrue("$style collapsed to another style while loading", waiting.add(image.fingerprint()))
+                if (style == SeekbarStyle.PLAIN) assertEquals(rendered.first(), image.fingerprint())
+                save("seekbar-loading-$index-${screenWidth}dp.png", image)
+            }
             compose.runOnIdle { preferences.select(SeekbarStyle.RIBBON) }
-            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
-            assertEquals(SeekbarStyle.RIBBON, SeekbarPreferences(activity).style.value)
+            val ribbon = seek.captureToImage().asAndroidBitmap().fingerprint()
             compose.runOnIdle {
                 content.value = readyContent.copy(waveform = waveform.copy(durationSeconds = 120.0))
             }
-            assertEquals(fallback, seek.captureToImage().asAndroidBitmap().fingerprint())
+            assertEquals("Stale samples must never shape the ribbon", ribbon, seek.captureToImage().asAndroidBitmap().fingerprint())
             compose.runOnIdle { content.value = readyContent }
             seek.assertContentDescriptionEquals("Waveform seek")
 

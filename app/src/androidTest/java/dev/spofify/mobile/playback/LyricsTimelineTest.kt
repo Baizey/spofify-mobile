@@ -410,7 +410,7 @@ class LyricsTimelineTest {
         compose.waitUntilExactlyOneExists(waveform, 5_000)
         val unmeasured = controlBounds()
         compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
-        // Observe fallback before releasing the measured reply, so the first waveform cannot satisfy the wait.
+        // Wait for the new visit to discard the previous analysis before releasing the reply.
         compose.waitUntilExactlyOneExists(hasContentDescription("Playback position"), 5_000)
         releaseMeasured.complete(Unit)
         compose.waitUntilExactlyOneExists(waveform, 5_000)
@@ -455,12 +455,16 @@ class LyricsTimelineTest {
             override suspend fun detail(kind: MusicKind, id: String) = error("No browsing")
             override suspend fun artwork(kind: MusicKind, id: String) = bytes
         })
+        val releaseWaveform = CompletableDeferred<Unit>()
         val api = object : TrackContentApi {
             override val active = MutableStateFlow(true)
             override val isCurrent get() = active.value
-            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.READY, "wave", "product",
-                "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
-                durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
+            override suspend fun waveform(trackId: String): TrackWaveform {
+                releaseWaveform.await()
+                return TrackWaveform(trackId, WaveformState.READY, "wave", "product",
+                    "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
+                    durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
+            }
             override suspend fun lyrics(trackId: String) = timedLyrics
         }
         try {
@@ -470,10 +474,15 @@ class LyricsTimelineTest {
                         onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Navigation") }, onDismiss = {})
                 }
             }
-            val seek = compose.onNodeWithContentDescription("Waveform seek")
             val line = compose.onNodeWithText(lines[5].text)
             line.assertIsDisplayed()
-            seek.assertIsDisplayed()
+            val waiting = compose.onNodeWithContentDescription("Playback position")
+            val bounds = waiting.assertIsDisplayed().getUnclippedBoundsInRoot()
+            save("transport-loading.png")
+            releaseWaveform.complete(Unit)
+            compose.waitUntilExactlyOneExists(hasContentDescription("Waveform seek"), 5_000)
+            val seek = compose.onNodeWithContentDescription("Waveform seek")
+            assertEquals(bounds, seek.assertIsDisplayed().getUnclippedBoundsInRoot())
             save("transport-paused.png")
             compose.onNodeWithContentDescription("Play").performClick()
             compose.onNodeWithContentDescription("Pause").assertIsDisplayed()

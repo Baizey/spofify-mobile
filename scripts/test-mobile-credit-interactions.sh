@@ -105,7 +105,7 @@ for width in 320 600; do
     "$adb" -s "$serial" shell am instrument -w -r -e seekbarWidth "$width" -e class "$seekbar_test" "$runner" \
         > "$state/seekbar-${width}dp.txt" || status=$?
     renders=()
-    for key in picker 0 1 2 3 4 5 focus; do
+    for key in picker 0 1 2 3 4 5 loading-{0..5} focus; do
         name="seekbar-$key-${width}dp.png"
         renders+=("$name")
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
@@ -154,7 +154,7 @@ run_lyrics_case 1.0 measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout \
 "$adb" -s "$serial" shell screenrecord --time-limit 17 --bit-rate 4000000 /sdcard/transport.mp4 > "$state/record.log" 2>&1 &
 recorder=$!
 run_lyrics_case 1.0 transportKeepsTheCurrentLineAndWaveformWhileWaitingForTheDevice \
-    transport-paused.png transport-pending.png transport-playing.png transport-seek.png || lyrics_status=1
+    transport-loading.png transport-paused.png transport-pending.png transport-playing.png transport-seek.png || lyrics_status=1
 if wait "$recorder"; then "$adb" -s "$serial" pull /sdcard/transport.mp4 "$outputs/transport.mp4" || true; fi
 "$adb" -s "$serial" shell wm size 640x1140
 run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast \
