@@ -94,32 +94,38 @@ internal fun FullPlayer(
     onNavigate: (MusicDestination, PlayerCreditReturn?) -> Unit,
     accountMusic: AccountMusic? = null,
     seekbarStyle: SeekbarStyle = SeekbarStyle.default,
+    expanded: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val playback = controller.observeState()
-    val selection = playback.project { it.trackSelection() }.value ?: return
-    val track = selection.track
-    val binding = selection.binding
     val contentModel: TrackContentViewModel = viewModel(key = "track-content-${System.identityHashCode(contentApi)}",
         factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, local = localContent) } })
-    val content = contentModel.state.collectAsStateWithLifecycle()
+    val selection = playback.project { it.trackSelection() }.value
+    if (selection == null) {
+        LaunchedEffect(contentModel) { contentModel.select(null, "") }
+        return
+    }
+    val track = selection.track
+    val binding = selection.binding
     val recording by playback.project { it.displayRecording }
     val downloadOnly by playback.project { it.requiresDownloadedRecording }
     val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
+    // Load the current recording's peaks while the mini player is showing.
+    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive, expanded) {
+        contentModel.select(track.id, binding, recording, allowLive,
+            if (canReadRetained && accountMusic != null) suspend {
+                accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
+            } else null, expanded = expanded)
+    }
+    if (!expanded) return
+
+    val content = contentModel.state.collectAsStateWithLifecycle()
     fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording &&
         (if (recording != null) canReadRetained else allowLive)
     val currentContent = content.project { it.takeIf { value -> value.matchesCurrent() }
         ?: TrackContentState(trackId = track.id, binding = binding, recording = recording) }
-    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive) {
-        contentModel.select(track.id, binding, recording, allowLive,
-            if (canReadRetained && accountMusic != null) suspend {
-                accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
-            } else null)
-    }
-    // Collapsing the dialog doesn't end this visit. The account model retires its own
-    // reads on revocation and select() replaces them on the next distinct binding.
 
     var overlay by remember(controller, contentApi) {
         mutableStateOf(when (creditReturn?.placeFor(selection)) {

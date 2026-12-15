@@ -289,7 +289,7 @@ internal fun MusicRoot(
     }
     stores.Content {
       target?.let { active ->
-        if (expanded) FullPlayer(active, loader, source.content, source.local,
+        FullPlayer(active, loader, source.content, source.local, expanded = expanded,
             creditReturn = pendingPlayerReturn, onCreditReturnUsed = { pendingPlayerReturn = null }, accountMusic = player.music,
             seekbarStyle = seekbarPreferences.style.collectAsStateWithLifecycle().value,
             onNavigate = { destination, returnTo ->

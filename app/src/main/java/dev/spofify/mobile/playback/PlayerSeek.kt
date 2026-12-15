@@ -121,7 +121,7 @@ private fun Modifier.playerTimeLabelColumn(end: Boolean): Modifier = layout { me
 }
 
 /** Max pooling preserves peaks and original amplitude; there is no per-song gain/autoscaling. */
-internal fun displayWaveformBins(bins: List<Int>, maximum: Int = SeekBarCount): List<Int> {
+internal fun displayWaveformBins(bins: List<Int>, maximum: Int = 56): List<Int> {
     require(maximum > 0)
     if (bins.size <= maximum) return bins
     return List(maximum) { index ->

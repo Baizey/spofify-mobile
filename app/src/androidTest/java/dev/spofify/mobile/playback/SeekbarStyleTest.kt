@@ -124,7 +124,7 @@ class SeekbarStyleTest {
                 assertTrue("$label must render differently", rendered.add(image.fingerprint()))
                 save("seekbar-$index-${screenWidth}dp.png", image)
             }
-            // No samples yet. Keep every selected shape, the time axis and the same slider.
+            // Keep the thumb and time axis, with no invented peaks or Plain flash.
             compose.runOnIdle { content.value = TrackContentState(loadingWaveform = true) }
             val waiting = mutableSetOf<Int>()
             SeekbarStyle.entries.forEachIndexed { index, style ->
@@ -132,8 +132,12 @@ class SeekbarStyleTest {
                 seek.assertContentDescriptionEquals("Playback position").assert(position)
                 assertEquals(bounds, seek.getUnclippedBoundsInRoot())
                 val image = seek.captureToImage().asAndroidBitmap()
-                assertTrue("$style collapsed to another style while loading", waiting.add(image.fingerprint()))
                 if (style == SeekbarStyle.PLAIN) assertEquals(rendered.first(), image.fingerprint())
+                else {
+                    assertFalse("A measured style flashed before its samples", image.fingerprint() in rendered)
+                    waiting.add(image.fingerprint())
+                    assertEquals("Only the thumb should be visible while waiting", 1, waiting.size)
+                }
                 save("seekbar-loading-$index-${screenWidth}dp.png", image)
             }
             compose.runOnIdle { preferences.select(SeekbarStyle.RIBBON) }
