@@ -430,7 +430,7 @@ class PlaybackLifetimeTest {
 
     private class FakeTransport : PlaybackTransport {
         val sockets = mutableListOf<FakeSocket>()
-        override suspend fun connect(name: String, deviceId: String): PlaybackConnection =
+        override suspend fun connect(name: String, deviceId: String, reattachBasis: AccountBasis?): PlaybackConnection =
             FakeSocket().also { sockets += it }
     }
 

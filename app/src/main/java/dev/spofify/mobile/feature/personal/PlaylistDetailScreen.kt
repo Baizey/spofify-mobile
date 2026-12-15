@@ -75,7 +75,7 @@ internal fun PlaylistDetailScreen(
         notice(activatePlaylistRow(state, row, playback?.presentation?.forRows(),
             downloaded = music?.hasDownloadedTrack(row.track.id),
             offlineConfirmed = offline,
-            play = { track, playlist -> playback?.playTrack(track, playlist) == true },
+            play = { track, playlist -> playback?.playTrack(track, playlist, row.track.musicItem()) == true },
             openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) }))
     }
     val queueRow: (PlaylistSong) -> Unit = { row ->
@@ -83,7 +83,7 @@ internal fun PlaylistDetailScreen(
             val current = model.state.value
             current.context == context &&
                 canQueuePlaylistRow(current, row, playback?.presentation?.forRows(), music?.hasDownloadedTrack(row.track.id)) &&
-                row.reference(context)?.let { playback?.queueTrack(it, context) } == true
+                row.reference(context)?.let { playback?.queueTrack(it, context, preview = row.track.musicItem()) } == true
         }
     }
     DisposableEffect(model) {

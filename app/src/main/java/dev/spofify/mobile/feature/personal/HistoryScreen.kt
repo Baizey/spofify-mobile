@@ -329,21 +329,21 @@ internal fun RankedMusicRow(
     val locale = LocalConfiguration.current.locales[0]
     val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val plays = "${count.format(row.plays)} ${if (row.plays == 1L) "play" else "plays"}"
-    val item = row.item
+    val item = row.item?.copy(name = row.name)
     if (item != null && !row.metadataMissing) {
         val isTrack = item.kind == MusicKind.TRACK
         val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
         val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
         val open: () -> Unit = if (isTrack) ({
-            playHistoryTrack(row.id, item.hasAudio, trackIds, playback, details, notice, access, player)
+            playHistoryTrack(item, trackIds, playback, details, notice, access, player)
         }) else details
         fun queue(next: Boolean) {
             if (access.canPlay(row.id, item.hasAudio, playback?.presentation?.forRows())) {
-                notice(if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next) == true) null
+                notice(if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next, preview = item) == true) null
                     else PLAYBACK_ACTION_UNAVAILABLE)
             }
         }
-        MusicRow(item.copy(name = row.name), loader, gutter = rowGutter, availability = plays, onNavigate = navigate,
+        MusicRow(item, loader, gutter = rowGutter, availability = plays, onNavigate = navigate,
             availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
             cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
             onQueue = if (playable) ({ queue(false) }) else null,

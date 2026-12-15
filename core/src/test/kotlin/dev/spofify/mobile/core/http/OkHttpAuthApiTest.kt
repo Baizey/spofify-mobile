@@ -95,13 +95,14 @@ class OkHttpAuthApiTest {
         }
     }
 
-    @Test fun sessionClassifiesOnlyUnthrottledTransientStatusesAndNeverReplaysAtTransport() = runBlocking {
+    @Test fun sessionPassesCooldownToValidatorWithoutReplayingAtTransport() = runBlocking {
         MockWebServer().use { server ->
             server.start()
             val api = OkHttpAuthApi(ServerOrigin.parse(server.url("/").toString()))
             val cases = listOf(
                 Triple(503, null, true), Triple(502, null, true), Triple(408, null, true),
-                Triple(503, "0", false), Triple(503, "120", false), Triple(429, null, false),
+                Triple(503, "0", true), Triple(503, "120", true), Triple(429, null, true),
+                Triple(429, "20", true), Triple(503, "invalid", false),
                 Triple(401, null, false), Triple(403, null, false), Triple(404, null, false),
             )
             for ((index, case) in cases.withIndex()) {
@@ -114,8 +115,21 @@ class OkHttpAuthApiTest {
                 failure as AuthFailure
                 assertEquals(if (status == 401) AuthFailure.Kind.UNAUTHORIZED else AuthFailure.Kind.UNAVAILABLE, failure.kind)
                 assertEquals(transient, failure.transient)
+                if (transient) assertEquals((retryAfter?.toLong() ?: 0L) * 1_000L, failure.retryAfterMs)
                 assertEquals(index + 1, server.requestCount)
             }
+        }
+    }
+
+    @Test fun wholeCallDeadlineDoesNotPermanentlyStopSessionValidation() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val client = OkHttpAuthApi.defaultClient().newBuilder().callTimeout(500, TimeUnit.MILLISECONDS).build()
+            val api = OkHttpAuthApi(ServerOrigin.parse(server.url("/").toString()), client)
+            server.enqueue(response().setHeadersDelay(1, TimeUnit.SECONDS))
+            val failure = runCatching { withTimeout(3_000) { api.session(cookie()) } }.exceptionOrNull()
+            assertTrue("Unexpected failure: $failure", failure is AuthFailure && failure.transient)
+            assertEquals(1, server.requestCount)
         }
     }
 

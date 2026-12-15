@@ -105,7 +105,7 @@ internal fun Long.seconds() = this / 1_000.0
     val positionMs: Long, val sampledAtMs: Long, val status: String) {
     fun matches(cursor: AccountCursor) = key == cursor.key && occurrence == cursor.occurrence
 }
-@Serializable internal data class AccountBasis(val sessionId: String, val generation: Long, val revision: Long,
+@Serializable data class AccountBasis internal constructor(val sessionId: String, val generation: Long, val revision: Long,
     val occurrence: String? = null, val key: Long? = null, val successorKey: Long? = null)
 @Serializable internal data class AccountCommand(val id: String, val issuedAtMs: Long, val basis: AccountBasis, val action: JsonObject,
     val type: String = "command")
@@ -128,7 +128,7 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         if (i >= 0) complete = if (i == 0) ordered else ordered.subList(i, ordered.size) + ordered.subList(0, i)
     }
 
-    fun prepare(command: AccountCommand, projectedQueue: () -> List<PlaybackTrack>): Pending {
+    fun prepare(command: AccountCommand, preview: PlaybackTrack?, projectedQueue: () -> List<PlaybackTrack>): Pending {
         val a = command.action
         if (a.kind != "play" && a.kind != "add") return Pending(command, null)
         val selection = a.getValue("selection").jsonObject
@@ -139,14 +139,16 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         val resolved = if (full == null) library.resolveForProjection(ref, ctx) else null
         if (ref == null && full == null && resolved == null) return Pending(command, null)
         val candidates = full ?: resolved?.tracks ?: projectedQueue()
+        // The resolver already scoped its rows to this collection. The rows themselves
+        // acquire their playback context only below, when we build the preview.
         val index = if (ref == null) 0 else candidates.indexOfFirst {
-            it.id == ref.id && (ctx == null || sameContext(it.playbackContext, ctx)) &&
-                (ref.entryId == null || ref.entryId == it.entryId) && (ref.targetId == null || ref.targetId == it.targetId) &&
-                (ref.occurrenceId == null || ref.occurrenceId == it.occurrenceId)
+            ref.matches(it) && (resolved != null || ctx == null || sameContext(it.playbackContext, ctx))
         }
         val selected = when {
-            index < 0 && ref != null -> listOf(PlaybackTrack(ref.id, ref.id, emptyList(), "", "", 0.0, 0, 0, "low",
-                ref.entryId, ref.targetId, ref.occurrenceId, ctx))
+            index < 0 && ref != null -> {
+                val song = preview?.takeIf { it.id == ref.id } ?: PlaybackTrack(ref.id, "", emptyList(), "", "", 0.0, 0, 0, "")
+                listOf(song.copy(entryId = ref.entryId, targetId = ref.targetId, occurrenceId = ref.occurrenceId, playbackContext = ctx))
+            }
             ref == null -> candidates
             a.kind == "add" || ctx == null || full == null && resolved == null -> listOf(candidates[index])
             a["shuffle"]?.jsonPrimitive?.booleanOrNull == true -> candidates

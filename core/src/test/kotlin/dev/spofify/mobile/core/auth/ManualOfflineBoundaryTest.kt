@@ -38,7 +38,7 @@ class ManualOfflineBoundaryTest {
         rejected { repo.renew(id) }
         rejected { repo.get(id, listOf("api", "library")) }
         rejected { repo.mutate(id, listOf("api", "me", "queue"), "PUT", "{}") }
-        rejected { repo.playbackTransport(id).connect("phone", "device") }
+        rejected { repo.playbackTransport(id).connect("phone", "device", null) }
         rejected { repo.audio(id, "track", 20, 5) }
     }
 
@@ -64,7 +64,7 @@ class ManualOfflineBoundaryTest {
                             webSocket.send("queued-event")
                         }
                     }))
-                    val socket = repo.playbackTransport(id).connect("phone", "device")
+                    val socket = repo.playbackTransport(id).connect("phone", "device", null)
                     val admission = server.takeRequest(2, TimeUnit.SECONDS)!!
                     assertEquals("/api/me/player/connect", admission.path)
                     assertNull(admission.getHeader("Spofify-Playback-Start"))

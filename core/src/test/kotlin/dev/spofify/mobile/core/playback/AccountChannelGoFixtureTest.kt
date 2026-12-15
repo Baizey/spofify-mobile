@@ -54,7 +54,7 @@ class AccountChannelGoFixtureTest {
             fun phone(name: String, id: String, afterConnect: (PlaybackConnection) -> PlaybackConnection = { it }): Pair<AccountChannel, FixtureAudio> {
                 val audio = FixtureAudio()
                 val transport = sessions.playbackTransport(identity)
-                val channel = AccountChannel(PlaybackTransport { n, d -> afterConnect(transport.connect(n, d)) }, audio, scope)
+                val channel = AccountChannel(PlaybackTransport { n, d, basis -> afterConnect(transport.connect(n, d, basis)) }, audio, scope)
                 channels += channel
                 channel.connect(name, id)
                 return channel to audio

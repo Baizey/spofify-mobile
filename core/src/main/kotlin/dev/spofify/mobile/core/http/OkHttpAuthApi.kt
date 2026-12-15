@@ -6,6 +6,7 @@ import dev.spofify.mobile.core.auth.FeatureAuthority
 import dev.spofify.mobile.core.playback.PlaybackConnection
 import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -339,16 +340,22 @@ internal class OkHttpAuthApi(
         }
     }
 
-    private fun failure(response: Response) = AuthFailure(
-        if (response.code == 401) AuthFailure.Kind.UNAUTHORIZED else AuthFailure.Kind.UNAVAILABLE,
-        transient = isTransientReadStatus(response.code, response.header("Retry-After") != null),
-    )
+    private fun failure(response: Response): AuthFailure {
+        if (response.code == 401) return AuthFailure(AuthFailure.Kind.UNAUTHORIZED)
+        val cooldown = response.headers.retryAfterMs()
+        val retryable = if (response.request.method == "GET")
+            cooldown != Long.MAX_VALUE && (response.code == 429 || isTransientReadStatus(response.code))
+        else isTransientReadStatus(response.code, cooldown != null)
+        return AuthFailure(AuthFailure.Kind.UNAVAILABLE, retryable, cooldown ?: 0L)
+    }
 
     private fun transportFailure(
         error: IOException, cancelled: Boolean, sessionProbe: Boolean, readingKnownLength: Boolean = false,
     ) = AuthFailure(
         AuthFailure.Kind.UNAVAILABLE,
-        transient = !cancelled && when (error) {
+        // A whole-call timeout cancels its own OkHttp Call. The validator is
+        // still live, unlike an explicitly cancelled coroutine or retired account.
+        transient = sessionProbe && error is InterruptedIOException || !cancelled && when (error) {
             is SSLException -> false
             // Recovering network authority includes route and DNS failures, not just reads.
             is UnknownHostException, is SocketException -> sessionProbe || error.cause is EOFException

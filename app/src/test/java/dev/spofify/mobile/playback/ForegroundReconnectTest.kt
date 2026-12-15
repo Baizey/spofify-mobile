@@ -32,6 +32,7 @@ class ForegroundReconnectTest {
             override fun write(enabled: Boolean) { policy = enabled }
         }
         var reply = Reply.OK
+        var retryAfterMs = 0L
         var sessionCalls = 0
         var sessionGate: Deferred<Unit>? = null
         val repository = newRepo()
@@ -50,7 +51,7 @@ class ForegroundReconnectTest {
                         Reply.WRONG_ACCOUNT -> AuthReply(summary("wrong-account"), null, null)
                         Reply.INVALID -> throw AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
                         Reply.REJECTED -> throw AuthFailure(AuthFailure.Kind.UNAUTHORIZED)
-                        Reply.TRANSIENT -> throw AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = true)
+                        Reply.TRANSIENT -> throw AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = true, retryAfterMs = retryAfterMs)
                     }
                 }
             }
@@ -63,7 +64,7 @@ class ForegroundReconnectTest {
             override fun monotonicMs() = test.testScheduler.currentTime + elapsedDuringSuspend
             override fun wallTimeMs() = 1_700_000_000_000L + monotonicMs()
         }
-        val controller = AccountChannel(PlaybackTransport { _, _ ->
+        val controller = AccountChannel(PlaybackTransport { _, _, _ ->
             attempts++
             if (!socketUp) throw IOException("fixture socket unavailable")
             Socket().also { socket = it }
@@ -296,6 +297,44 @@ class ForegroundReconnectTest {
             assertEquals(1, f.attempts)
             assertEquals(PlaybackConnectionState.READY, f.view.connection)
             assertNull(playbackNotice(f.view))
+        }
+    }
+
+    @Test fun throttledProbeAndValidationRecoverAutomaticallyWithoutRacingTheCooldown() = runTest {
+        Fixture(this).use { f ->
+            f.start()
+            f.reply = Reply.TRANSIENT
+            f.retryAfterMs = 12_000
+            f.drop(); f.tick(6_000)
+            assertNull(f.repository.onlineGrant.value)
+            f.repository.networkImproved(); f.foreground(); f.tick(11_999)
+            assertEquals(2, f.sessionCalls)
+            f.tick(1)
+            assertEquals(3, f.sessionCalls)
+            f.reply = Reply.OK
+            f.socketUp = true
+            f.repository.networkImproved(); f.foreground(); f.tick(11_999)
+            assertEquals(3, f.sessionCalls)
+            f.tick(1)
+            assertEquals(4, f.sessionCalls)
+            f.snapshot()
+            assertNull(playbackNotice(f.view))
+            assertFalse(f.policy)
+        }
+    }
+
+    @Test fun manualOfflineCancelsScheduledValidationDuringServerCooldown() = runTest {
+        Fixture(this).use { f ->
+            f.start()
+            f.reply = Reply.TRANSIENT
+            f.retryAfterMs = 12_000
+            f.drop(); f.tick(6_000)
+            f.manual(true)
+            f.reply = Reply.OK
+            f.repository.networkImproved(); f.foreground(); f.tick(60_000)
+            assertEquals(2, f.sessionCalls)
+            assertNull(f.repository.onlineGrant.value)
+            assertTrue(f.policy)
         }
     }
 

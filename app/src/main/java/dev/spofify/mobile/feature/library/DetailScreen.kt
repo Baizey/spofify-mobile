@@ -77,7 +77,7 @@ internal fun DetailScreen(
             !row.hasAudio -> notice("Audio unavailable for this song.")
             !ready -> onOpen(row)
             // The server selects/rotates the complete album, not a local page or subset.
-            else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context) },
+            else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context, row) },
                 openDetails = null, notice = notice,
                 connectionLost = { playback.lostConnectionSince(player?.onlineReady == true) })
         }
@@ -85,7 +85,7 @@ internal fun DetailScreen(
     val playCollection = {
         send {
             if (context != null) playback?.playCollection(context)
-            else item?.let { playback?.playTrack(PlaybackTrackReference(it.id)) }
+            else item?.let { playback?.playTrack(PlaybackTrackReference(it.id), preview = it) }
         }
     }
 
@@ -128,7 +128,7 @@ internal fun DetailScreen(
             }
             itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
                 MusicRow(row, loader, onNavigate = onNavigate,
-                    onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context) } }) else null,
+                    onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
                     trackNumber = index + 1,
                     reservePopularity = true,
                     onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
@@ -155,14 +155,14 @@ internal fun DetailScreen(
                     menuItem = null
                     send {
                         if (selectedContext != null) playback?.playCollection(selectedContext)
-                        else playback?.playTrack(PlaybackTrackReference(selected.id), context)
+                        else playback?.playTrack(PlaybackTrackReference(selected.id), context, selected)
                     }
                 }
                 SheetAction("Queue", SpofifyGlyph.Queue, playable) {
                     menuItem = null
                     send {
                         if (selectedContext != null) playback?.queueCollection(selectedContext)
-                        else playback?.queueTrack(PlaybackTrackReference(selected.id), context)
+                        else playback?.queueTrack(PlaybackTrackReference(selected.id), context, preview = selected)
                     }
                 }
                 if (isTrack) {

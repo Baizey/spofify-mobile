@@ -221,7 +221,7 @@ class MediaSessionRoutingTest {
             }
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = isAuthorized()
         }
-        private val account = AccountChannel(PlaybackTransport { _, _ -> error("fixture has no network") },
+        private val account = AccountChannel(PlaybackTransport { _, _, _ -> error("fixture has no network") },
             audio, scope, object : PlaybackClock {
                 override fun monotonicMs() = SystemClock.elapsedRealtime()
                 override fun wallTimeMs() = 1_700_000_000_000 + monotonicMs()

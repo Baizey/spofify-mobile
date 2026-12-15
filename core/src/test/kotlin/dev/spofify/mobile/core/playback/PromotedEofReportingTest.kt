@@ -24,7 +24,7 @@ class PromotedEofReportingTest {
                 override fun monotonicMs() = testScheduler.currentTime
                 override fun wallTimeMs() = 1_700_000_000_000L + monotonicMs()
             }
-            val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, audio, backgroundScope, clock)
+            val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, audio, backgroundScope, clock)
             val rows = listOf("a", "b", "c").mapIndexed { index, id ->
                 val key = index + 1L
                 PlaybackTrack(id, id, emptyList(), "", "", 48.0, key, key, "low")

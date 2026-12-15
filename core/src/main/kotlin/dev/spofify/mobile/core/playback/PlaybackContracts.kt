@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.Flow
 
 /** Admission (including the credential-private hello) belongs to the transport. */
 fun interface PlaybackTransport {
-    suspend fun connect(name: String, deviceId: String): PlaybackConnection
+    suspend fun connect(name: String, deviceId: String, reattachBasis: AccountBasis?): PlaybackConnection
 }
 
 /** messages completes or fails immediately on socket/auth loss. Never replay frames. */

@@ -324,6 +324,23 @@ class LibraryClientTest {
         assertEquals(2, server.requestCount)
     } }
 
+    @Test fun continuingPlaybackSendsTheSharedBasisWithoutUploadingTheOfflineQueue() = runBlocking { fixture { server, sessions, identity ->
+        val hello = CompletableDeferred<String>()
+        server.enqueue(json("""{"ticket":"fixture-ticket"}"""))
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+            override fun onMessage(socket: okhttp3.WebSocket, text: String) { hello.complete(text) }
+        }))
+        val basis = dev.spofify.mobile.core.playback.AccountBasis("room", 3, 5, "old")
+        val connection = sessions.playbackTransport(identity).connect("Phone", "device", basis)
+        try {
+            val frame = kotlinx.serialization.json.Json.parseToJsonElement(withTimeout(3000) { hello.await() }) as JsonObject
+            assertFalse("local" in frame)
+            assertEquals(buildJsonObject {
+                put("sessionId", "room"); put("generation", 3); put("revision", 5); put("occurrence", "old")
+            }, frame["reattachBasis"])
+        } finally { connection.close() }
+    } }
+
     @Test fun playbackAdmissionKeepsTicketOutOfUrlAndUpgradesWithoutSubprotocol() = runBlocking { fixture { server, sessions, identity ->
         val hello = CompletableDeferred<String>()
         val snapshot = """{"type":"snapshot","sessionId":"room","connectionId":"socket-1","revision":0,
@@ -337,7 +354,7 @@ class LibraryClientTest {
             }
         }))
         val deviceName = "😀".repeat(64)
-        val connection = sessions.playbackTransport(identity).connect(deviceName, "fixture-device")
+        val connection = sessions.playbackTransport(identity).connect(deviceName, "fixture-device", null)
         try {
             val frame = kotlinx.serialization.json.Json.parseToJsonElement(withTimeout(3000) { hello.await() })
                 .let { it as kotlinx.serialization.json.JsonObject }
@@ -369,7 +386,7 @@ class LibraryClientTest {
         server.enqueue(json("""{"ticket":"fixture"}"""))
         server.enqueue(MockResponse().setResponseCode(101).setHeader("Connection", "Upgrade")
             .setHeader("Upgrade", "websocket").setHeader("Sec-WebSocket-Accept", "invalid"))
-        val failure = runCatching { withTimeout(3000) { sessions.playbackTransport(identity).connect("phone", "device") } }
+        val failure = runCatching { withTimeout(3000) { sessions.playbackTransport(identity).connect("phone", "device", null) } }
             .exceptionOrNull()
         assertTrue(failure.toString(), failure is AuthFailure)
         assertTrue(sessions.isCurrent(identity))
@@ -381,7 +398,7 @@ class LibraryClientTest {
         server.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
             override fun onMessage(socket: okhttp3.WebSocket, text: String) { hello.complete(text) }
         }).setHeader("Sec-WebSocket-Protocol", "unsolicited"))
-        val failure = runCatching { withTimeout(3000) { sessions.playbackTransport(identity).connect("phone", "device") } }
+        val failure = runCatching { withTimeout(3000) { sessions.playbackTransport(identity).connect("phone", "device", null) } }
             .exceptionOrNull()
         assertTrue(failure.toString(), failure is AuthFailure)
         assertNull(withTimeoutOrNull(100) { hello.await() })
@@ -391,7 +408,7 @@ class LibraryClientTest {
     @Test fun invalidDeviceNamesDoNotRequestAdmission() = runBlocking { fixture { server, sessions, identity ->
         val transport = sessions.playbackTransport(identity)
         for (name in listOf("", "  ", "a".repeat(65), "😀".repeat(65), "Phone\n", "\uD83D", "\uDE00")) {
-            assertTrue(runCatching { transport.connect(name, "fixture-device") }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { transport.connect(name, "fixture-device", null) }.exceptionOrNull() is IllegalArgumentException)
         }
         assertEquals(1, server.requestCount)
     } }

@@ -20,4 +20,6 @@ On Android 15 and later, an authorized native play requests the media foreground
 
 Playback retries admission and the first snapshot serially, with a ten-second deadline for each handshake. A failed player endpoint does not by itself retire HTTP authority: the app checks session reachability independently. Recovery restores the socket and online personal updates while any already-playing local visit stays private. Navigation does not restart either loop.
 
+Session GET timeouts and temporary HTTP failures, including 429, use the same validation loop. A valid Retry-After sets the earliest next probe even if connectivity improves or the app returns to the foreground. An unparseable cooldown stops automatic requests. Manual Offline cancels any pending probe.
+
 A malformed or wrong-account session validation response is not a transient outage. It stops validation without granting online access and retains the installed local identity. A mismatched live renewal can also retire the grant without starting validation. A current 401 signs out and clears the session. Foregrounding never restarts any of those stopped paths, authorizes a different account, or replays credentials.

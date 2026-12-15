@@ -1,6 +1,7 @@
 package dev.spofify.mobile.feature.personal
 
 import dev.spofify.mobile.core.personal.PersonalTrack
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.feature.library.activateTrackRow
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.feature.library.RowPlayback
@@ -26,11 +27,10 @@ internal fun playHistoryTrack(
     notice: (String?) -> Unit,
     access: HistoryTrackAccess = HistoryTrackAccess(),
     shownPlayer: RowPlayback? = playback?.presentation?.forRows(),
-) = playHistoryTrack(track.id, track.hasAudio, orderedTrackIds, playback, openDetails, notice, access, shownPlayer)
+) = playHistoryTrack(track.musicItem(), orderedTrackIds, playback, openDetails, notice, access, shownPlayer)
 
 internal fun playHistoryTrack(
-    id: String,
-    hasAudio: Boolean,
+    item: MusicItem,
     orderedTrackIds: List<String>,
     playback: AppPlayback?,
     openDetails: (() -> Unit)?,
@@ -38,7 +38,7 @@ internal fun playHistoryTrack(
     access: HistoryTrackAccess,
     shownPlayer: RowPlayback? = playback?.presentation?.forRows(),
 ) {
-    activateTrackRow(id, access.canPlay(id, hasAudio, shownPlayer),
-        play = { playback?.playOrderedTrack(it.id, orderedTrackIds) }, openDetails = openDetails, notice = notice,
+    activateTrackRow(item.id, access.canPlay(item.id, item.hasAudio, shownPlayer),
+        play = { playback?.playOrderedTrack(item, orderedTrackIds) }, openDetails = openDetails, notice = notice,
         connectionLost = { playback?.lostConnectionSince(shownPlayer?.onlineReady == true) == true })
 }

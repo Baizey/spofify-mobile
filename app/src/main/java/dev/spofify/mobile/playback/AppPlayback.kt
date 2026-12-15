@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.designsystem.TrackRowCue
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,15 +81,15 @@ internal class AppPlayback(val controller: AccountChannel,
     fun lostConnectionSince(onlineWhenShown: Boolean): Boolean =
         onlineWhenShown && current() && !controller.hasOpenPlaybackConnection
 
-    fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null): Boolean =
-        presentation.canLoadTrack && dispatch { playTrack(track, context) } == true
-    fun playOrderedTrack(trackId: String, orderedTrackIds: List<String>): Boolean =
-        presentation.canLoadTrack && dispatch { playOrderedTrack(trackId, orderedTrackIds) } == true
+    fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null, preview: MusicItem? = null): Boolean =
+        presentation.canLoadTrack && dispatch { playTrack(track, context, preview?.toPlayback()) } == true
+    fun playOrderedTrack(item: MusicItem, orderedTrackIds: List<String>): Boolean =
+        presentation.canLoadTrack && dispatch { playOrderedTrack(item.id, orderedTrackIds, item.toPlayback()) } == true
     fun playCollection(context: PlaybackContext): Boolean = presentation.canLoadTrack && dispatch { playCollection(context) } == true
     fun queueCollection(context: PlaybackContext, next: Boolean = false): Boolean =
         presentation.canLoadTrack && dispatch { queueCollection(context, next) } == true
-    fun queueTrack(track: PlaybackTrackReference, context: PlaybackContext? = null, next: Boolean = false): Boolean =
-        presentation.canLoadTrack && dispatch { queueTrack(track, context, next) } == true
+    fun queueTrack(track: PlaybackTrackReference, context: PlaybackContext? = null, next: Boolean = false, preview: MusicItem? = null): Boolean =
+        presentation.canLoadTrack && dispatch { queueTrack(track, context, next, preview?.toPlayback()) } == true
     fun toggleShuffle() { dispatch { toggleShuffle() } }
     fun cycleRepeat() { dispatch { cycleRepeat() } }
     fun setShuffle(enabled: Boolean) { dispatch { setShuffle(enabled) } }

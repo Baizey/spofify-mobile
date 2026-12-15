@@ -63,12 +63,12 @@ internal fun MusicActionsSheet(
                 SheetGroup("Listen")
             } else SheetHeading(item.name)
             SheetAction("Play now", SpofifyGlyph.Play, playable) {
-                if (item.kind == MusicKind.TRACK) controller?.playTrack(PlaybackTrackReference(item.id), collection)
+                if (item.kind == MusicKind.TRACK) controller?.playTrack(PlaybackTrackReference(item.id), collection, item)
                 else collection?.let { controller?.playCollection(it) }
                 onDismiss()
             }
             SheetAction("Queue", SpofifyGlyph.Queue, playable) {
-                if (item.kind == MusicKind.TRACK) controller?.queueTrack(PlaybackTrackReference(item.id), collection)
+                if (item.kind == MusicKind.TRACK) controller?.queueTrack(PlaybackTrackReference(item.id), collection, preview = item)
                 else collection?.let { controller?.queueCollection(it) }
                 onDismiss()
             }
