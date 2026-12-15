@@ -4,9 +4,13 @@ import dev.spofify.mobile.core.cache.MusicRecording
 import java.io.Closeable
 import kotlinx.coroutines.flow.Flow
 
+/** Only the cursor is offered. The shared queue remains on the server. */
+class PlaybackReturn internal constructor(internal val basis: AccountBasis, internal val cursor: AccountCursor)
+
 /** Admission (including the credential-private hello) belongs to the transport. */
 fun interface PlaybackTransport {
-    suspend fun connect(name: String, deviceId: String): PlaybackConnection
+    suspend fun connect(name: String, deviceId: String, offer: PlaybackReturn?): PlaybackConnection
+    suspend fun connect(name: String, deviceId: String) = connect(name, deviceId, null)
 }
 
 /** messages completes or fails immediately on socket/auth loss. Never replay frames. */

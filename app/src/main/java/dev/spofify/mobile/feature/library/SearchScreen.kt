@@ -67,7 +67,7 @@ internal fun SearchScreen(
         imeWasVisible = imeVisible
     }
     fun queue(item: MusicItem, next: Boolean) {
-        if (item.kind == MusicKind.TRACK) playback?.queueTrack(PlaybackTrackReference(item.id), next = next)
+        if (item.kind == MusicKind.TRACK) playback?.queueTrack(PlaybackTrackReference(item.id), next = next, preview = item)
         else playback?.queueCollection(PlaybackContext(item.kind.name.lowercase(java.util.Locale.ROOT), item.id, item.name), next)
     }
     DisposableEffect(model) {

@@ -150,6 +150,7 @@ run_lyrics_case 1.0 artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence l
 run_lyrics_case 1.0 measuredWaveformAt320dpKeepsControlsAlignedWithoutReadout \
     full-player-measured-waveform-320dp.png || lyrics_status=1
 "$adb" -s "$serial" shell wm size 640x1480
+run_lyrics_case 1.0 newSelectionShowsItsTitleBeforeTheDeviceResponds pending-track-title.png || lyrics_status=1
 # Capture the transition too. Some virtual devices have no video encoder, so require the PNGs independently.
 "$adb" -s "$serial" shell screenrecord --time-limit 17 --bit-rate 4000000 /sdcard/transport.mp4 > "$state/record.log" 2>&1 &
 recorder=$!

@@ -455,7 +455,7 @@ class AccountPersonalGoFixtureTest {
                         }
                     }
                     val local = withContext(looper) {
-                        AccountChannel(PlaybackTransport { _, _ -> error("Unexpected offline socket") }, offlineAudio, scope,
+                        AccountChannel(PlaybackTransport { _, _, _ -> error("Unexpected offline socket") }, offlineAudio, scope,
                             library = object : LocalPlaybackLibrary {
                                 override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) =
                                     context?.let { reopenedSource.resolveCachedPlaylist(it, track, survivingIds) }

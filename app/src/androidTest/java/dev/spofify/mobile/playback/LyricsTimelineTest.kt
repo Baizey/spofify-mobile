@@ -24,6 +24,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import dev.spofify.mobile.core.content.*
 import dev.spofify.mobile.core.library.LibraryApi
+import dev.spofify.mobile.core.library.Artist
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
@@ -435,6 +437,42 @@ class LyricsTimelineTest {
         assertSeek(20_000)
     }
 
+    @Test fun newSelectionShowsItsTitleBeforeTheDeviceResponds() {
+        startPlayback(expectedScale = 1f)
+        val selected = MusicItem(MusicKind.TRACK, "7hMAc1FU4KcTdeV8H9a2LR", "Sea of Light",
+            listOf(Artist("artist", "Aria Vale")), "album", "Horizon", "", 185_000, 1, true, 0, 0)
+        val loader = ImageLoader.Builder(compose.activity).build()
+        val content = object : TrackContentApi {
+            override val active = MutableStateFlow(true)
+            override val isCurrent get() = active.value
+            override suspend fun waveform(trackId: String): TrackWaveform = awaitCancellation()
+            override suspend fun lyrics(trackId: String): TrackLyrics = awaitCancellation()
+        }
+        try {
+            var expanded by mutableStateOf(false)
+            compose.setContent {
+                SpofifyTheme {
+                    if (expanded) FullPlayer(fixture.playback, loader, content, localContent = false, creditReturn = null,
+                        onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Navigation") }, onDismiss = {})
+                    else MiniPlayer(fixture.playback, loader, onExpand = { expanded = true }, onDevices = {},
+                        onNavigate = { error("Navigation") })
+                }
+            }
+            compose.runOnIdle {
+                assertTrue(fixture.playback.playOrderedTrack(selected, listOf("night", selected.id)))
+                val selection = fixture.socket.commands.single().getJSONObject("action").getJSONObject("selection")
+                assertEquals(selected.id, selection.getJSONObject("track").getString("id"))
+                assertFalse(selection.toString().contains(selected.name))
+            }
+            compose.onNodeWithContentDescription("Open player for Sea of Light").assertIsDisplayed()
+            compose.runOnIdle { expanded = true }
+            compose.onNodeWithText("Sea of Light").assertIsDisplayed()
+            compose.onNodeWithText("Aria Vale", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText(selected.id).assertDoesNotExist()
+            save("pending-track-title.png")
+        } finally { loader.shutdown() }
+    }
+
     @Test fun transportKeepsTheCurrentLineAndWaveformWhileWaitingForTheDevice() {
         startPlayback(expectedScale = 1f, cursorMs = 0)
         val cover = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
@@ -641,7 +679,7 @@ class LyricsTimelineTest {
         var live = TrackContentState()
         val track = PlaybackTrack("night", "Night Drive", listOf(PlaybackArtist("Halcyon Avenue", "artist")),
             "Midnight", "album", 250.0, 1, 1, "low")
-        val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
+        val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, object : AudioExecutor {
             override val observations = emptyFlow<AudioObservation>()
             override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("Remote output only")
             override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,

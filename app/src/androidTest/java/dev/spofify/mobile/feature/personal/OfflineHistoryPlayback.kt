@@ -12,7 +12,7 @@ internal class OfflineHistoryPlayback(
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val resolved = mutableListOf<Pair<PlaybackTrackReference, PlaybackContext?>>()
-    private val channel = AccountChannel(PlaybackTransport { _, _ -> error("Work Offline must not open a socket") },
+    private val channel = AccountChannel(PlaybackTransport { _, _, _ -> error("Work Offline must not open a socket") },
         object : AudioExecutor {
             private var current = AudioFacts()
             override val observations = emptyFlow<AudioObservation>()

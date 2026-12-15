@@ -8,6 +8,8 @@ import dev.spofify.mobile.core.http.FeatureTransport
 import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import dev.spofify.mobile.core.offline.retryOfflineBackpressure
+import dev.spofify.mobile.core.playback.AccountBasis
+import dev.spofify.mobile.core.playback.AccountCursor
 import dev.spofify.mobile.core.playback.PlaybackTransport
 import dev.spofify.mobile.core.playback.isValidDeviceName
 import kotlinx.serialization.Serializable
@@ -91,9 +93,10 @@ class SessionRepository(
     @Serializable private class Admission(val ticket: String)
     @Serializable private class Hello(
         val type: String, val ticket: String, val name: String, val deviceId: String, val canPlay: Boolean,
+        val reattachBasis: AccountBasis? = null, val returnCursor: AccountCursor? = null,
     )
 
-    fun playbackTransport(expected: AccountIdentity): PlaybackTransport = PlaybackTransport { name, deviceId ->
+    fun playbackTransport(expected: AccountIdentity): PlaybackTransport = PlaybackTransport { name, deviceId, offer ->
         require(isValidDeviceName(name))
         require(deviceId.isNotBlank() && deviceId.toByteArray().size <= 128 && deviceId.none(Char::isISOControl))
         featureExchange(expected) { client, record, headers, authority ->
@@ -109,7 +112,7 @@ class SessionRepository(
                 if (!authority.isCurrent || !sameCredential(saved, record))
                     throw CancellationException("Session retired")
             }
-            val hello = featureJson.encodeToString(Hello("hello", admission.ticket, name, deviceId, true))
+            val hello = featureJson.encodeToString(Hello("hello", admission.ticket, name, deviceId, true, offer?.basis, offer?.cursor))
             transport.socket(record.cookie, hello, authority, headers)
         }
     }
@@ -505,7 +508,7 @@ class SessionRepository(
                 val record = requireNotNull(saved)
                 val token = advance(current.copy(notice = AuthNotice.CONNECTION_FAILED))
                 mutableValidation.value = OnlineValidation.UNAVAILABLE
-                operationLocked { validateInstalled(token, record, afterFailure = true) }
+                operationLocked { validateInstalled(token, record, failure.retryAfterMs) }
             }
             job.start()
         }
@@ -564,7 +567,7 @@ class SessionRepository(
         job.start()
     }
 
-    private suspend fun validateInstalled(token: Long, record: StoredSession, afterFailure: Boolean = false) {
+    private suspend fun validateInstalled(token: Long, record: StoredSession, initialRetryMs: Long? = null) {
         val backoff = ReconnectBackoff()
         synchronized(lock) {
             if (token != generation || !bootstrapAllowed) return
@@ -579,9 +582,9 @@ class SessionRepository(
             }
             require(client.origin == origin)
             client.validateCookie(record.cookie)
-            var waiting = afterFailure
+            var retryMs = initialRetryMs
             while (true) {
-                if (waiting) backoff.waitAfterFailure()
+                retryMs?.let { backoff.waitAfterFailure(it) }
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) { if (token != generation || !bootstrapAllowed) return }
                 val response = try { client.session(record.cookie) } catch (failure: AuthFailure) {
@@ -591,7 +594,7 @@ class SessionRepository(
                         if (token != generation || !bootstrapAllowed) return
                         markUnavailableLocked()
                     }
-                    waiting = true
+                    retryMs = failure.retryAfterMs
                     continue
                 }
                 if (response.session.accountId != record.session.accountId) throw AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)

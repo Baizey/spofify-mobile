@@ -52,7 +52,7 @@ internal fun RecentScreen(
     }
     fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
         if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation?.forRows())) {
-            notice(if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next) == true) null
+            notice(if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next, preview = entry.track.musicItem()) == true) null
                 else PLAYBACK_ACTION_UNAVAILABLE)
         }
     }

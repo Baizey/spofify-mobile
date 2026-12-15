@@ -39,7 +39,7 @@ class DevicePickerTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val socket = RosterSocket()
-    private val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
+    private val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, object : AudioExecutor {
         override val observations = emptyFlow<AudioObservation>()
         override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("Remote output only")
         override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,

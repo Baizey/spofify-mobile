@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.network
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -33,13 +34,15 @@ class ReconnectBackoff {
     }
 
     /** Returns true only for a positive connectivity change, which resets the retry cadence. */
-    suspend fun waitAfterFailure(): Boolean {
+    suspend fun waitAfterFailure(minimumMs: Long = 0): Boolean {
         val shift = (next - (FAST_RETRIES - 1)).coerceAtLeast(0)
         val delayMillis = 2_000L shl shift
+        // Hints may shorten local backoff, never the server's Retry-After.
+        delay(minimumMs)
         val foreground = CompletableDeferred<Unit>()
         synchronized(foregroundLock) { foregroundWait = foreground }
         val improved = try {
-            withTimeoutOrNull(delayMillis) {
+            withTimeoutOrNull(delayMillis - minimumMs) {
                 select {
                     networkRestored.onReceive { true }
                     foreground.onAwait { false }
@@ -48,12 +51,14 @@ class ReconnectBackoff {
         } finally {
             synchronized(foregroundLock) { foregroundWait = null }
         }
-        if (improved == true) reset() else {
-            next = (next + 1).coerceAtMost(FAST_RETRIES - 1 + MAX_SHIFT)
-            // After skipping a wait, require a full scheduled wait before another foreground wake.
-            if (improved == null) synchronized(foregroundLock) { foregroundUsed = false }
+        if (improved == true || networkRestored.tryReceive().isSuccess) {
+            reset()
+            return true
         }
-        return improved == true
+        next = (next + 1).coerceAtMost(FAST_RETRIES - 1 + MAX_SHIFT)
+        // After skipping a wait, require a full scheduled wait before another foreground wake.
+        if (improved == null) synchronized(foregroundLock) { foregroundUsed = false }
+        return false
     }
 
     companion object {

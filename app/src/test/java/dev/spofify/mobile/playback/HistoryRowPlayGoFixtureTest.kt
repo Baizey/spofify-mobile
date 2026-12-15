@@ -263,8 +263,8 @@ class HistoryRowPlayGoFixtureTest {
         val incoming = mutableListOf<JsonObject>()
         private val outgoing = mutableListOf<JsonObject>()
         var delayExecute: CompletableDeferred<Unit>? = null
-        override suspend fun connect(name: String, deviceId: String): PlaybackConnection {
-            val live = delegate.connect(name, deviceId)
+        override suspend fun connect(name: String, deviceId: String, offer: PlaybackReturn?): PlaybackConnection {
+            val live = delegate.connect(name, deviceId, offer)
             return object : PlaybackConnection by live {
                 override val messages = live.messages.onEach { text ->
                     val frame = parse(text)

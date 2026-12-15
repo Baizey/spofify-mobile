@@ -168,7 +168,7 @@ class LyricTimelineTest {
                 return AudioResult.OK
             }
         }
-        val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, audio, backgroundScope)
+        val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, audio, backgroundScope)
         var accountCurrent = true
         val app = AppPlayback(channel) { accountCurrent }
         try {

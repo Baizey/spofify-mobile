@@ -249,7 +249,7 @@ class AccountPlayStartTest {
             override fun monotonicMs() = test.testScheduler.currentTime
             override fun wallTimeMs() = 50_000 + monotonicMs()
         }
-        val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, audio, test.backgroundScope, clock,
+        val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, audio, test.backgroundScope, clock,
             library = object : LocalPlaybackLibrary {
                 override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
                     if (!local) return null

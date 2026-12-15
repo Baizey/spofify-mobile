@@ -1018,7 +1018,7 @@ class AccountPersonalSourceTest {
         })
         val saved = PersonalCacheFile(root, identity)
         var socket = TestSocket()
-        private val channel = AccountChannel(PlaybackTransport { _, _ -> socket }, object : AudioExecutor {
+        private val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, object : AudioExecutor {
             override val observations = emptyFlow<AudioObservation>()
             override fun facts() = AudioFacts()
             override fun pause() = Unit

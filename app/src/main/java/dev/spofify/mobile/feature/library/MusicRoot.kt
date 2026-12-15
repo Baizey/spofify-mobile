@@ -156,7 +156,7 @@ internal fun MusicRoot(
             focus.clearFocus()
             keyboard?.hide()
             if (item.kind == MusicKind.TRACK) activateTrackRow(item.id, item.hasAudio && rowReadiness?.first == true,
-                play = { target?.playTrack(it) },
+                play = { target?.playTrack(it, preview = item) },
                 connectionLost = { target?.lostConnectionSince(rowReadiness?.second == true) == true },
                 openDetails = { navigate(MusicDestination.Detail(item.kind, item.id)) },
                 notice = notice)
