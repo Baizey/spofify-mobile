@@ -718,7 +718,15 @@ class AccountChannel(
         confirmed = next
         revision = r
         delta.queue?.let { projection.rememberCollection(it.rows, it.collectionFirst) }
-        if (delta.cursor != null) actual = null
+        if (delta.cursor != null) {
+            actual = null
+            // Another device can seek back to the exact old command position
+            // (often zero). Only pause/resume leave the displayed time alone.
+            when (routed?.action?.kind) {
+                "pause", "resume" -> Unit
+                else -> displayedCursor = null
+            }
+        }
         routed?.let { pending[it.id]?.reflected = true }
         retireSettled()
         if (isOwner()) {

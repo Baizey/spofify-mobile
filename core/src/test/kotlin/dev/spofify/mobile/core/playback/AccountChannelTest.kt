@@ -1284,6 +1284,18 @@ class AccountChannelTest {
         assertEquals(0.0, f.view.playback?.elapsed)
     }
 
+    @Test fun anotherDeviceCanSeekBackToTheOriginalPositionBeforeItsNextSample() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        f.snapshot(owner = "other", observation = AccountObservation(1, "first", 14_500, WALL, "playing"))
+        assertEquals(14.5, f.view.playback?.elapsed)
+        val seek = AccountCommand("other:1", WALL, AccountBasis("room", 1, 1, "first", 1),
+            fields("type" to "seek", "positionMs" to 0L))
+        f.delta(2, AccountDelta(cursor = first), seek)
+        assertEquals(0.0, f.view.playback?.elapsed)
+        assertFalse(requireNotNull(f.view.playback).hasReportedPlayback)
+    }
+
     @Test fun seekingKeepsTheSameRecordingForDisplayButCannotAuthorizeItsOldDecoder() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()
