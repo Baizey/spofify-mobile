@@ -3,6 +3,11 @@ package dev.spofify.mobile.playback
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.os.SystemClock
+import android.view.ViewTreeObserver
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -79,6 +84,19 @@ class OfflineSkipTest {
         compose.waitUntilAtLeastOneExists(open, 10_000)
         compose.onNode(open).performClick()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // Compose test actions normally wait for idle. Watch every actual draw between
+        // actions too, so even a single missing waveform fails on devices without video.
+        val waveform = hasContentDescription("Waveform seek")
+        compose.waitUntilAtLeastOneExists(waveform, 8_000)
+        val root = compose.onNode(waveform).fetchSemanticsNode().root as ViewRootForTest
+        var frames = 0
+        var missing = 0
+        val observer = ViewTreeObserver.OnDrawListener {
+            val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+            frames++
+            if (nodes.none { "Waveform seek" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }) missing++
+        }
+        compose.runOnIdle { root.view.viewTreeObserver.addOnDrawListener(observer) }
         val sequence = listOf(0, 1, 2, 1, 0, 1, 2)
         for ((visit, index) in sequence.withIndex()) {
             val song = songs[index]
@@ -90,7 +108,7 @@ class OfflineSkipTest {
                 val view = phone.view
                 view?.current?.id == song.id && view.localRecording?.sha256 == song.sha && view.playback?.isPlaying == true
             }
-            compose.waitUntilAtLeastOneExists(hasContentDescription("Waveform seek"), 5_000)
+            compose.waitUntilAtLeastOneExists(waveform, 5_000)
             compose.onNode(hasText(song.title) and hasAnyAncestor(isDialog())).assertIsDisplayed()
             compose.runOnIdle {
                 assertTrue(phone.audio.player.isPlaying)
@@ -105,7 +123,12 @@ class OfflineSkipTest {
             }
             image.recycle()
         }
-        compose.runOnIdle { target.pause() }
+        compose.runOnIdle {
+            root.view.viewTreeObserver.removeOnDrawListener(observer)
+            target.pause()
+            assertTrue("Expected draws for all skips", frames >= sequence.size - 1)
+            assertEquals("Missing waveform in $missing of $frames draws", 0, missing)
+        }
     }
 
     private class Origin(private val songs: List<Tone>) : Dispatcher() {

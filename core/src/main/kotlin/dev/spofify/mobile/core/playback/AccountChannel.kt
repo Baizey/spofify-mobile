@@ -292,7 +292,8 @@ class AccountChannel(
             localDecodedDurationSeconds = displayAudio?.decodedDuration(),
             localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
             localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null,
-            offlineConfirmed = manual || connectionFailed, localDisplay = display)
+            offlineConfirmed = manual || connectionFailed, localDisplay = display,
+            preparingDownload = (!online || retainedLocal) && display == null && visit != null && engine.preparing(visit))
         if (next != v) view.value = next
     }
 

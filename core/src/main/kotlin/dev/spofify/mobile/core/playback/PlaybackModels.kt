@@ -169,6 +169,8 @@ data class PlaybackView(
     /** Manual mode or a failed connection. Local playback alone also works during startup. */
     val offlineConfirmed: Boolean = false,
     val localDisplay: LocalMediaDisplay? = null,
+    /** A local visit is preparing. This grants no decoder or seek authority. */
+    val preparingDownload: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

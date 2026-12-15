@@ -32,8 +32,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
+import dev.spofify.mobile.core.cache.StoredSong
 import dev.spofify.mobile.core.content.TrackContentApi
 import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.core.offline.RetainedTrackContent
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
@@ -83,6 +85,37 @@ private sealed interface PlayerOverlay {
     }
 }
 
+// Keep each read with its exact download as it moves from next/previous to current.
+// Leaving the three-song window cancels the read and releases its content.
+@Composable
+private fun nearbyDownload(
+    playback: State<PlayerPresentation>, music: AccountMusic, api: TrackContentApi,
+    retained: Map<String, StoredSong>, current: String,
+): RetainedTrackContent? {
+    val nearby by playback.project { it.queue?.nearbyTrackIds().orEmpty() }
+    var selected: RetainedTrackContent? = null
+    for (id in nearby) {
+        val recording = retained[id]?.takeIf { it.offline }?.contentRecording ?: continue
+        val active = id == current
+        val entry = key(music, api, recording) {
+            produceState<RetainedTrackContent?>(null, active) {
+                // A cold current song already has a reader in TrackContentViewModel.
+                if (!active && value == null) value = music.readRetainedContent(id, recording, true) { api.isCurrent }
+            }
+        }
+        if (active) selected = entry.value
+    }
+    return selected
+}
+
+internal fun PlaybackQueueState.nearbyTrackIds(): List<String> {
+    if (current == null) return emptyList()
+    return (-1..1).mapNotNull { offset ->
+        val index = position + offset
+        queue.getOrNull(if (repeat == "all") index.mod(queue.size) else index)?.id
+    }.distinct()
+}
+
 @Composable
 internal fun FullPlayer(
     controller: AppPlayback,
@@ -109,14 +142,18 @@ internal fun FullPlayer(
     val binding = selection.binding
     val recording by playback.project { it.displayRecording }
     val downloadOnly by playback.project { it.requiresDownloadedRecording }
-    val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
+    val inventory = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val retained = inventory[track.id]
+    val nearby = if (downloadOnly && accountMusic != null) {
+        nearbyDownload(playback, accountMusic, contentApi, inventory, track.id)
+    } else null
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
     // Load the current recording's peaks while the mini player is showing.
     LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive, expanded) {
         contentModel.select(track.id, binding, recording, allowLive,
             if (canReadRetained && accountMusic != null) suspend {
-                accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
+                nearby ?: accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
             } else null, expanded = expanded)
     }
     if (!expanded) return
@@ -190,7 +227,8 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle) { seconds, source ->
+                        val preview = if (contentApi.isCurrent && (recording == null || canReadRetained)) nearby?.waveform else null
+                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
                             controller.seek(seekContext, seconds, source)
                         }
                         FullPlayerTransport(playback, controller)

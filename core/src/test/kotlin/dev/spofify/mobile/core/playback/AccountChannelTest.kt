@@ -1400,9 +1400,12 @@ class AccountChannelTest {
         f.channel.resume(); runCurrent()
         assertNull(f.view.localRecording)
         assertEquals(saved, f.view.localDisplay?.recording)
+        assertFalse(f.view.preparingDownload)
         f.channel.next(); runCurrent() // Same track ID on a different row.
+        assertTrue(f.view.preparingDownload)
         assertNull(f.view.localDisplay)
         f.channel.stop(); runCurrent()
+        assertFalse(f.view.preparingDownload)
         assertNull(f.view.localDisplay)
     }
 
