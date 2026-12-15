@@ -22,7 +22,6 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private fun storedIds(songs: List<StoredSong>) = songs.filter { it.key.owner == owner && it.offline }
         .mapTo(hashSetOf()) { it.key.id }
     private val ids = MutableStateFlow<Set<String>>(emptySet())
-    val downloadedIds = ids.asStateFlow()
 
     /** Null means the account’s verified download inventory is unavailable, not empty. */
     fun hasDownloadedTrack(id: String): Boolean? {
@@ -44,7 +43,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val ownerActive = sessions.state.map { (it as? AuthState.Authenticated)?.identity == identity }
         .stateIn(scope, SharingStarted.Eagerly, sessions.isCurrent(identity))
     @OptIn(ExperimentalCoroutinesApi::class)
-    val historyDownloads: Flow<Set<String>?> = combine(ownerActive, storage.ready.flatMapLatest { store ->
+    val verifiedDownloads: Flow<Set<String>?> = combine(ownerActive, storage.ready.flatMapLatest { store ->
         store?.songs?.map(::storedIds) ?: flowOf(null)
     }) { active, verified -> verified.takeIf { active && sessions.isCurrent(identity) } }.distinctUntilChanged()
     private val preferences = app.getSharedPreferences("offline-v2-playlists", 0)

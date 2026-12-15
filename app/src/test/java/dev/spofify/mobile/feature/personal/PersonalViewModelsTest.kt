@@ -148,6 +148,42 @@ class PersonalViewModelsTest {
         assertEquals(acceptedAt, source.replica.snapshots.value.details.getValue(summary.id).refreshedAt)
     }
 
+    @Test fun onlyConfirmedAudioAndVerifiedOfflineMissesBadgePlaylistRows() = runTest(dispatcher) {
+        val source = Source()
+        val replica = source.replica
+        val model = keep(PlaylistDetailViewModel(source, summary.id))
+        val list = summary.copy(availableCount = 1)
+        val rows = listOf(PersonalManualEntry("first", 0, track),
+            PersonalManualEntry("second", 1, track.copy(id = "silent", hasAudio = false)))
+        fun labels(offline: Boolean = false, downloaded: Boolean? = false): List<String?> {
+            runCurrent()
+            val state = model.state.value
+            return state.rows.map { state.availability(it, offline, downloaded) }
+        }
+        val clear = listOf(null, null)
+        val snapshot = PersonalSnapshot(listOf(list), emptyList())
+        replica.receiveSnapshot(snapshot)
+        assertTrue(replica.replaceDetail(replica.version(list.id), list, rows))
+        // Account data can arrive before playback connects or storage finishes opening.
+        assertEquals(clear, labels())
+        assertEquals(clear, labels(offline = true, downloaded = null))
+        assertEquals(clear, labels(offline = true, downloaded = true))
+        assertEquals(listOf("Not downloaded", "Not downloaded"), labels(offline = true))
+        replica.availability(true, emptySet())
+        assertEquals(clear, labels(downloaded = null))
+        assertEquals(listOf(null, "Unavailable"), labels())
+        replica.availability(true, setOf("silent"))
+        assertEquals(clear, labels())
+        replica.availability(true, emptySet())
+        replica.receiveUnavailable()
+        assertEquals(clear, labels())
+        assertTrue(model.state.value.rows.none { it.track.hasAudio })
+        replica.receiveSnapshot(snapshot)
+        assertEquals(listOf(null, "Unavailable"), labels())
+        replica.receiveSnapshot(PersonalSnapshot(listOf(list.copy(revision = 2)), emptyList()))
+        assertEquals(clear, labels())
+    }
+
     @Test fun recentUsesItsDedicatedReadAndDistinguishesUnknownFromEmpty() = runTest(dispatcher) {
         val source = Source()
         val model = keep(RecentViewModel(source))

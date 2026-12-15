@@ -43,6 +43,8 @@ internal fun PlaylistDetailScreen(
     music: dev.spofify.mobile.playback.AccountMusic?,
     onBack: () -> Unit,
     onNavigate: NavigateMusic,
+    offline: Boolean = false,
+    verifiedDownloads: Set<String>? = null,
     onRules: (String) -> Unit = {},
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
@@ -56,7 +58,7 @@ internal fun PlaylistDetailScreen(
     val hasAudio = remember(state.rows) { state.rows.any { it.track.hasAudio } }
     val playable = ready && context != null && summary?.capabilities?.play == true && hasAudio
     val offlineStatus = music?.offlinePlaylistStatuses?.collectAsStateWithLifecycle()?.value?.get(id)
-    val downloaded = music?.downloadedIds?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val downloaded = verifiedDownloads.orEmpty()
     val direct = music?.directDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
     val downloading = music?.trackDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
     val canDownload = music?.canManageDownloads?.collectAsStateWithLifecycle()?.value == true
@@ -127,8 +129,10 @@ internal fun PlaylistDetailScreen(
             // Index 0 is at the visual bottom. Reverse the lazy indices, not the playlist order.
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                 items(visibleRows.asReversed(), key = { it.identity }) { row ->
+                    val saved = verifiedDownloads?.contains(row.track.id)
                     PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
-                        onQueue = if (canQueueVisibleRow(state, row, player, music?.let { row.track.id in downloaded }))
+                        availability = state.availability(row, offline, saved),
+                        onQueue = if (canQueueVisibleRow(state, row, player, music?.let { saved == true }))
                             ({ queueRow(row) }) else null,
                         gestureBinding = playback to personalGestureBinding(row, context, player))
                 }

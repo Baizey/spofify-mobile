@@ -54,7 +54,7 @@ internal fun PersonalSongRow(
     onMore: () -> Unit,
     onQueue: (() -> Unit)? = null,
     gestureBinding: Any = track,
-    availability: String? = "Unavailable".takeUnless { track.hasAudio },
+    availability: String?,
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
         availability = availability, cover = TrackCoverPreference.Retained(), onOpen = onPlay)

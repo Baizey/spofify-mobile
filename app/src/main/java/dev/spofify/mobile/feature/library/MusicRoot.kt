@@ -39,6 +39,7 @@ import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import androidx.navigation.compose.*
 import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.core.auth.OnlineValidation
 import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.content.TrackContentClient
 import dev.spofify.mobile.core.library.*
@@ -187,8 +188,12 @@ internal fun MusicRoot(
                 }
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
+                val validation by sessions.onlineValidation.collectAsStateWithLifecycle()
+                val music = currentPlayer.value.music
+                val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle(initialValue = null).value }
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,
-                    currentController.value, currentPlayer.value.music, { navigation.popBackStack() }, navigate,
+                    currentController.value, music, { navigation.popBackStack() }, navigate,
+                    offline = workOffline || validation == OnlineValidation.UNAVAILABLE, verifiedDownloads = verified,
                     onRules = { id -> navigation.navigate("rules/${Uri.encode(id)}") })
             }
             composable("new-rules") {

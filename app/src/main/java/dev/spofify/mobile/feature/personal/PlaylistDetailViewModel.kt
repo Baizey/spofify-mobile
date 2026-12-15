@@ -22,7 +22,16 @@ internal data class PlaylistDetailState(
     val canRevalidateOnlineRow: Boolean = false,
     val canEditRules: Boolean = false,
     val canRemoveEntries: Boolean = false,
+    val audioConfirmed: Boolean = false,
 ) {
+    // A row can lose playback authority during a refresh without losing its recording.
+    fun availability(row: PlaylistSong, offline: Boolean, downloaded: Boolean?): String? = when {
+        downloaded != false -> null
+        offline -> "Not downloaded"
+        audioConfirmed && !row.track.hasAudio -> "Unavailable"
+        else -> null
+    }
+
     val visibleRows: List<PlaylistSong> by lazy(LazyThreadSafetyMode.NONE) {
         val query = filter.trim()
         if (query.isEmpty()) rows else rows.filter { row -> row.track.name.contains(query, ignoreCase = true) ||
@@ -55,14 +64,17 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                     return@collect
                 }
                 val detail = snapshot.details[id]
+                val current = detail?.hasContinuity == true && detail.revision == summary.revision
+                val shared = id in snapshot.sharedPlayablePlaylistIds
                 val derived = summary.kind == PersonalPlaylistKind.DERIVED
                 val rows = detail?.rows.orEmpty().map { row ->
                     PlaylistSong(row.id, row.position, row.track, entryId = row.id.takeUnless { derived },
                         occurrenceId = row.id.takeIf { derived })
                 }
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
-                    canSaveOnline = id in snapshot.sharedPlayablePlaylistIds,
-                    canRemoveEntries = summary.capabilities.editEntries && detail?.hasContinuity == true && detail.revision == summary.revision,
+                    audioConfirmed = snapshot.playbackOnline && shared && current && id !in snapshot.failedDetails,
+                    canSaveOnline = shared,
+                    canRemoveEntries = summary.capabilities.editEntries && current,
                     canEditRules = snapshot.connected && !snapshot.personalUnavailable && id in snapshot.definitions,
                     canRevalidateOnlineRow = id in snapshot.revalidatableManualPlaylistIds,
                     showEmpty = !snapshot.personalUnavailable && detail?.rows?.isEmpty() == true && (!derived || detail.hasContinuity),
