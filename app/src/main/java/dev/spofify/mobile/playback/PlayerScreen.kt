@@ -103,7 +103,7 @@ internal fun FullPlayer(
     val contentModel: TrackContentViewModel = viewModel(key = "track-content-${System.identityHashCode(contentApi)}",
         factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, local = localContent) } })
     val content = contentModel.state.collectAsStateWithLifecycle()
-    val recording by playback.project { it.view.localRecording }
+    val recording by playback.project { it.displayRecording }
     val downloadOnly by playback.project { it.requiresDownloadedRecording }
     val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
@@ -118,7 +118,8 @@ internal fun FullPlayer(
                 accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
             } else null)
     }
-    DisposableEffect(contentModel) { onDispose { contentModel.select(null, "") } }
+    // Collapsing the dialog doesn't end this visit. The account model retires its own
+    // reads on revocation and select() replaces them on the next distinct binding.
 
     var overlay by remember(controller, contentApi) {
         mutableStateOf(when (creditReturn?.placeFor(selection)) {

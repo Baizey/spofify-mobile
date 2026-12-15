@@ -38,7 +38,7 @@ internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame
         if (clock != null && waveform != null)
             return SeekFrame(clock.elapsed, clock.duration, ready, waveform, SeekSource.Waveform(recording), savedSeekLimit(clock.duration))
     }
-    val localRecording = view.localRecording
+    val localRecording = displayRecording
     val liveWaveform = if (recording == null && localRecording == null) content.waveformForDuration(duration) else null
     val source = when {
         liveWaveform != null -> SeekSource.Waveform(null)

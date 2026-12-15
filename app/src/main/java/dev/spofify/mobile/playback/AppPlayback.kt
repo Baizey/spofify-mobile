@@ -152,16 +152,16 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
             "${view.offline}:${view.localOutput}:${view.isolatedOutput}:${queue?.occurrence?.eventId}:$trackKey"
 
     val requiresDownloadedRecording get() = view.offline || view.isolatedOutput
+    val displayRecording get() = view.localRecording ?: view.localDisplay?.recording
     val playingCover get() = TrackCoverPreference.Installed(
-        view.localRecording.takeIf { ready && view.localOutput }, requiresDownloadedRecording)
+        displayRecording.takeIf { ready && view.localOutput }, requiresDownloadedRecording)
 
+    /** Drawing only. Gesture dispatch still checks the live decoder on the player looper. */
     fun savedPlaybackClock(recording: MusicRecording): SavedPlaybackClock? {
-        if (!view.localOutput || view.localRecording != recording) return null
-        if (actual?.takeUnless { it.isLoading || it.isBuffering || it.error.isNotEmpty() } == null) return null
-        val duration = view.localDecodedDurationSeconds?.takeIf { it.isFinite() && it > 0 } ?: return null
-        // The shared report can be clamped to catalog duration even on this device. It is an
-        // occurrence/authority fence only; take both coordinates from the paired decoder fact.
-        val elapsed = view.localDecodedElapsedSeconds?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        if (!ready || !view.localOutput || displayRecording != recording || !view.playback?.error.isNullOrEmpty()) return null
+        val display = view.localDisplay?.takeIf { it.recording == recording }
+        val duration = (display?.duration ?: view.localDecodedDurationSeconds)?.takeIf { it.isFinite() && it > 0 } ?: return null
+        val elapsed = (display?.elapsed ?: view.localDecodedElapsedSeconds)?.takeIf { it.isFinite() && it >= 0 } ?: return null
         return SavedPlaybackClock(elapsed.coerceAtMost(duration), duration)
     }
 
@@ -172,7 +172,7 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
 
     /** Unversioned live content must never annotate verified audio from a different blob. */
     val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending &&
-        view.localRecording == null && (!view.localOutput || view.localContentReady)
+        displayRecording == null && (!view.localOutput || view.localContentReady || view.localDisplay != null)
 
     /** Server content tied to a shared visit must not follow a retained private output. */
     fun sharedTrackSelection(): PlayerTrackSelection? {

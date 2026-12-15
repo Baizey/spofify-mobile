@@ -149,6 +149,7 @@ class LyricsTimelineTest {
             assertFalse(fixture.playback.presentation.queue!!.desiredPlaying)
         }
         status.assertIsDisplayed() // Pending seek has no report; the verified rail does not flash away.
+        active.assert(hasText(lines[5].text)).assert(hasClickAction().not())
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         heading.assertDoesNotExist()
     }
@@ -475,6 +476,9 @@ class LyricsTimelineTest {
             compose.onNodeWithContentDescription("Play").performClick()
             compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
             save("transport-pending.png")
+            line.assertIsDisplayed()
+            seek.assertIsDisplayed()
+            compose.onNodeWithText("0:59").assertIsDisplayed()
             compose.runOnIdle {
                 val command = fixture.socket.commands.single()
                 assertEquals("resume", command.getJSONObject("action").getString("type"))

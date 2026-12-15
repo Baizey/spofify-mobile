@@ -63,7 +63,10 @@ internal data class CoverRequest(val kind: MusicKind, val id: String, val record
             ?: throw IOException("Artwork unavailable")
 }
 
-internal data class CoverPlan(val primary: CoverRequest?, val fallback: CoverRequest? = null)
+internal data class CoverPlan(val primary: CoverRequest?, val fallback: CoverRequest? = null) {
+    // Prefetch can finish while a row is visible. Keep its catalogue art only if still allowed.
+    fun initialRequest(visible: CoverRequest?) = visible?.takeIf { it == fallback } ?: primary
+}
 internal val LocalRetainedTrackCovers = compositionLocalOf<Map<String, StoredSong>> { emptyMap() }
 
 internal fun coverPlan(kind: MusicKind, id: String, song: StoredSong?, preference: TrackCoverPreference?): CoverPlan {
@@ -107,16 +110,17 @@ internal fun MusicArtwork(
     val context = LocalContext.current
     val song = if (cover != null && kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id] else null
     val plan = coverPlan(kind, id, song, cover)
-    var data by remember(plan, loader) { mutableStateOf(plan.primary) }
+    var visible by remember(kind, id, loader) { mutableStateOf<CoverRequest?>(null) }
+    var data by remember(plan, loader) { mutableStateOf(plan.initialRequest(visible)) }
     val selected = data
-    var loaded by remember(selected, loader) { mutableStateOf(false) }
     val request = remember(context, selected) { selected?.let {
-        ImageRequest.Builder(context).data(it).memoryCacheKey(it.memoryKey).build()
+        // Show the same cover's thumbnail while Coil decodes the larger player image.
+        ImageRequest.Builder(context).data(it).memoryCacheKey(it.memoryKey).placeholderMemoryCacheKey(it.memoryKey).build()
     } }
     val shape = if (kind == MusicKind.ARTIST) CircleShape else SpofifySurfaces.artwork
     Box(modifier.size(48.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center) {
-        if (!loaded) {
+        if (selected == null || visible != selected) {
             val glyph = when (kind) {
                 MusicKind.ARTIST -> SpofifyGlyph.Artist
                 MusicKind.ALBUM -> SpofifyGlyph.Album
@@ -126,8 +130,9 @@ internal fun MusicArtwork(
         }
         if (request != null) AsyncImage(model = request, imageLoader = loader, contentDescription = null,
             contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
-            onLoading = { loaded = false }, onSuccess = { loaded = true }, onError = {
-                loaded = false
+            onLoading = { visible = if (it.painter == null) null else selected },
+            onSuccess = { visible = selected }, onError = {
+                visible = null
                 if (data == selected && selected == plan.primary && plan.fallback != null) data = plan.fallback
             })
         TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))

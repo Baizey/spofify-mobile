@@ -83,6 +83,25 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, null))
     }
 
+    @Test fun retainedPresentationDuringSeekKeepsTheWaveformLyricsAndArtButCannotSeek() {
+        val saved = MusicRecording("sha", "saved")
+        val start = playback(local = true)
+        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture", durationSeconds = 42.0, bins = List(2048) { 0 })
+        val visit = requireNotNull(start.lyricVisit())
+        val content = TrackContentState("track", visit.binding, wave, lyrics, lyricsRead = 7, recording = saved)
+        val pending = start.copy(view = start.view.copy(playback = start.view.playback?.copy(hasReportedPlayback = false),
+            localDisplay = LocalMediaDisplay(saved, 42.0, 1.5)))
+        assertSame(wave, pending.seekFrame(content).waveform)
+        assertEquals(1500L, pending.savedLyricClock(saved)?.elapsedMs)
+        assertEquals(saved, pending.playingCover.recording)
+        assertFalse(pending.allowsLiveTrackContent)
+        assertNull(LyricSeek(visit, "track", 7, lyrics, 0).secondsIfCurrent(pending, content))
+        val stream = pending.copy(view = pending.view.copy(localDisplay = LocalMediaDisplay(null, 42.0, 1.5)))
+        assertTrue(stream.allowsLiveTrackContent)
+        assertNull(stream.seekFrame(content).waveform)
+        assertNull(stream.playingCover.recording)
+    }
+
     @Test fun savedPresentationUsesUnclampedDecoderGeometryAndClockButSharedSeekCapsAtCatalogue() {
         val recording = MusicRecording("sha", "pinned")
         val shared = playback(duration = 1.5, local = true, decoded = 3.0).let {
