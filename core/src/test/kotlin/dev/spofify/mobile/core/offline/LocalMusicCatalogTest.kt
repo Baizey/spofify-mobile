@@ -221,7 +221,9 @@ class LocalMusicCatalogTest {
         val content = reopened.trackContent(active)
         assertEquals(LyricsState.UNAVAILABLE, content.lyrics("a").state)
         assertEquals(miss, content.lyrics("b"))
-        assertEquals(WaveformState.UNAVAILABLE, content.waveform("a").state)
+        val waveform = content.waveform("a")
+        assertEquals(WaveformState.UNAVAILABLE, waveform.state)
+        assertEquals("energy-u8-v1", waveform.algorithmVersion)
         val authorized = TrackLyrics("a", LyricsState.TIMED, "v1", "local-source", lines = listOf(LyricLine(0, "Test")))
         assertEquals(authorized, reopened.trackContent(active) { authorized }.lyrics("a"))
         failure<TrackContentException> { reopened.trackContent(active) { authorized }.lyrics("b") }

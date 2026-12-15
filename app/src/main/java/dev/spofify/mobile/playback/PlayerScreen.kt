@@ -112,7 +112,7 @@ internal fun FullPlayer(
     val retained = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value?.get(track.id)
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
-    // Load the current recording's peaks while the mini player is showing.
+    // Load the current recording's waveform while the mini player is showing.
     LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive, expanded) {
         contentModel.select(track.id, binding, recording, allowLive,
             if (canReadRetained && accountMusic != null) suspend {

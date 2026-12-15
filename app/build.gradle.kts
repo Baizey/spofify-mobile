@@ -18,6 +18,8 @@ android {
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Exercise display reduction against the same captured GET as the core parser.
+    sourceSets.getByName("test").resources.srcDir(rootProject.file("core/src/test/resources/waveform-wire"))
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -1,7 +1,10 @@
 package dev.spofify.mobile.core.content
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -19,8 +22,9 @@ class TrackContentParserTest {
         assertNull(error.cause)
     }
 
-    @Test fun numericPeakEnvelopePreservesSilenceAndChannelsWithoutAutoscaling() {
+    @Test fun energyLevelsPreserveSilenceAndChannelsWithoutAutoscaling() {
         val ready = waveform()
+        assertEquals("energy-u8-v1", ready.algorithmVersion)
         assertEquals(listOf(0, 128, 255, 64), ready.bins)
         assertEquals(2, ready.channels)
         assertEquals(4L, ready.frames)
@@ -31,36 +35,28 @@ class TrackContentParserTest {
 
     @Test fun integratedLoudnessIsOptionalFiniteAndOnlyOnReady() {
         fun withLoudness(raw: String) = waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLufs\":$raw}")
-        val legacy = waveform()
-        assertNull(legacy.integratedLoudnessLufs)
+        val unmeasured = waveform()
+        assertNull(unmeasured.integratedLoudnessLufs)
         listOf("-12.4" to -12.4, "0" to 0.0, "-70" to -70.0).forEach { (raw, expected) ->
             val measured = withLoudness(raw)
             assertEquals(expected, measured.integratedLoudnessLufs!!, 0.0)
-            assertEquals(legacy, measured.copy(integratedLoudnessLufs = null))
+            assertEquals(unmeasured, measured.copy(integratedLoudnessLufs = null))
         }
         listOf("null", "\"-12.4\"", "true", "[0]", "1e999", "NaN", "-70.1", "0,\"integratedLoudnessLufs\":-12.4")
             .forEach { raw -> rejected { withLoudness(raw) } }
         rejected { waveform(WAVEFORM.dropLast(1) + ",\"integratedLoudnessLUFS\":-12.4}") }
     }
 
-    @Test fun exactGoWaveformWirePairKeepsEnvelopeAndAddsOnlyOptionalLoudness() {
-        fun read(file: String): ByteArray = requireNotNull(javaClass.getResourceAsStream("/waveform-wire/$file")) {
-            "Missing captured Go waveform fixture $file"
-        }.use { it.readBytes() }
-        val preBody = read("pre.json")
-        val postBody = read("post.json")
-        val pre = TrackContentParser.waveform(preBody, "tone")
-        val post = TrackContentParser.waveform(postBody, "tone")
-        assertEquals(WaveformState.READY, pre.state)
-        assertEquals(2048, pre.bins.size)
-        assertNull(pre.integratedLoudnessLufs)
-        assertEquals(-21.1, requireNotNull(post.integratedLoudnessLufs), 0.0)
-        // Independent synthetic publications generate different opaque source tokens.
-        assertEquals(pre.copy(sourceGeneration = post.sourceGeneration), post.copy(integratedLoudnessLufs = null))
-        val preWire = Json.parseToJsonElement(preBody.decodeToString()).jsonObject
-        val postWire = Json.parseToJsonElement(postBody.decodeToString()).jsonObject
-        assertFalse(preWire.containsKey("integratedLoudnessLufs"))
-        assertEquals(preWire - "sourceGeneration", postWire - "sourceGeneration" - "integratedLoudnessLufs")
+    @Test fun exactGoWaveformPreservesEnergyLevelsAndMeasuredLoudness() {
+        val body = requireNotNull(javaClass.getResourceAsStream("/waveform-wire/tone.json")).use { it.readBytes() }
+        val tone = TrackContentParser.waveform(body, "tone")
+        assertEquals(WaveformState.READY, tone.state)
+        assertEquals("energy-u8-v1", tone.algorithmVersion)
+        assertEquals(2048, tone.bins.size)
+        val wire = Json.parseToJsonElement(body.decodeToString()).jsonObject
+        assertEquals(wire.getValue("bins").jsonArray.map { it.jsonPrimitive.int }, tone.bins)
+        assertEquals(-24.7, requireNotNull(tone.integratedLoudnessLufs), 0.0)
+        assertSame(tone, tone.waveformForDuration(1.0))
     }
 
     @Test fun durationToleranceUsesLargerOfQuarterSecondAndOneBinAndRejectsUnknownDurations() {
@@ -84,7 +80,8 @@ class TrackContentParserTest {
             WAVEFORM.replace("ready", "invented"),
             WAVEFORM.replace("source-a", ""),
             WAVEFORM.replace("product-a", ""),
-            WAVEFORM.replace("peak-u8-two-pass-v1-half-up", "new-algorithm"),
+            WAVEFORM.replace("energy-u8-v1", "peak-u8-two-pass-v1-half-up"),
+            WAVEFORM.replace("energy-u8-v1", "new-algorithm"),
             WAVEFORM.replace("\"frames\":4", "\"frames\":0"),
             WAVEFORM.replace("\"frames\":4", "\"frames\":4.0"),
             WAVEFORM.replace("\"frames\":4", "\"frames\":9223372036854775808"),
@@ -115,10 +112,11 @@ class TrackContentParserTest {
     }
 
     @Test fun safeWaveformStatesNeverCarryPartialEnvelopeAndUnknownStatesFail() {
-        val base = """{"version":1,"trackId":"one","state":"unavailable","sourceGeneration":"","algorithmVersion":"peak-u8-two-pass-v1-half-up"}"""
+        val base = """{"version":1,"trackId":"one","state":"unavailable","sourceGeneration":"","algorithmVersion":"energy-u8-v1"}"""
         WaveformState.entries.filter { it != WaveformState.READY }.forEach { state ->
             val body = base.replace("unavailable", state.name.lowercase())
             assertEquals(state, waveform(body).state)
+            rejected { waveform(body.replace("energy-u8-v1", "peak-u8-two-pass-v1-half-up")) }
             rejected { waveform(body.dropLast(1) + ",\"bins\":[]}") }
             rejected { waveform(body.dropLast(1) + ",\"durationSeconds\":null}") }
             rejected { waveform(body.dropLast(1) + ",\"integratedLoudnessLufs\":-12.4}") }
@@ -247,7 +245,7 @@ class TrackContentParserTest {
     }
 
     companion object {
-        private const val WAVEFORM = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"source-a","algorithmVersion":"peak-u8-two-pass-v1-half-up","productVersion":"product-a","frames":4,"sampleRate":48000,"channels":2,"durationSeconds":0.00008333333333333333,"bins":[0,128,255,64]}"""
+        private const val WAVEFORM = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"source-a","algorithmVersion":"energy-u8-v1","productVersion":"product-a","frames":4,"sampleRate":48000,"channels":2,"durationSeconds":0.00008333333333333333,"bins":[0,128,255,64]}"""
         private const val LINES = """[{"startMs":100,"text":"First"},{"startMs":1000,"text":"Equal"},{"startMs":1000,"text":""},{"startMs":2000,"text":"Last"}]"""
         private const val LYRICS = """{"version":1,"trackId":"one","recordingVersion":"recording-a","sourceGeneration":"local-v1","state":"timed","offlineTransferAllowed":false,"lines":$LINES,"provenance":"local_lrc","attribution":{"name":"Library text","ownership":"library"}}"""
         private const val MISSING = """{"version":1,"trackId":"one","recordingVersion":"recording-a","sourceGeneration":"source-disabled-v1","state":"unavailable","offlineTransferAllowed":false,"lines":[],"reason":"source_not_configured"}"""

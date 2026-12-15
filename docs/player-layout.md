@@ -27,6 +27,20 @@ interactive visual reference.
   full width. The wireframe lays the identities and controls directly on the
   player canvas, without a backing card.
 
+## Waveform seek
+
+The live waveform GET and offline bundles use the same v1 response. Every
+state requires `algorithmVersion: "energy-u8-v1"`. Ready responses carry
+`min(frames, 2048)` display levels from 0 (silence) to 255. The server scales
+these relative to the track, primarily from PCM RMS with a small contribution
+from transients. Android does not normalize them or use LUFS for drawing.
+
+The player keeps up to 56 levels as received. For more, slice `i` spans
+`floor(i * size / 56)` up to but excluding `floor((i + 1) * size / 56)`.
+Blend seven parts mean with one part maximum and round half up once. A brief
+transient stays visible without making every slice as tall as its loudest bin.
+This changes only the drawing, not the playback clock, seek range, or focus.
+
 ## Height budget
 
 The body measures the top album header and all lower controls in the same

@@ -371,7 +371,7 @@ class TrackContentViewModelTest {
 
     companion object {
         private fun wave(id: String) = TrackWaveform(id, WaveformState.READY, "source", "product",
-            "peak-u8-two-pass-v1-half-up", 2000, 1000, 1, 2.0, List(2000) { 0 })
+            "energy-u8-v1", 2000, 1000, 1, 2.0, List(2000) { 0 })
         private fun text(id: String) = TrackLyrics(id, LyricsState.TIMED, "recording", "local",
             lines = listOf(LyricLine(0, "First"), LyricLine(1000, "")),
             provenance = LyricProvenance.LOCAL_LRC,

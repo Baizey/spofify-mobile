@@ -309,7 +309,7 @@ class LyricsTimelineTest {
         val api = object : TrackContentApi {
             override val active = MutableStateFlow(true)
             override val isCurrent get() = active.value
-            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, "")
+            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, "energy-u8-v1")
             override suspend fun lyrics(trackId: String) = timedLyrics.also { lyricReads++ }
         }
         var artist by mutableStateOf(false)
@@ -387,8 +387,8 @@ class LyricsTimelineTest {
                 val read = ++reads
                 if (read == 2) releaseMeasured.await()
                 return TrackWaveform(trackId, WaveformState.READY, "wave-$read", "synthetic-product",
-                    "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000,
-                    channels = 1, durationSeconds = 250.0, bins = List(2048) { 16 + it % 48 },
+                    "energy-u8-v1", frames = 12_000_000, sampleRate = 48_000,
+                    channels = 1, durationSeconds = 250.0, bins = syntheticEnergyBins(),
                     integratedLoudnessLufs = if (read == 2) -21.1 else null)
             }
 
@@ -505,7 +505,7 @@ class LyricsTimelineTest {
             override suspend fun waveform(trackId: String): TrackWaveform {
                 waveformReads++
                 return TrackWaveform(trackId, WaveformState.READY, "wave", "product",
-                    "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
+                    "energy-u8-v1", frames = 12_000_000, sampleRate = 48_000, channels = 1,
                     durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
             }
             override suspend fun lyrics(trackId: String) = timedLyrics

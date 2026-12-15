@@ -89,9 +89,9 @@ internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float
                             SeekbarStyle.THREADED_RIBBON -> threads.forEach { drawPath(it, color, style = Stroke(width = 1.dp.toPx())) }
                             SeekbarStyle.SPARSE_PEAKS -> {
                                 drawLine(color, Offset(0f, middle), Offset(size.width, middle), strokeWidth = .75.dp.toPx())
-                                bins.forEachIndexed { index, peak ->
-                                    // Absolute peak threshold, not per-song gain or a loudness measurement.
-                                    val height = (peak - 46).coerceAtLeast(0) / (255f - 46f) * 22.dp.toPx()
+                                bins.forEachIndexed { index, level ->
+                                    // Fixed threshold on the display scale, not a loudness measurement.
+                                    val height = (level - 46).coerceAtLeast(0) / (255f - 46f) * 22.dp.toPx()
                                     if (height > 0f) drawRect(color, Offset((index + .5f) * step - barWidth / 2f, middle - height),
                                         Size(barWidth, height))
                                 }
@@ -110,7 +110,7 @@ internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float
     })
 }
 
-/** Cubics interpolate the peak envelope without overshooting either neighboring peak. */
+/** Cubics interpolate the energy contour without overshooting either neighboring level. */
 private fun Path.trace(heights: List<Float>, center: Float, width: Float, factor: Float, reverse: Boolean = false) {
     fun y(index: Int) = center + factor * heights[index]
     if (!reverse) moveTo(0f, y(0))

@@ -9,7 +9,6 @@ import kotlin.math.max
 
 /** Strict, bounded v1 projections. No wire diagnostics or unknown fields enter presentation state. */
 internal object TrackContentParser {
-    private const val ALGORITHM = "peak-u8-two-pass-v1-half-up"
     private val integer = Regex("-?(0|[1-9][0-9]*)")
     private val utc = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z")
 
@@ -21,10 +20,10 @@ internal object TrackContentParser {
         val state = enumValue<WaveformState>(root.string("state"))
         val source = opaque(root.string("sourceGeneration"), empty = state != WaveformState.READY)
         val product = root.optionalString("productVersion")?.let { opaque(it) }
-        require(root.string("algorithmVersion") == ALGORITHM)
+        require(root.string("algorithmVersion") == WAVEFORM_ALGORITHM)
         if (state != WaveformState.READY) {
             require(payload.none(root::containsKey))
-            TrackWaveform(requestedId, state, source, product, ALGORITHM)
+            TrackWaveform(requestedId, state, source, product, WAVEFORM_ALGORITHM)
         } else {
             require(source.isNotEmpty() && product != null)
             val frames = root.long("frames")
@@ -39,7 +38,7 @@ internal object TrackContentParser {
             val loudness = if (root.containsKey("integratedLoudnessLufs")) {
                 root.number("integratedLoudnessLufs").also { require(it.isFinite() && it >= -70.0) }
             } else null
-            TrackWaveform(requestedId, state, source, product, ALGORITHM, frames, rate.toInt(),
+            TrackWaveform(requestedId, state, source, product, WAVEFORM_ALGORITHM, frames, rate.toInt(),
                 channels.toInt(), duration, bins, loudness)
         }
     }
