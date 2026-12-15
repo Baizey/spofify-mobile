@@ -1288,9 +1288,13 @@ class AccountChannelTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()
         val recording = MusicRecording("sha", "instance")
-        f.audio.facts = f.audio.facts.copy(localRecording = recording, elapsed = 7.5)
+        f.audio.facts = f.audio.facts.copy(localRecording = recording, elapsed = 7.5, isLoading = true)
         advanceTimeBy(300); runCurrent()
         assertEquals(recording, f.view.localRecording)
+        assertEquals(48.0, f.channel.liveLocalDurationFor(recording))
+        f.audio.facts = f.audio.facts.copy(isBuffering = true)
+        assertNull(f.channel.liveLocalDurationFor(recording))
+        f.audio.facts = f.audio.facts.copy(isBuffering = false)
         f.audio.readyGate = CompletableDeferred()
         assertTrue(f.channel.seek(12.5))
         val seek = f.socket.commands().single()
@@ -1307,7 +1311,16 @@ class AccountChannelTest {
         f.audio.readyGate!!.complete(Unit); runCurrent()
         assertEquals(replacement, f.view.localDisplay?.recording)
         assertFalse(f.channel.matchesLiveLocalRecording(recording))
-        f.snapshot(owner = "other", generation = 2, revision = 3)
+        f.result(seek, "applied", 2)
+        // Now let a different file finish preparing before the echo.
+        assertTrue(f.channel.seek(3.0))
+        val secondSeek = f.socket.commands().last()
+        f.execute(secondSeek, revision = 2)
+        assertNull(f.view.localDisplay) // The new decoder is streaming.
+        f.delta(3, AccountDelta(cursor = first.copy(positionMs = 3_000)), secondSeek)
+        assertNotNull(f.view.localDisplay)
+        assertNull(f.view.localDisplay?.recording)
+        f.snapshot(owner = "other", generation = 2, revision = 4)
         assertNull(f.view.localDisplay)
     }
 

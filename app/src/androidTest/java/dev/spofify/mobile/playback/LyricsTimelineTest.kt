@@ -303,11 +303,12 @@ class LyricsTimelineTest {
     @Test fun artistAndSystemBackRestoreOnlyTheExactFullPlayerOccurrence() {
         startPlayback(expectedScale = 1f)
         val loader = ImageLoader.Builder(compose.activity).build()
+        var lyricReads = 0
         val api = object : TrackContentApi {
             override val active = MutableStateFlow(true)
             override val isCurrent get() = active.value
             override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, "")
-            override suspend fun lyrics(trackId: String) = timedLyrics
+            override suspend fun lyrics(trackId: String) = timedLyrics.also { lyricReads++ }
         }
         var artist by mutableStateOf(false)
         var anchor by mutableStateOf<PlayerCreditReturn?>(null)
@@ -350,6 +351,7 @@ class LyricsTimelineTest {
         back()
         close.assertDoesNotExist()
         opener.assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, lyricReads) }
         opener.performClick()
         artistTap()
         compose.onNodeWithText("Artist destination").assertIsDisplayed()
@@ -358,7 +360,7 @@ class LyricsTimelineTest {
         back()
         close.assertDoesNotExist()
         opener.assertIsDisplayed()
-        compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals) }
+        compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals); assertEquals(2, lyricReads) }
         val collapse = compose.onNodeWithContentDescription("Collapse player")
         collapse.performScrollTo().assertIsDisplayed().assertHasClickAction()
         val albumBounds = compose.onNodeWithText("Midnight").fetchSemanticsNode().boundsInWindow
@@ -487,7 +489,12 @@ class LyricsTimelineTest {
             }
             compose.waitUntil(5_000) { fixture.playback.presentation.isPlaying }
             line.assertIsDisplayed()
-            save("transport-playing.png")
+            // The accessibility clock keeps ticking. Capture this window without
+            // waiting for an accessibility event-free interval.
+            File(compose.activity.cacheDir, "transport-playing.png").outputStream().use { output ->
+                val screen = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+                check(screen.compress(Bitmap.CompressFormat.PNG, 100, output))
+            }
             seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(74f)) }
             compose.onNodeWithText(lines[8].text).assertIsDisplayed()
             save("transport-seek.png")

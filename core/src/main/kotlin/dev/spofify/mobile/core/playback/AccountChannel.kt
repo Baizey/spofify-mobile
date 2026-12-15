@@ -204,8 +204,19 @@ class AccountChannel(
         return facts.takeUnless { privateOutput && it.localRecording == null }
     }
 
+    // displayAudio has already verified the prepared decoder. Media3 may still be
+    // reading ahead while READY, including while paused. Only buffering blocks a seek.
     private fun AudioFacts.decodedDuration(): Double? =
-        duration.takeIf { !isBuffering && !isLoading && it.isFinite() && it > 0 }
+        duration.takeIf { !isBuffering && it.isFinite() && it > 0 }
+
+    private fun keepingDisplay(visit: PlaybackOccurrence, previous: LocalMediaDisplay): Boolean {
+        if (engine.preparing(visit)) return true
+        if (transportCommit == null) return false
+        // The decoder can finish before the server echoes the seek. Don't carry
+        // the old recording through that gap if a different file has opened.
+        val prepared = engine.samplePrepared(visit.key, visit.eventId) ?: return false
+        return prepared.localRecording == previous.recording && !prepared.ended && prepared.error.isEmpty()
+    }
 
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
@@ -277,7 +288,7 @@ class AccountChannel(
                 val elapsed = if (seeking) q.elapsed else displayAudio.elapsed.takeIf(::safeSeconds)
                 LocalMediaDisplay(recording, duration, elapsed)
             }
-            previous != null && visit != null && (engine.preparing(visit) || transportCommit != null) ->
+            previous != null && visit != null && keepingDisplay(visit, previous) ->
                 previous.copy(elapsed = q.elapsed)
             else -> null
         }
