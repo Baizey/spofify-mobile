@@ -17,7 +17,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean, val waveform: TrackWaveform?,
-    val source: SeekSource, val seekLimit: Double = duration) {
+    val source: SeekSource, val seekLimit: Double = duration, val downloading: Boolean = false) {
     private val savedWaveform get() = (source as? SeekSource.Waveform)?.recording != null
     val axisEnd: Float get() = if (savedWaveform) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
     fun previewAt(seconds: Float): Float = if (!savedWaveform) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
@@ -38,14 +38,20 @@ internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame
             return SeekFrame(clock.elapsed, clock.duration, ready, waveform, SeekSource.Waveform(recording), savedSeekLimit(clock.duration))
     }
     val localRecording = displayRecording
-    val liveWaveform = if (recording == null && localRecording == null) content.waveformForDuration(duration) else null
+    val live = recording == null && localRecording == null
+    val liveWaveform = if (live) content.waveformForDuration(duration) else null
     val source = when {
         liveWaveform != null -> SeekSource.Waveform(null)
         localRecording != null -> SeekSource.RecordedSlider(localRecording)
         else -> SeekSource.Ordinary
     }
-    return SeekFrame(elapsed, duration, ready, liveWaveform, source)
+    return SeekFrame(elapsed, duration, ready, liveWaveform, source,
+        downloading = live && onlineReady && content.loadingWaveform)
 }
+
+// Only an in-flight network read may use a level rail. It never supplies timing or seek authority.
+private const val DisplayBins = 56
+private val downloadRail = List(DisplayBins) { 102 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,7 +95,8 @@ internal fun PlaybackSeek(
                 thumb = { Spacer(Modifier.size(0.dp)) },
                 track = {
                     val bins = remember(waveform) { waveform?.let { displayWaveformBins(it.bins) } }
-                    SeekTrack(preferredStyle, bins, value / state.axisEnd, preview != null, active)
+                    SeekTrack(preferredStyle, bins ?: downloadRail.takeIf { state.downloading },
+                        value / state.axisEnd, preview != null, active)
                 })
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f).playerTimeLabelColumn(end = false)) {
@@ -121,7 +128,7 @@ private fun Modifier.playerTimeLabelColumn(end: Boolean): Modifier = layout { me
 }
 
 /** Max pooling preserves peaks and original amplitude; there is no per-song gain/autoscaling. */
-internal fun displayWaveformBins(bins: List<Int>, maximum: Int = 56): List<Int> {
+internal fun displayWaveformBins(bins: List<Int>, maximum: Int = DisplayBins): List<Int> {
     require(maximum > 0)
     if (bins.size <= maximum) return bins
     return List(maximum) { index ->

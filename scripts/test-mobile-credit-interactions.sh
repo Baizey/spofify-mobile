@@ -105,7 +105,7 @@ for width in 320 600; do
     "$adb" -s "$serial" shell am instrument -w -r -e seekbarWidth "$width" -e class "$seekbar_test" "$runner" \
         > "$state/seekbar-${width}dp.txt" || status=$?
     renders=()
-    for key in picker 0 1 2 3 4 5 loading-{0..5} focus; do
+    for key in picker 0 1 2 3 4 5 loading-{0..5} local focus; do
         name="seekbar-$key-${width}dp.png"
         renders+=("$name")
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
