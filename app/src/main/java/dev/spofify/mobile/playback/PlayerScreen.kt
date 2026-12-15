@@ -32,6 +32,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
+import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.cache.StoredSong
 import dev.spofify.mobile.core.content.TrackContentApi
 import dev.spofify.mobile.core.library.MusicKind
@@ -48,6 +49,7 @@ import dev.spofify.mobile.feature.library.artistCredits
 import java.io.Serializable
 import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.launch
 
 internal data class PlayerTrackSelection(val track: PlaybackTrack, val binding: String, val occurrenceId: String?) {
     fun creditReturn(place: PlayerCreditPlace): PlayerCreditReturn? = occurrenceId?.takeIf(String::isNotBlank)?.let {
@@ -93,19 +95,19 @@ private fun nearbyDownload(
     retained: Map<String, StoredSong>, current: String,
 ): RetainedTrackContent? {
     val nearby by playback.project { it.queue?.nearbyTrackIds().orEmpty() }
-    var selected: RetainedTrackContent? = null
-    for (id in nearby) {
-        val recording = retained[id]?.takeIf { it.offline }?.contentRecording ?: continue
-        val active = id == current
-        val entry = key(music, api, recording) {
-            produceState<RetainedTrackContent?>(null, active) {
-                // A cold current song already has a reader in TrackContentViewModel.
-                if (!active && value == null) value = music.readRetainedContent(id, recording, true) { api.isCurrent }
+    val recordings = nearby.associateWith { retained[it]?.takeIf { song -> song.offline }?.contentRecording }
+    var prepared by remember(music, api) { mutableStateOf(emptyMap<MusicRecording, RetainedTrackContent>()) }
+    LaunchedEffect(music, api, recordings) {
+        prepared = prepared.filterKeys { it in recordings.values }
+        for ((id, recording) in recordings) {
+            if (recording == null || recording in prepared) continue
+            launch {
+                val content = music.readRetainedContent(id, recording, true) { api.isCurrent } ?: return@launch
+                prepared += recording to content
             }
         }
-        if (active) selected = entry.value
     }
-    return selected
+    return recordings[current]?.let { prepared[it] }
 }
 
 internal fun PlaybackQueueState.nearbyTrackIds(): List<String> {
@@ -149,10 +151,11 @@ internal fun FullPlayer(
     } else null
     val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
-    // Load the current recording's peaks while the mini player is showing.
-    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, canReadRetained, allowLive, expanded) {
+    // Offline reads are shared with the neighbour window, including on first open.
+    val hasContent = canReadRetained && (!downloadOnly || nearby != null)
+    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, hasContent, allowLive, expanded) {
         contentModel.select(track.id, binding, recording, allowLive,
-            if (canReadRetained && accountMusic != null) suspend {
+            if (hasContent && accountMusic != null) suspend {
                 nearby ?: accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
             } else null, expanded = expanded)
     }
