@@ -139,6 +139,9 @@ data class PlaybackSnapshot(
 
 enum class PlaybackConnectionState { DISCONNECTED, CONNECTING, READY, CLOSED }
 
+/** Last identified source for rendering one local visit. Never grants playback or a seek. */
+data class LocalMediaDisplay(val recording: MusicRecording?, val duration: Double?, val elapsed: Double?)
+
 data class PlaybackView(
     val connection: PlaybackConnectionState = PlaybackConnectionState.DISCONNECTED,
     val sessionId: String = "",
@@ -165,6 +168,7 @@ data class PlaybackView(
     val localContentReady: Boolean = false,
     /** Manual mode or a failed connection. Local playback alone also works during startup. */
     val offlineConfirmed: Boolean = false,
+    val localDisplay: LocalMediaDisplay? = null,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

@@ -52,6 +52,7 @@ class AccountChannel(
     private var confirmed = AccountState.Empty
     private var actual: AccountObservation? = null
     private var nativeCursor = AccountCursor.Empty
+    private var displayedCursor: AccountCursor? = null
     private var exhaustedVisit: Pair<String, Long>? = null
     private var nativeFact: AccountObservation? = null
     private var carriedAudioBinding: AudioBinding? = null
@@ -203,8 +204,19 @@ class AccountChannel(
         return facts.takeUnless { privateOutput && it.localRecording == null }
     }
 
+    // displayAudio has already verified the prepared decoder. Media3 may still be
+    // reading ahead while READY, including while paused. Only buffering blocks a seek.
     private fun AudioFacts.decodedDuration(): Double? =
-        duration.takeIf { !isBuffering && !isLoading && it.isFinite() && it > 0 }
+        duration.takeIf { !isBuffering && it.isFinite() && it > 0 }
+
+    private fun keepingDisplay(visit: PlaybackOccurrence, previous: LocalMediaDisplay): Boolean {
+        if (engine.preparing(visit)) return true
+        if (transportCommit == null) return false
+        // The decoder can finish before the server echoes the seek. Don't carry
+        // the old recording through that gap if a different file has opened.
+        val prepared = engine.samplePrepared(visit.key, visit.eventId) ?: return false
+        return prepared.localRecording == previous.recording && !prepared.ended && prepared.error.isEmpty()
+    }
 
     private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
@@ -213,10 +225,15 @@ class AccountChannel(
 
     private fun publish() {
         val v = view.value
+        val sameOutput = v.sessionId == sessionId && v.connectionId == connectionId && v.established == established &&
+            v.snapshot?.outputVersion == owner.generation && v.snapshot?.selectedDeviceId == (if (online) owner.deviceId.orEmpty() else "") &&
+            v.localOutput == localAuthority && v.offline == (!online && !superseded) && v.isolatedOutput == retainedLocal
         val q: PlaybackQueueState
         var fact: AccountObservation? = null
+        var seeking = false
         if (!online && !superseded || retainedLocal) {
             q = engine.state.value
+            displayedCursor = null
         } else {
             // Do not roll an owner UI back to the outgoing row while EOF is in flight.
             val basis = displayBasis()
@@ -230,7 +247,19 @@ class AccountChannel(
             val age = compatible?.let { sample -> now?.minus(sample.sampledAtMs) }
             fact = compatible?.let { if (it.status == "playing" && (age == null || age !in -2_000..10_000)) it.copy(status = "stopped") else it }
             val extrapolate = if (!isOwner() && compatible?.status == "playing") (age ?: 0).coerceIn(0, 10_000) else 0
-            val pos = fact?.let { (it.positionMs + extrapolate).coerceAtMost(MAX_SAFE_INTEGER) } ?: projected.cursor.positionMs
+            // Play/pause can temporarily hide the report. An unchanged command cursor is
+            // often at the beginning of the song, long behind the last observed position.
+            val cursor = projected.cursor
+            seeking = pending.values.any { !it.reflected && it.command.action.kind == "seek" &&
+                it.command.basis.occurrence == cursor.occurrence }
+            val keepPosition = fact == null && !seeking && sameOutput && !desynced && !superseded &&
+                displayedCursor?.let { it.sameVisit(cursor) && it.positionMs == cursor.positionMs } == true
+            val pos = when {
+                fact != null -> (fact.positionMs + extrapolate).coerceAtMost(MAX_SAFE_INTEGER)
+                keepPosition -> secondsMs(requireNotNull(v.snapshot).state.elapsed)
+                else -> cursor.positionMs
+            }
+            displayedCursor = cursor
             q = projected.presentation(fact, pos).let { p ->
                 if (isOwner() && fact?.status == "failed") p.copy(error = engine.state.value.error.ifEmpty { "output" }) else p
             }
@@ -243,13 +272,33 @@ class AccountChannel(
             if (online) devices.map(AccountDevice::project) else emptyList(),
             if (online) owner.deviceId.orEmpty() else "", if (isOwner()) connectionId else "", null, 0)
         val displayAudio = displayAudio(q)
+        // A seek or resume temporarily retires the decoder. Keep only the presentation
+        // of this exact visit, never its execution authority or a different recording.
+        val visit = q.occurrence
+        val previous = v.localDisplay?.takeIf {
+            sameOutput && localAuthority && current() && !desynced && !superseded && q.error.isEmpty() &&
+                visit != null && visit.eventId == v.snapshot?.state?.occurrence?.eventId &&
+                visit.key == v.current?.key && visit.trackId == v.current?.id
+        }
+        val display = when {
+            displayAudio != null -> {
+                val recording = displayAudio.localRecording
+                val duration = displayAudio.duration.takeIf { it.isFinite() && it > 0 }
+                    ?: previous?.takeIf { it.recording == recording }?.duration
+                val elapsed = if (seeking) q.elapsed else displayAudio.elapsed.takeIf(::safeSeconds)
+                LocalMediaDisplay(recording, duration, elapsed)
+            }
+            previous != null && visit != null && keepingDisplay(visit, previous) ->
+                previous.copy(elapsed = q.elapsed)
+            else -> null
+        }
         val next = PlaybackView(connection, sessionId, connectionId, deviceId, snap, p, error,
             localAuthority, !online && !superseded, superseded, established,
             transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal,
             localDecodedDurationSeconds = displayAudio?.decodedDuration(),
             localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
             localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null,
-            offlineConfirmed = manual || connectionFailed)
+            offlineConfirmed = manual || connectionFailed, localDisplay = display)
         if (next != v) view.value = next
     }
 
@@ -669,7 +718,15 @@ class AccountChannel(
         confirmed = next
         revision = r
         delta.queue?.let { projection.rememberCollection(it.rows, it.collectionFirst) }
-        if (delta.cursor != null) actual = null
+        if (delta.cursor != null) {
+            actual = null
+            // Another device can seek back to the exact old command position
+            // (often zero). Only pause/resume leave the displayed time alone.
+            when (routed?.action?.kind) {
+                "pause", "resume" -> Unit
+                else -> displayedCursor = null
+            }
+        }
         routed?.let { pending[it.id]?.reflected = true }
         retireSettled()
         if (isOwner()) {
@@ -1028,6 +1085,10 @@ class AccountChannel(
 
     private fun observed(f: AudioFacts) {
         if (localAuthority && !f.ended) sampleHistory(f)
+        // A paused offline seek can finish without a queue or clock change.
+        // Publish the new decoder even if StateFlow coalesces that equal queue.
+        if ((!online || retainedLocal) && localAuthority && !f.ended &&
+            (!view.value.localContentReady || view.value.localRecording != f.localRecording)) publish()
         if (!isOwner() || !localAuthority || f.ended || !safeSeconds(f.elapsed)) return
         val fact = newObservation(nativeCursor, f)
         nativeFact = fact

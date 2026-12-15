@@ -56,6 +56,26 @@ class TrackContentViewModelTest {
         assertEquals("occurrence-2", model.state.value.binding)
     }
 
+    @Test fun reopeningOnlyRecoversTheUnfinishedPartOfTheSameVisit() = runTest(dispatcher) {
+        val api = Api()
+        val model = model(api)
+        api.readWave = { wave(it).copy(state = WaveformState.RUNNING) }
+        model.select("one", "visit")
+        advanceUntilIdle()
+        val first = model.state.value
+        api.readWave = { wave(it) }
+        model.select("one", "visit")
+        assertTrue(model.state.value.loadingWaveform)
+        assertFalse(model.state.value.loadingLyrics)
+        advanceUntilIdle()
+        model.select("one", "visit")
+        advanceUntilIdle()
+        assertEquals(first.lyricsRead, model.state.value.lyricsRead)
+        assertSame(first.lyrics, model.state.value.lyrics)
+        assertEquals(listOf("one", "one"), api.waveReads)
+        assertEquals(listOf("one"), api.lyricReads)
+    }
+
     @Test fun lateResponsesFromSameTrackOldOccurrenceCannotPublishOrClearSuccessorLoading() = runTest(dispatcher) {
         val oldGate = CompletableDeferred<Unit>()
         val nextGate = CompletableDeferred<Unit>()

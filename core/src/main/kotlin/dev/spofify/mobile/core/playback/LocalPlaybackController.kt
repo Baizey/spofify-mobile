@@ -98,6 +98,10 @@ class LocalPlaybackController(
     /** Service retention only, on the player looper. A pending local start is not evidence of sound. */
     val hasPendingStart: Boolean get() = active?.let { !it.ready && state.value.desiredPlaying && authorized(it) } == true
 
+    internal fun preparing(visit: PlaybackOccurrence): Boolean = active?.let {
+        !it.ready && !it.trial && it.queueKey == visit.key && it.eventId == visit.eventId && authorized(it)
+    } == true
+
     fun playTrack(track: PlaybackTrackReference, context: PlaybackContext? = null): Boolean =
         replace(track, context, shuffle = false)
 
@@ -152,12 +156,11 @@ class LocalPlaybackController(
 
     fun pause() {
         cancelOrderedPlay()
-        val op = active
+        if (active == null) return
         // The native EOF may already be latched while its observation is still queued.
         // Honor Pause/tail Next without advancing, but leave the stopped visit replayable.
         val elapsed = currentElapsed(rewindEnded = true)
-        invalidate()
-        if (op != null) mutableState.value = state.value.copy(desiredPlaying = false, isPlaying = false, elapsed = elapsed)
+        pauseAt(state.value.copy(desiredPlaying = false, elapsed = elapsed))
     }
 
     fun resume() {

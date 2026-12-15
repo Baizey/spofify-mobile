@@ -19,6 +19,22 @@ class RetainedCoverPolicyTest {
     private val auto = StoredSong(SongKey(MusicOwner("https://library.test", "account"), id), "Track", 3,
         auto = true, offline = false, contentRecording = recording)
 
+    @Test fun prefetchKeepsVisibleCatalogueArtOnlyWhileTheRowAllowsIt() {
+        val preference = TrackCoverPreference.Retained()
+        val shown = requireNotNull(coverPlan(MusicKind.TRACK, id, null, preference).primary)
+        val cached = coverPlan(MusicKind.TRACK, id, auto, preference)
+        assertSame(shown, cached.initialRequest(shown))
+        assertEquals(recording, cached.initialRequest(null)?.recording)
+        assertEquals(cached.primary, cached.initialRequest(shown.copy(id = "another")))
+
+        val installed = TrackCoverPreference.Installed(recording, false)
+        assertEquals(cached.primary, coverPlan(MusicKind.TRACK, id, auto, installed).initialRequest(shown))
+        assertNull(coverPlan(MusicKind.TRACK, id, null, installed).initialRequest(shown))
+        val replacement = auto.copy(contentRecording = recording.copy(instance = "new"))
+        assertEquals(replacement.contentRecording,
+            coverPlan(MusicKind.TRACK, id, replacement, preference).initialRequest(cached.primary)?.recording)
+    }
+
     @Test fun exactMissCannotFetchOrCacheCataloguePixelsUnderRetainedKey() = runBlocking {
         var catalogueReads = 0
         val catalogue: suspend (MusicKind, String) -> ByteArray? = { _, id ->

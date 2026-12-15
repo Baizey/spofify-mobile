@@ -1261,6 +1261,104 @@ class AccountChannelTest {
         assertEquals(1, f.audio.starts.size)
     }
 
+    @Test fun playPauseKeepsObservedPositionThroughTheEchoButActionsAndNewVisitsStillMoveIt() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        f.snapshot(owner = "other", observation = AccountObservation(1, "first", 14_500, WALL, "playing"))
+        assertTrue(f.channel.pause())
+        val pause = f.socket.commands().single()
+        assertEquals(14.5, f.view.playback?.elapsed)
+        assertFalse(f.view.isPlaying)
+        assertFalse(requireNotNull(f.view.playback).hasReportedPlayback)
+        f.delta(2, AccountDelta(cursor = first.copy(desiredPlaying = false)), pause)
+        f.result(pause, "applied", 2)
+        assertEquals(14.5, f.view.playback?.elapsed)
+        assertTrue(f.channel.resume())
+        assertEquals(14.5, f.view.playback?.elapsed)
+        assertTrue(f.channel.seek(0.0))
+        assertEquals(0.0, f.view.playback?.elapsed)
+        assertTrue(f.channel.seek(17.0))
+        assertTrue(f.channel.pause())
+        assertEquals(17.0, f.view.playback?.elapsed)
+        f.snapshot(owner = "other", generation = 2, revision = 3, cursor = first.copy(occurrence = "second"))
+        assertEquals(0.0, f.view.playback?.elapsed)
+    }
+
+    @Test fun anotherDeviceCanSeekBackToTheOriginalPositionBeforeItsNextSample() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        f.snapshot(owner = "other", observation = AccountObservation(1, "first", 14_500, WALL, "playing"))
+        assertEquals(14.5, f.view.playback?.elapsed)
+        val seek = AccountCommand("other:1", WALL, AccountBasis("room", 1, 1, "first", 1),
+            fields("type" to "seek", "positionMs" to 0L))
+        f.delta(2, AccountDelta(cursor = first), seek)
+        assertEquals(0.0, f.view.playback?.elapsed)
+        assertFalse(requireNotNull(f.view.playback).hasReportedPlayback)
+    }
+
+    @Test fun seekingKeepsTheSameRecordingForDisplayButCannotAuthorizeItsOldDecoder() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val recording = MusicRecording("sha", "instance")
+        f.audio.facts = f.audio.facts.copy(localRecording = recording, elapsed = 7.5, isLoading = true)
+        advanceTimeBy(300); runCurrent()
+        assertEquals(recording, f.view.localRecording)
+        assertEquals(48.0, f.channel.liveLocalDurationFor(recording))
+        f.audio.facts = f.audio.facts.copy(isBuffering = true)
+        assertNull(f.channel.liveLocalDurationFor(recording))
+        f.audio.facts = f.audio.facts.copy(isBuffering = false)
+        f.audio.readyGate = CompletableDeferred()
+        assertTrue(f.channel.seek(12.5))
+        val seek = f.socket.commands().single()
+        assertEquals(LocalMediaDisplay(recording, 48.0, 12.5), f.view.localDisplay)
+        f.execute(seek)
+        assertNull(f.view.localRecording)
+        assertNull(f.channel.liveLocalDurationFor(recording))
+        assertEquals(LocalMediaDisplay(recording, 48.0, 12.5), f.view.localDisplay)
+        f.delta(2, AccountDelta(cursor = first.copy(positionMs = 12_500)), seek)
+        assertEquals(recording, f.view.localDisplay?.recording)
+        assertFalse(f.channel.matchesLiveLocalRecording(recording))
+        val replacement = recording.copy(instance = "replacement")
+        f.audio.facts = f.audio.facts.copy(localRecording = replacement)
+        f.audio.readyGate!!.complete(Unit); runCurrent()
+        assertEquals(replacement, f.view.localDisplay?.recording)
+        assertFalse(f.channel.matchesLiveLocalRecording(recording))
+        f.result(seek, "applied", 2)
+        // Now let a different file finish preparing before the echo.
+        assertTrue(f.channel.seek(3.0))
+        val secondSeek = f.socket.commands().last()
+        f.execute(secondSeek, revision = 2)
+        assertNull(f.view.localDisplay) // The new decoder is streaming.
+        f.delta(3, AccountDelta(cursor = first.copy(positionMs = 3_000)), secondSeek)
+        assertNotNull(f.view.localDisplay)
+        assertNull(f.view.localDisplay?.recording)
+        f.snapshot(owner = "other", generation = 2, revision = 4)
+        assertNull(f.view.localDisplay)
+    }
+
+    @Test fun offlinePauseAndResumeKeepThePreparedCoverEvenWhileTheNewPinIsPending() = runTest {
+        val f = Fixture(this)
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("duplicate"))); runCurrent()
+        val saved = MusicRecording("sha", "saved")
+        f.audio.facts = f.audio.facts.copy(elapsed = 8.5, localRecording = saved)
+        advanceTimeBy(300); runCurrent()
+        repeat(2) {
+            f.channel.pause(); runCurrent()
+            assertFalse(f.view.isPlaying)
+            assertEquals(saved, f.view.localRecording)
+            assertEquals(LocalMediaDisplay(saved, 48.0, 8.5), f.view.localDisplay)
+        }
+        f.audio.readyGate = CompletableDeferred()
+        f.channel.resume(); runCurrent()
+        assertNull(f.view.localRecording)
+        assertEquals(saved, f.view.localDisplay?.recording)
+        f.channel.next(); runCurrent() // Same track ID on a different row.
+        assertNull(f.view.localDisplay)
+        f.channel.stop(); runCurrent()
+        assertNull(f.view.localDisplay)
+    }
+
     @Test fun observationUsesClockOffsetBoundAndCannotOverrideSeekOrStaleGeneration() = runTest {
         val f = Fixture(this)
         f.wallShift = 60_000
