@@ -114,6 +114,8 @@ data class PersonalReplicaView(
     val failedDetails: Set<String> = emptySet(),
     val revalidatableManualPlaylistIds: Set<String> = emptySet(),
     val definitions: Map<String, RuleDefinition> = emptyMap(),
+    /** Whether the row projection could use remote audio, independent of account sync. */
+    val playbackOnline: Boolean = false,
 ) {
     val personalUnavailable get() = syncIssue != null
 }
@@ -392,7 +394,7 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
             data.listsComplete, data.deletedPlaylists, shared - saved.keys, syncIssue = syncIssue, failedDetails = failedDetails.toSet(),
-            revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap())
+            revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap(), playbackOnline = online)
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {

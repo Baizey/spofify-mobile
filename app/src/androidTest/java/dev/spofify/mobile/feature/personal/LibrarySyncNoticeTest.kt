@@ -111,6 +111,72 @@ class LibrarySyncNoticeTest {
         compose.runOnIdle { assertNull(action) }
     }
 
+    @Test fun openingAndScrollingCachedRowsWaitsForConfirmedAvailability() {
+        val list = summary.copy(kind = PersonalPlaylistKind.DERIVED, evaluationState = PersonalEvaluationState.READY,
+            trackCount = 40, availableCount = 40)
+        val songs = listOf("Long way home", "Evening light", "Low tide", "Northern skies", "Last train", "Daybreak",
+            "Open water", "After hours", "From here to the coast", "Quiet streets", "Sleepwalker", "Riverbed",
+            "Early train", "Below the surface", "Half awake", "Under the bridge", "Back roads", "Golden hour",
+            "Blue morning", "Northbound")
+        val rows = List(40) { index ->
+            val track = PersonalTrack("track", "song-$index", songs[index % songs.size], true, PersonalCoverage(1, 1, 0),
+                artists = listOf(PersonalArtist("artist", "Aster")))
+            PersonalManualEntry("entry-$index", index.toLong(), track)
+        }
+        source.replica.restore(PersonalCacheSnapshot(playlists = listOf(list),
+            details = mapOf(list.id to ReplicaPlaylist(list.revision, rows, refreshedAt = 1))))
+        var offline by mutableStateOf(false)
+        var downloads by mutableStateOf<Set<String>?>(emptySet())
+        val loader = ImageLoader.Builder(compose.activity).build()
+        try {
+            compose.setContent {
+                SpofifyTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        PlaylistDetailScreen(source, list.id, loader, null, null, onBack = {}, onNavigate = {},
+                            offline = offline, verifiedDownloads = downloads)
+                    }
+                }
+            }
+            fun assertClear() {
+                compose.onAllNodesWithText("Unavailable", useUnmergedTree = true).assertCountEquals(0)
+                compose.onAllNodesWithText("Not downloaded", useUnmergedTree = true).assertCountEquals(0)
+            }
+            val scroll = compose.onNode(hasScrollToIndexAction())
+            compose.onNodeWithText("Northbound").assertIsDisplayed()
+            assertClear()
+            compose.runOnIdle { source.replica.availability(true, emptySet()) }
+            scroll.performScrollToIndex(18)
+            compose.onNodeWithText("Evening light").assertIsDisplayed()
+            assertClear()
+            capture("playlist-availability-pending")
+            val snapshot = PersonalSnapshot(listOf(list), emptyList())
+            compose.runOnIdle { source.replica.receiveSnapshot(snapshot) }
+            assertClear()
+            compose.runOnIdle { source.replica.receiveUnavailable() }
+            scroll.performScrollToIndex(0)
+            compose.onNodeWithText("Northbound").assertIsDisplayed()
+            assertClear()
+            compose.runOnIdle {
+                source.replica.receiveSnapshot(snapshot)
+                val silent = rows.last().copy(track = rows.last().track.copy(hasAudio = false))
+                assertTrue(source.replica.replaceDetail(source.replica.version(list.id), list.copy(availableCount = 39),
+                    rows.dropLast(1) + silent))
+            }
+            compose.onNodeWithText("Unavailable", useUnmergedTree = true).assertIsDisplayed()
+            capture("playlist-availability-confirmed")
+            compose.runOnIdle {
+                offline = true
+                downloads = null
+                source.replica.availability(false, emptySet())
+            }
+            assertClear()
+            compose.runOnIdle { downloads = rows.dropLast(1).mapTo(hashSetOf()) { it.track.id } }
+            compose.onNodeWithText("Not downloaded", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("Unavailable", useUnmergedTree = true).assertDoesNotExist()
+            capture("playlist-availability-offline")
+        } finally { loader.shutdown() }
+    }
+
     @Test fun interruptedEditKeepsItsDraftAndBlocksBothSubmitPaths() {
         val list = summary.copy(trackCount = 1, availableCount = 1)
         val track = PersonalTrack("track", "song", "Evening", true, PersonalCoverage(1, 1, 0))

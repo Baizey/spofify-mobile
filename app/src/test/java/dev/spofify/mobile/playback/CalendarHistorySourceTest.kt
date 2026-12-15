@@ -203,6 +203,22 @@ class CalendarHistorySourceTest {
         assertEquals(2, f.requested.size)
     }
 
+    @Test fun validatingAnAccountKeepsCachedRanksVisibleAndNewTabsLoading() = runTest {
+        val f = Fixture(this)
+        f.watch()
+        val cached = requireNotNull(f.snapshot().result)
+        f.sessions.refresh()
+        assertNull(f.sessions.onlineGrant.value)
+        assertEquals(TopStatus.READY, f.snapshot().status)
+        assertEquals(cached, f.snapshot().result)
+        f.selection.value = TopSelection(tab = HistoryTab.MONTH)
+        assertEquals(TopStatus.LOADING, f.snapshot().status)
+        runCurrent()
+        assertEquals(TopStatus.READY, f.snapshot().status)
+        f.sessions.setManualOffline(true)
+        assertEquals(TopStatus.OFFLINE, f.snapshot().status)
+    }
+
     @Test fun retiringGrantCancelsReadsAndAccountSwitchWhileOfflineCannotExposeCache() = runTest {
         val f = Fixture(this)
         val watch = f.watch()

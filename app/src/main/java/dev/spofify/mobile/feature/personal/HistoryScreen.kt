@@ -87,7 +87,7 @@ internal fun HistoryScreen(
 ) {
     val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
     val selected by selection.collectAsStateWithLifecycle()
-    val verified = key(music) { music.historyDownloads.collectAsStateWithLifecycle(initialValue = null).value }
+    val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
     val access = HistoryTrackAccess(workOffline, verified)
     val source = music.personal.calendarHistory
     HistoryTabs(selected.tab, onSelect = { selection.value = selection.value.changeTab(it, source.snapshot(selection.value).currentMonth) }) {

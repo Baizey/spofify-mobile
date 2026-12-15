@@ -33,6 +33,7 @@ class AccountChannel(
     private var life = 0L
     private var connection = PlaybackConnectionState.DISCONNECTED
     private var manual = false
+    private var connectionFailed = false
     private var superseded = false
     private var online = false
     private var retainedLocal = false
@@ -247,19 +248,24 @@ class AccountChannel(
             transferPending = online && pending.values.any { it.command.action.kind == "select" }, isolatedOutput = retainedLocal,
             localDecodedDurationSeconds = displayAudio?.decodedDuration(),
             localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
-            localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null)
+            localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null,
+            offlineConfirmed = manual || connectionFailed)
         if (next != v) view.value = next
     }
 
     /** Stop transport only; an owner keeps its prepared binding and can continue independently. */
     fun setOffline(manual: Boolean) {
         if (connection == PlaybackConnectionState.CLOSED || !current()) return
+        val wasManual = this.manual
         this.manual = manual
-        if (manual) recoveringExpiredLease = false
         if (!manual) {
-            if (superseded) { superseded = false; localAuthority = true; publish() }
+            val changed = wasManual || superseded
+            if (superseded) { superseded = false; localAuthority = true }
+            if (changed) publish()
             return
         }
+        recoveringExpiredLease = false
+        connectionFailed = false
         ++life
         worker?.cancel()
         worker = null
@@ -360,7 +366,11 @@ class AccountChannel(
                 conn?.close()
                 if (life == attempt && connection != PlaybackConnectionState.CLOSED) {
                     socket = null
-                    detach(superseded || conn?.superseded == true)
+                    // Retain a confirmed loss through retries. Cancelling an initial attempt
+                    // before it connects is not evidence that the server is unreachable.
+                    val replaced = superseded || conn?.superseded == true
+                    if (online || isActive || replaced) connectionFailed = !replaced
+                    detach(replaced)
                 }
             }
         }.also { worker = it }
@@ -531,6 +541,7 @@ class AccountChannel(
         revision = nextRevision
         connectionId = bindingId
         connection = PlaybackConnectionState.READY
+        connectionFailed = false
         if (initial) ++established
         online = true
         actual = sample

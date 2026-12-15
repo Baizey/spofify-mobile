@@ -5,12 +5,13 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.RowPlayback
 
-private fun playlistRowFailure(state: PlaylistDetailState, row: PlaylistSong, player: RowPlayback, downloaded: Boolean?): String? {
+private fun playlistRowFailure(state: PlaylistDetailState, row: PlaylistSong, player: RowPlayback, downloaded: Boolean?,
+    offlineConfirmed: Boolean = false): String? {
     if (state.deleted || state.context == null) return PLAYBACK_ACTION_UNAVAILABLE
     if (state.summary?.capabilities?.play != true && !(player.onlineReady && state.canRevalidateOnlineRow))
         return PLAYBACK_ACTION_UNAVAILABLE
-    if (player.offline && downloaded == false) return "Not available offline"
-    if (!row.track.hasAudio) return "Audio unavailable"
+    if (player.offline && downloaded == false) return if (offlineConfirmed) "Not available offline" else "Still connecting"
+    if (!row.track.hasAudio) return if (state.audioConfirmed && downloaded == false) "Audio unavailable" else PLAYBACK_ACTION_UNAVAILABLE
     return if (row.reference(state.context) == null) PLAYBACK_ACTION_UNAVAILABLE else null
 }
 
@@ -33,6 +34,7 @@ internal fun activatePlaylistRow(
     row: PlaylistSong,
     player: RowPlayback?,
     downloaded: Boolean?,
+    offlineConfirmed: Boolean = false,
     play: (PlaybackTrackReference, PlaybackContext) -> Boolean,
     openDetails: () -> Unit,
 ): String? {
@@ -42,7 +44,7 @@ internal fun activatePlaylistRow(
         openDetails()
         return null
     }
-    playlistRowFailure(state, row, player, downloaded)?.let { return it }
+    playlistRowFailure(state, row, player, downloaded, offlineConfirmed)?.let { return it }
     val context = requireNotNull(state.context)
     val reference = requireNotNull(row.reference(context))
     return if (play(reference, context)) null else PLAYBACK_ACTION_UNAVAILABLE

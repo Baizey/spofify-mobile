@@ -21,8 +21,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val owner = MusicOwner(identity.origin, identity.accountId)
     private fun storedIds(songs: List<StoredSong>) = songs.filter { it.key.owner == owner && it.offline }
         .mapTo(hashSetOf()) { it.key.id }
-    private val ids = MutableStateFlow<Set<String>>(emptySet())
-    val downloadedIds = ids.asStateFlow()
+    // Keep the first verified inventory distinct from an unopened or failed store.
+    private val ids = MutableStateFlow<Set<String>?>(null)
 
     /** Null means the account’s verified download inventory is unavailable, not empty. */
     fun hasDownloadedTrack(id: String): Boolean? {
@@ -43,10 +43,9 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }
     private val ownerActive = sessions.state.map { (it as? AuthState.Authenticated)?.identity == identity }
         .stateIn(scope, SharingStarted.Eagerly, sessions.isCurrent(identity))
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val historyDownloads: Flow<Set<String>?> = combine(ownerActive, storage.ready.flatMapLatest { store ->
-        store?.songs?.map(::storedIds) ?: flowOf(null)
-    }) { active, verified -> verified.takeIf { active && sessions.isCurrent(identity) } }.distinctUntilChanged()
+    val verifiedDownloads = combine(ownerActive, ids) { active, verified ->
+        verified.takeIf { active && sessions.isCurrent(identity) }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
     private val preferences = app.getSharedPreferences("offline-v2-playlists", 0)
     private val preferenceKey = "${identity.origin.length}:${identity.origin}:${identity.accountId}"
     val offlinePlaylists = PlaylistOfflinePreference(scope,
@@ -185,7 +184,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         private fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?, forProjection: Boolean): LocalPlaybackRows? {
             if (!sessions.isCurrent(identity)) return null
             if (context == null || context.kind !in setOf("playlist", "derived")) return deviceIndex?.resolve(track, context)
-            return personal.resolveCachedPlaylist(context, track, ids.value, forOnlineProjection = forProjection)
+            return personal.resolveCachedPlaylist(context, track, ids.value.orEmpty(), forOnlineProjection = forProjection)
         }
         override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean): Boolean {
             if (!isAuthorized()) return false
@@ -205,7 +204,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     init {
         scope.launch {
             combine(sessions.onlineGrant, onlinePlayback, ids) { grant, online, downloads ->
-                (grant?.identity == identity && online) to downloads
+                (grant?.identity == identity && online) to downloads.orEmpty()
             }.distinctUntilChanged().collect { (online, downloads) -> personal.availability(online, downloads) }
         }
         scope.launch {
@@ -260,7 +259,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
             // Keep this ready before an online owner detaches; a mode change needn't await reindexing.
             combine(ids, metadataVersion) { _, _ -> Unit }.collectLatest {
                 deviceIndex = withContext(Dispatchers.Default) {
-                    DeviceMusicLibrary(catalog.availableTracks()) { it in ids.value }
+                    DeviceMusicLibrary(catalog.availableTracks()) { it in ids.value.orEmpty() }
                 }
                 mutableIndexReady.value = true
             }
@@ -328,7 +327,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                 sessions.withOnlineGrant(grant) {
                     val seen = hashSetOf<String>()
                     val client = LibraryClient(sessions, identity)
-                    ids.collect { available ->
+                    ids.filterNotNull().collect { available ->
                         val known = catalog.availableTracks().filter { it.albumId.isNotEmpty() && it.artists.isNotEmpty() }.mapTo(hashSetOf()) { it.id }
                         for (id in available - known) if (seen.add(id)) {
                             try {
