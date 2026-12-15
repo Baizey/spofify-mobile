@@ -23,10 +23,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import dev.spofify.mobile.core.content.*
+import dev.spofify.mobile.core.library.LibraryApi
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicDestination
+import dev.spofify.mobile.feature.library.artworkLoader
 import dev.spofify.mobile.feature.personal.captureSettledWindow
 import java.io.File
 import kotlin.math.roundToInt
@@ -430,14 +432,72 @@ class LyricsTimelineTest {
         assertSeek(20_000)
     }
 
-    private fun startPlayback(expectedScale: Float, expectedWidth: Int = 320) {
+    @Test fun transportKeepsTheCurrentLineAndWaveformWhileWaitingForTheDevice() {
+        startPlayback(expectedScale = 1f, cursorMs = 0)
+        val cover = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xff174154.toInt())
+            val canvas = android.graphics.Canvas(this)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.color = 0xffffb278.toInt()
+            canvas.drawCircle(48f, 44f, 27f, paint)
+            paint.color = 0xff0f212d.toInt()
+            canvas.drawRect(0f, 52f, 96f, 96f, paint)
+            paint.color = 0xffffb278.toInt()
+            repeat(6) { i -> canvas.drawRect(26f + 3*i, 55f + 5*i, 70f - 3*i, 57f + 5*i, paint) }
+        }
+        val bytes = java.io.ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val loader = artworkLoader(compose.activity, object : LibraryApi {
+            override suspend fun artistAlbums(id: String, offset: Int) = error("No browsing")
+            override suspend fun albumTracks(id: String, offset: Int) = error("No browsing")
+            override suspend fun detail(kind: MusicKind, id: String) = error("No browsing")
+            override suspend fun artwork(kind: MusicKind, id: String) = bytes
+        })
+        val api = object : TrackContentApi {
+            override val active = MutableStateFlow(true)
+            override val isCurrent get() = active.value
+            override suspend fun waveform(trackId: String) = TrackWaveform(trackId, WaveformState.READY, "wave", "product",
+                "peak-u8-two-pass-v1-half-up", frames = 12_000_000, sampleRate = 48_000, channels = 1,
+                durationSeconds = 250.0, bins = List(2048) { 40 + (it / 48 * 89) % 192 })
+            override suspend fun lyrics(trackId: String) = timedLyrics
+        }
+        try {
+            compose.setContent {
+                SpofifyTheme {
+                    FullPlayer(fixture.playback, loader, api, localContent = false, creditReturn = null,
+                        onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Navigation") }, onDismiss = {})
+                }
+            }
+            val seek = compose.onNodeWithContentDescription("Waveform seek")
+            val line = compose.onNodeWithText(lines[5].text)
+            line.assertIsDisplayed()
+            seek.assertIsDisplayed()
+            save("transport-paused.png")
+            compose.onNodeWithContentDescription("Play").performClick()
+            compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
+            save("transport-pending.png")
+            compose.runOnIdle {
+                val command = fixture.socket.commands.single()
+                assertEquals("resume", command.getJSONObject("action").getString("type"))
+                fixture.snapshot(lines[5].startMs, revision = 2, playing = true)
+                fixture.socket.frames.trySend("""{"type":"result","status":"applied","revision":2,"id":"${command.getString("id")}"}""").getOrThrow()
+            }
+            compose.waitUntil(5_000) { fixture.playback.presentation.isPlaying }
+            line.assertIsDisplayed()
+            save("transport-playing.png")
+            seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(74f)) }
+            compose.onNodeWithText(lines[8].text).assertIsDisplayed()
+            save("transport-seek.png")
+        } finally { loader.shutdown() }
+    }
+
+    private fun startPlayback(expectedScale: Float, expectedWidth: Int = 320, cursorMs: Long = lines[5].startMs) {
         assumeTrue("Hosted lyrics fixture must run at its explicit display configuration",
             InstrumentationRegistry.getArguments().getString("lyricsHosted") == "true")
         assertEquals(expectedWidth, compose.activity.resources.configuration.screenWidthDp)
         assertEquals(expectedScale, compose.activity.resources.configuration.fontScale, .02f)
         compose.runOnUiThread {
             fixture.channel.connect("Phone", "phone")
-            fixture.snapshot(lines[5].startMs, revision = 1)
+            fixture.snapshot(lines[5].startMs, revision = 1, cursorMs = cursorMs)
         }
         compose.waitUntil(5_000) { fixture.playback.presentation.lyricClock()?.elapsedMs == lines[5].startMs }
     }
@@ -580,7 +640,7 @@ class LyricsTimelineTest {
         }, scope)
         val playback = AppPlayback(channel) { true }
 
-        fun snapshot(ms: Long, revision: Long, occurrence: String = "visit-1") {
+        fun snapshot(ms: Long, revision: Long, occurrence: String = "visit-1", cursorMs: Long = ms, playing: Boolean = false) {
             val now = System.currentTimeMillis()
             socket.frames.trySend("""{
                 "type":"snapshot","sessionId":"room","connectionId":"socket","revision":$revision,
@@ -588,8 +648,8 @@ class LyricsTimelineTest {
                 "devices":[{"deviceId":"phone","name":"Phone","canPlay":true},{"deviceId":"remote","name":"Remote","canPlay":true}],
                 "player":{"queue":[{"id":"night","name":"Night Drive","artists":[{"name":"Halcyon Avenue","id":"artist"}],
                   "albumId":"album","albumName":"Midnight","duration":250,"key":1,"order":1,"intent":"low"}],
-                  "cursor":{"key":1,"occurrence":"$occurrence","positionMs":$ms,"desiredPlaying":false},"repeat":"off","shuffle":false},
-                "observation":{"key":1,"occurrence":"$occurrence","positionMs":$ms,"sampledAtMs":$now,"status":"paused"},"serverTimeMs":$now
+                  "cursor":{"key":1,"occurrence":"$occurrence","positionMs":$cursorMs,"desiredPlaying":$playing},"repeat":"off","shuffle":false},
+                "observation":{"key":1,"occurrence":"$occurrence","positionMs":$ms,"sampledAtMs":$now,"status":"${if (playing) "playing" else "paused"}"},"serverTimeMs":$now
             }""").getOrThrow()
         }
         fun close() { channel.close(); scope.cancel() }
