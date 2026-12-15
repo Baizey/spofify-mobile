@@ -3,6 +3,9 @@ package dev.spofify.mobile.core.library
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApi
 import dev.spofify.mobile.core.origin.ServerOrigin
+import dev.spofify.mobile.core.playback.AccountBasis
+import dev.spofify.mobile.core.playback.AccountCursor
+import dev.spofify.mobile.core.playback.PlaybackReturn
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonNull
@@ -330,14 +333,17 @@ class LibraryClientTest {
         server.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
             override fun onMessage(socket: okhttp3.WebSocket, text: String) { hello.complete(text) }
         }))
-        val basis = dev.spofify.mobile.core.playback.AccountBasis("room", 3, 5, "old")
-        val connection = sessions.playbackTransport(identity).connect("Phone", "device", basis)
+        val offer = PlaybackReturn(AccountBasis("room", 3, 5, "old"), AccountCursor(2, "next", 1250, true))
+        val connection = sessions.playbackTransport(identity).connect("Phone", "device", offer)
         try {
             val frame = kotlinx.serialization.json.Json.parseToJsonElement(withTimeout(3000) { hello.await() }) as JsonObject
             assertFalse("local" in frame)
             assertEquals(buildJsonObject {
                 put("sessionId", "room"); put("generation", 3); put("revision", 5); put("occurrence", "old")
             }, frame["reattachBasis"])
+            assertEquals(buildJsonObject {
+                put("key", 2); put("occurrence", "next"); put("positionMs", 1250); put("desiredPlaying", true)
+            }, frame["returnCursor"])
         } finally { connection.close() }
     } }
 

@@ -208,7 +208,7 @@ class PlaybackLifetimeTest {
         }
     }
 
-    @Test fun isolatedSoundSurvivesConflictingSnapshotButStopsOnSupersession() = runTest {
+    @Test fun continuingSharedAudioStopsOnConfirmedHandoffOrSupersession() = runTest {
         for (superseded in listOf(false, true)) Harness(this).use { h ->
             h.start()
             h.snapshot(local = true)
@@ -226,12 +226,14 @@ class PlaybackLifetimeTest {
                 runCurrent()
                 assertTrue(h.audio.actual.isPlaying)
                 h.snapshot(local = false, generation = 2)
-                assertTrue(h.controller.state.value.isolatedOutput)
+                assertEquals("remote", h.controller.state.value.snapshot?.selectedDeviceId)
+                assertTrue(h.transport.sockets.last().commands().isEmpty())
             }
-            assertEquals(!superseded, h.controller.state.value.localOutput)
-            assertEquals(!superseded, h.audio.actual.isPlaying)
-            assertEquals(!superseded, h.audio.hasAuthority)
-            assertEquals(superseded, shouldStopPlaybackService(h.controller.state.value, h.audio.facts()))
+            assertFalse(h.controller.state.value.isolatedOutput)
+            assertFalse(h.controller.state.value.localOutput)
+            assertFalse(h.audio.actual.isPlaying)
+            assertFalse(h.audio.hasAuthority)
+            assertTrue(shouldStopPlaybackService(h.controller.state.value, h.audio.facts()))
             assertEquals(0, h.fallback)
         }
     }
@@ -430,7 +432,7 @@ class PlaybackLifetimeTest {
 
     private class FakeTransport : PlaybackTransport {
         val sockets = mutableListOf<FakeSocket>()
-        override suspend fun connect(name: String, deviceId: String, reattachBasis: AccountBasis?): PlaybackConnection =
+        override suspend fun connect(name: String, deviceId: String, offer: PlaybackReturn?): PlaybackConnection =
             FakeSocket().also { sockets += it }
     }
 

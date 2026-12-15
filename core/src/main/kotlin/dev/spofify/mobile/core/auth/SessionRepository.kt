@@ -9,6 +9,7 @@ import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import dev.spofify.mobile.core.offline.retryOfflineBackpressure
 import dev.spofify.mobile.core.playback.AccountBasis
+import dev.spofify.mobile.core.playback.AccountCursor
 import dev.spofify.mobile.core.playback.PlaybackTransport
 import dev.spofify.mobile.core.playback.isValidDeviceName
 import kotlinx.serialization.Serializable
@@ -92,10 +93,10 @@ class SessionRepository(
     @Serializable private class Admission(val ticket: String)
     @Serializable private class Hello(
         val type: String, val ticket: String, val name: String, val deviceId: String, val canPlay: Boolean,
-        val reattachBasis: AccountBasis? = null,
+        val reattachBasis: AccountBasis? = null, val returnCursor: AccountCursor? = null,
     )
 
-    fun playbackTransport(expected: AccountIdentity): PlaybackTransport = PlaybackTransport { name, deviceId, basis ->
+    fun playbackTransport(expected: AccountIdentity): PlaybackTransport = PlaybackTransport { name, deviceId, offer ->
         require(isValidDeviceName(name))
         require(deviceId.isNotBlank() && deviceId.toByteArray().size <= 128 && deviceId.none(Char::isISOControl))
         featureExchange(expected) { client, record, headers, authority ->
@@ -111,7 +112,7 @@ class SessionRepository(
                 if (!authority.isCurrent || !sameCredential(saved, record))
                     throw CancellationException("Session retired")
             }
-            val hello = featureJson.encodeToString(Hello("hello", admission.ticket, name, deviceId, true, basis))
+            val hello = featureJson.encodeToString(Hello("hello", admission.ticket, name, deviceId, true, offer?.basis, offer?.cursor))
             transport.socket(record.cookie, hello, authority, headers)
         }
     }

@@ -54,7 +54,7 @@ class AccountChannelGoFixtureTest {
             fun phone(name: String, id: String, afterConnect: (PlaybackConnection) -> PlaybackConnection = { it }): Pair<AccountChannel, FixtureAudio> {
                 val audio = FixtureAudio()
                 val transport = sessions.playbackTransport(identity)
-                val channel = AccountChannel(PlaybackTransport { n, d, basis -> afterConnect(transport.connect(n, d, basis)) }, audio, scope)
+                val channel = AccountChannel(PlaybackTransport { n, d, offer -> afterConnect(transport.connect(n, d, offer)) }, audio, scope)
                 channels += channel
                 channel.connect(name, id)
                 return channel to audio
@@ -180,15 +180,21 @@ class AccountChannelGoFixtureTest {
                 }
                 assertFalse(checkpoint.desiredPlaying)
                 assertTrue(replacementAudio.facts().isPlaying)
+                // A new idle socket is automatically selected. No one asked to play there.
+                val idleId = "$instance-idle"
+                val (idle, idleAudio) = phone("Idle phone", idleId)
+                idle.await { it.snapshot?.selectedDeviceId == idleId && !it.desiredPlaying }
                 replacement.connect("Fixture phone B", second)
                 val recovered = replacement.await("Go accepted the exact continuing cursor") {
-                    it.snapshot?.outputVersion == oldGeneration + 2 && it.localOutput && !it.isolatedOutput && it.isPlaying
+                    it.snapshot?.outputVersion == oldGeneration + 3 && it.localOutput && !it.isolatedOutput && it.isPlaying
                 }
-                owner.await { it.snapshot?.outputVersion == oldGeneration + 2 && it.isPlaying }
+                owner.await { it.snapshot?.outputVersion == oldGeneration + 3 && it.isPlaying }
                 assertEquals(next.current?.key, recovered.current?.key)
                 assertEquals(nextVisit, recovered.snapshot?.state?.occurrence?.eventId)
                 assertTrue(droppedRefreshes > 0)
-                assertEquals(1, reconcileAttempts)
+                assertEquals(0, reconcileAttempts) // The opening snapshot already confirmed the cursor.
+                idle.await { it.snapshot?.selectedDeviceId == second && !it.localOutput }
+                assertEquals(0, idleAudio.starts)
                 assertEquals(2, ownerSockets)
                 assertEquals(original, replacementAudio.facts().binding)
                 assertEquals(1, replacementAudio.starts)

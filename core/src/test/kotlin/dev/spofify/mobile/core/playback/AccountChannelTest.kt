@@ -78,9 +78,9 @@ class AccountChannelTest {
             override fun monotonicMs() = test.testScheduler.currentTime
             override fun wallTimeMs() = WALL + monotonicMs() + wallShift
         }
-        var sentBasis: AccountBasis? = null
-        val channel = AccountChannel(PlaybackTransport { _, _, basis ->
-            sentBasis = basis
+        var offer: PlaybackReturn? = null
+        val channel = AccountChannel(PlaybackTransport { _, _, returning ->
+            offer = returning
             opens++
             delay(upgradeDelay)
             socket
@@ -186,7 +186,7 @@ class AccountChannelTest {
         f.channel.setOffline(false)
         f.socket = Socket()
         f.connect(); f.snapshot(owner = "other", connection = "recovered")
-        assertNull(f.sentBasis)
+        assertNull(f.offer?.basis)
         assertTrue(f.view.isolatedOutput)
         assertTrue(f.view.wantsPause)
         assertTrue(f.channel.toggle())
@@ -606,6 +606,14 @@ class AccountChannelTest {
         assertEquals(listOf(0.0, 7.0), f.audio.seeks)
     }
 
+    @Test fun unknownPendingTrackDoesNotDisplayItsIdentifier() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(owner = "other")
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("opaque-id")))
+        assertEquals("opaque-id", f.view.current?.id)
+        assertEquals("", f.view.current?.name)
+    }
+
     @Test fun continuingPhoneReturnsAfterIdleAssignmentsIncludingAnOfflineAdvance() = runTest {
         for (generation in listOf(1L, 4L, 8L)) {
             val f = Fixture(this)
@@ -619,15 +627,11 @@ class AccountChannelTest {
             val pauses = f.audio.pauses
             f.audio.facts = f.audio.facts.copy(elapsed = 15.75)
             f.connect()
-            assertEquals(AccountBasis("room", 1, 1, "first"), f.sentBasis)
+            assertEquals(AccountBasis("room", 1, 1, "first"), f.offer?.basis)
             val revision = if (generation == 1L) 1L else 2L
-            f.snapshot(generation = generation, revision = revision, connection = "socket-2",
-                cursor = first.copy(desiredPlaying = generation == 1L))
-            val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
-            val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+            val cursor = requireNotNull(f.offer).cursor
             assertEquals(AccountCursor(2, visit.eventId, 15_750, true), cursor)
-            assertEquals(encode(AccountBasis("room", generation, revision, "first")), claim["basis"])
-            assertTrue(f.socket.sent.none { it.kind in setOf("command", "report") })
+            assertTrue(f.socket.sent.none { it.kind in setOf("command", "report", "reconcileClaim") })
             f.snapshot(generation = generation, revision = revision + 1, cursor = cursor, connection = "socket-2")
             assertTrue(f.view.localOutput && f.view.isPlaying && !f.view.isolatedOutput)
             assertEquals(playing, f.audio.starts.last())
@@ -643,7 +647,7 @@ class AccountChannelTest {
         f.disconnect()
         repeat(2) {
             f.connect()
-            assertEquals(AccountBasis("room", 1, 1, "first"), f.sentBasis)
+            assertEquals(AccountBasis("room", 1, 1, "first"), f.offer?.basis)
             f.disconnect()
             assertTrue(f.audio.facts.isPlaying)
         }
@@ -663,10 +667,9 @@ class AccountChannelTest {
         f.audio.facts = f.audio.facts.copy(elapsed = 7.0)
         advanceTimeBy(251)
         f.disconnect()
-        f.connect(); f.snapshot(generation = 3, revision = 2, cursor = first.copy(desiredPlaying = false), connection = "socket-2")
-        val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
-        assertTrue(f.view.isolatedOutput)
-        val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+        f.connect()
+        val cursor = requireNotNull(f.offer).cursor
+        assertTrue(f.view.offline)
         assertEquals(first.copy(positionMs = 7_000), cursor)
         f.snapshot(generation = 3, revision = 3, cursor = cursor, connection = "socket-2")
         assertFalse(f.view.isolatedOutput)
@@ -694,11 +697,9 @@ class AccountChannelTest {
         assertFalse(oldSocket.sent.any { (it.kind == "report" || it.kind == "refresh") && it.long("generation") == 2L })
 
         f.socket = Socket(); f.connect()
-        f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
-        val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
-        val cursor = playbackJson.decodeFromJsonElement<AccountCursor>(claim.getValue("cursor"))
+        val cursor = requireNotNull(f.offer).cursor
         assertEquals(playing.copy(positionMs = 7_250), cursor)
-        assertTrue(f.view.isolatedOutput)
+        assertTrue(f.view.offline)
         f.snapshot(generation = 3, revision = 3, cursor = cursor, connection = "socket-2")
         assertFalse(f.view.isolatedOutput)
         assertTrue(f.view.isPlaying)
@@ -746,7 +747,7 @@ class AccountChannelTest {
             val sent = oldSocket.commands().single()
             f.disconnect()
             f.connect(); f.snapshot(generation = 3, revision = 2, cursor = first.copy(desiredPlaying = false), connection = "socket-2")
-            assertNull(f.sentBasis)
+            assertNull(f.offer?.basis)
             assertFalse(f.view.isolatedOutput)
             assertFalse(f.view.desiredPlaying)
             assertFalse(f.audio.facts.isPlaying)
@@ -764,27 +765,19 @@ class AccountChannelTest {
             val checkpoint = first.copy(desiredPlaying = false)
             f.snapshot(owner = null, generation = 2, revision = 2, cursor = checkpoint)
             f.socket = Socket(); f.connect()
-            f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
-            assertTrue(f.view.isolatedOutput)
-            if (answered) {
-                f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-2")
-                assertFalse(f.view.isolatedOutput)
-                assertFalse(f.audio.facts.isPlaying)
-                assertTrue(f.socket.isOpen)
-            } else {
-                advanceTimeBy(5_001); runCurrent()
+            assertNotNull(f.offer)
+            if (!answered) {
+                advanceTimeBy(10_001); runCurrent()
                 assertFalse(f.socket.isOpen)
                 assertTrue(f.view.offline)
-            }
-            assertEquals(1, f.socket.sent.count { it.kind == "reconcileClaim" })
-            assertTrue(f.socket.commands().isEmpty())
-            if (!answered) {
                 f.socket = Socket(); f.connect()
-                f.snapshot(generation = 3, revision = 2, cursor = checkpoint, connection = "socket-3")
-                assertFalse(f.view.isolatedOutput)
-                assertFalse(f.audio.facts.isPlaying)
-                assertTrue(f.socket.sent.none { it.kind == "reconcileClaim" })
             }
+            f.snapshot(generation = 4, revision = 2, cursor = checkpoint, connection = "socket-2")
+            assertFalse(f.view.isolatedOutput)
+            assertFalse(f.audio.facts.isPlaying)
+            assertTrue(f.socket.isOpen)
+            assertTrue(f.socket.sent.none { it.kind == "reconcileClaim" })
+            assertTrue(f.socket.commands().isEmpty())
             assertEquals(1, f.audio.starts.size)
             f.channel.close()
         }
@@ -1481,6 +1474,21 @@ class AccountChannelTest {
         assertTrue(f.audio.starts.isEmpty())
     }
 
+    @Test fun losingTheRouteDuringAdmissionDoesNotWaitForTheOldSocketTimeout() = runTest {
+        val f = Fixture(this)
+        f.upgradeDelay = 7_500
+        f.connect()
+        f.channel.defaultNetworkLost()
+        runCurrent()
+        assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
+        f.upgradeDelay = 0
+        f.connect(); f.snapshot()
+        advanceTimeBy(10_001); runCurrent()
+        assertEquals(2, f.opens)
+        assertTrue(f.socket.isOpen)
+        assertEquals(1L, f.view.established)
+    }
+
     @Test fun socketAndFirstSnapshotShareOneAttemptDeadline() = runTest {
         val f = Fixture(this)
         f.upgradeDelay = 7_500
@@ -1663,16 +1671,32 @@ class AccountChannelTest {
         }
     }
 
-    @Test fun queueRepairDoesNotFenceSameGenerationLossOrPrivateAudio() = runTest {
+    @Test fun queueRepairKeepsAudioUntilTheServerConfirmsAChangeOfOwner() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()
         val installed = f.audio.starts.single()
-        f.delta(3, AccountDelta(repeat = "all")) // No evidence of a newer owner.
+        f.delta(3, AccountDelta(repeat = "all"))
         advanceTimeBy(5_000); runCurrent()
         assertEquals(PlaybackConnectionState.DISCONNECTED, f.view.connection)
         assertTrue(f.audio.facts.isPlaying)
         f.socket = Socket()
-        f.connect(); f.snapshot(owner = "other", generation = 2, revision = 3, connection = "socket-2")
+        f.connect()
+        assertEquals(AccountBasis("room", 1, 1, "first"), f.offer?.basis)
+        f.snapshot(owner = "other", generation = 2, revision = 3, connection = "socket-2")
+        assertFalse(f.audio.facts.isPlaying)
+        assertFalse(f.view.isolatedOutput || f.view.localOutput)
+        assertEquals(listOf(installed), f.audio.starts)
+    }
+
+    @Test fun queueRepairDoesNotFencePrivateAudio() = runTest {
+        val f = Fixture(this)
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference("duplicate")))
+        runCurrent()
+        val installed = f.audio.starts.single()
+        f.channel.setOffline(false)
+        f.connect(); f.snapshot(owner = "other", generation = 2, revision = 3)
+        assertNull(f.offer)
         assertTrue(f.view.isolatedOutput)
         f.delta(4, AccountDelta(repeat = "one"), generation = 3)
         assertTrue(f.view.localOutput)

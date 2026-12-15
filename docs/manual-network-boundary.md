@@ -18,7 +18,7 @@ Only an explicit mode command writes the Offline preference. With the preference
 
 On Android 15 and later, an authorized native play requests the media foreground service during preparation, before waiting for Media3 READY. This avoids deferring the first promotion until after the Activity goes into the background. Paused preparation does not request promotion, and the foreground lease is not proof of sound.
 
-Playback retries admission and the first snapshot serially, with a ten-second deadline for each handshake. A failed player endpoint does not by itself retire HTTP authority: the app checks session reachability independently. Recovery restores the socket and online personal updates while any already-playing local visit stays private. Navigation does not restart either loop.
+Playback retries admission and the first snapshot serially, with a ten-second deadline for each handshake. A failed player endpoint does not by itself retire HTTP authority: the app checks session reachability independently. Recovery restores the socket and online personal updates. A phone still playing the shared queue offers its last confirmed basis and measured cursor in the opening handshake. The server can return playback from an automatically selected idle device, and an explicit choice wins. Manual offline listening and changed local queues stay private. Navigation does not restart either loop.
 
 Session GET timeouts and temporary HTTP failures, including 429, use the same validation loop. A valid Retry-After sets the earliest next probe even if connectivity improves or the app returns to the foreground. An unparseable cooldown stops automatic requests. Manual Offline cancels any pending probe.
 

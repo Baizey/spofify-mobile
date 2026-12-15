@@ -105,7 +105,7 @@ internal fun Long.seconds() = this / 1_000.0
     val positionMs: Long, val sampledAtMs: Long, val status: String) {
     fun matches(cursor: AccountCursor) = key == cursor.key && occurrence == cursor.occurrence
 }
-@Serializable data class AccountBasis internal constructor(val sessionId: String, val generation: Long, val revision: Long,
+@Serializable internal data class AccountBasis(val sessionId: String, val generation: Long, val revision: Long,
     val occurrence: String? = null, val key: Long? = null, val successorKey: Long? = null)
 @Serializable internal data class AccountCommand(val id: String, val issuedAtMs: Long, val basis: AccountBasis, val action: JsonObject,
     val type: String = "command")

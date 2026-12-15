@@ -455,7 +455,7 @@ class LyricsTimelineTest {
                     if (expanded) FullPlayer(fixture.playback, loader, content, localContent = false, creditReturn = null,
                         onCreditReturnUsed = {}, onNavigate = { _, _ -> error("Navigation") }, onDismiss = {})
                     else MiniPlayer(fixture.playback, loader, onExpand = { expanded = true }, onDevices = {},
-                        onNavigate = { _, _ -> error("Navigation") })
+                        onNavigate = { error("Navigation") })
                 }
             }
             compose.runOnIdle {
