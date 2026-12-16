@@ -22,6 +22,8 @@ New audio admissions for playlists, individual downloads, and queue prefetch fir
 
 The blob store retains accepted waveform, explicitly transferable lyrics, and artwork in one bounded, lazy sidecar per verified entry. The sidecar is included in storage usage and follows the audio references and open pins; it is not part of audio availability or playlist completeness. Blob metadata stays rollback-compatible. While offline, the player reads the downloads immediately before and after the current song, keyed by their verified storage entries. During a skip the selected download can supply the waveform for drawing while Media3 opens the file. The decoder still determines the timeline, seek limits and timed lyrics. A replaced or removed entry loses its preloaded content. Unversioned live waveform/lyrics are not substituted for a retained recording with missing extras. Isolated playback can show timed text against the prepared duration; lyric-row seeking still requires shared playback authority.
 
+Only ready [energy waveforms](player-layout.md#waveform-seek) are retained. The app drops a waveform with an obsolete algorithm without rejecting the audio, lyrics, or artwork. It neither migrates nor backfills old waveforms.
+
 ## Integration test
 
 `bash scripts/test-current-go-offline.sh /path/to/spofify-go` builds the pinned provider-free fixture from a local Go checkout with cached modules. The runner uses a disposable Gradle home unless you supply an isolated `GRADLE_USER_HOME` (for example a prewarmed copy plus `--offline`). This is opt-in; default CI does not fetch the Go repository. It needs loopback TCP; set `SPOFIFY_GO_FIXTURE_PORT` if the harness requires a fixed port.

@@ -148,28 +148,31 @@ class OfflineSkipTest {
         }
     }
 
-    // 2,048 equal windows of 128 PCM samples. Each window has an exact, known peak.
+    // Each 128-sample square-wave window has identical RMS and peak amplitude.
     private class Tone(val title: String, kind: Int) {
         val id = title.lowercase()
         val path = "/api/me/offline/v1/tracks/$id"
-        val peaks = List(2048) { i ->
+        private val amplitudes = List(2048) { i ->
             when (kind) {
                 0 -> 30 + i / 10
                 1 -> if (i / 256 % 2 == 0) 220 else 44
                 else -> 234 - i / 10
             }
-        }
+        }.map { it * 32768 / 255 }
+        // All windows are active. The server maps the 95th percentile to 224.
+        private val reference = amplitudes.sorted()[(95 * amplitudes.size - 1) / 100]
+        private val levels = amplitudes.map { (224 * it + reference / 2) / reference }
         val wav = ByteBuffer.allocate(44 + 524288).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(524288 + 36); put("WAVEfmt ".toByteArray()); putInt(16)
             putShort(1); putShort(1); putInt(16384); putInt(32768); putShort(2); putShort(16)
             put("data".toByteArray()); putInt(524288)
-            for (peak in peaks) repeat(128) { putShort(((if (it % 32 < 16) 1 else -1) * (peak * 32768 / 255)).toShort()) }
+            for (a in amplitudes) repeat(128) { putShort((if (it % 32 < 16) a else -a).toShort()) }
         }.array()
         val sha = MessageDigest.getInstance("SHA-256").digest(wav).joinToString("") { "%02x".format(it) }
         val bundle = """{"media":{"version":1,"trackId":"$id","mediaVersion":"sha256:$sha","sha256":"$sha",
             "byteLength":${wav.size},"format":"wav","contentType":"audio/wav","downloadUrl":"$path/audio?version=sha256%3A$sha"},
             "content":{"waveform":{"version":1,"trackId":"$id","state":"ready","sourceGeneration":"$sha","productVersion":"test",
-            "algorithmVersion":"peak-u8-two-pass-v1-half-up","frames":262144,"sampleRate":16384,"channels":1,
-            "durationSeconds":16,"bins":$peaks}}}"""
+            "algorithmVersion":"energy-u8-v1","frames":262144,"sampleRate":16384,"channels":1,
+            "durationSeconds":16,"bins":$levels}}}"""
     }
 }

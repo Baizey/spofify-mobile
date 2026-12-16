@@ -87,7 +87,7 @@ class LyricTimelineTest {
         val track = first.copy(duration = 120.0)
         val connected = playback(track, local = true, duration = 120.0)
         val preparing = connected.copy(view = connected.view.copy(offline = true, preparingDownload = true))
-        val wave = TrackWaveform(track.id, WaveformState.READY, "wave", "product", "fixture",
+        val wave = TrackWaveform(track.id, WaveformState.READY, "wave", "product", "energy-u8-v1",
             durationSeconds = 120.0, bins = listOf(53, 210, 108))
         val empty = TrackContentState(track.id)
         val frame = preparing.seekFrame(empty, wave)
@@ -128,7 +128,7 @@ class LyricTimelineTest {
     @Test fun retainedPresentationDuringSeekKeepsTheWaveformLyricsAndArtButCannotSeek() {
         val saved = MusicRecording("sha", "saved")
         val start = playback(local = true)
-        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture", durationSeconds = 42.0, bins = List(2048) { 0 })
+        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "energy-u8-v1", durationSeconds = 42.0, bins = List(2048) { 0 })
         val visit = requireNotNull(start.lyricVisit())
         val content = TrackContentState("track", visit.binding, wave, lyrics, lyricsRead = 7, recording = saved)
         val pending = start.copy(view = start.view.copy(playback = start.view.playback?.copy(hasReportedPlayback = false),
@@ -149,7 +149,7 @@ class LyricTimelineTest {
         val shared = playback(duration = 1.5, local = true, decoded = 3.0).let {
             it.copy(view = it.view.copy(localRecording = recording, localDecodedElapsedSeconds = 2.4))
         }
-        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture", durationSeconds = 3.0, bins = List(2048) { 0 })
+        val wave = TrackWaveform("track", WaveformState.READY, "wave", "product", "energy-u8-v1", durationSeconds = 3.0, bins = List(2048) { 0 })
         val content = TrackContentState("track", requireNotNull(shared.lyricVisit()).binding, waveform = wave, recording = recording)
         val frame = shared.seekFrame(content)
         assertEquals(1.5, shared.elapsed, 0.0) // Account playback remains catalog-clamped.
@@ -236,7 +236,7 @@ class LyricTimelineTest {
             // The composited/published snapshot still shows 2s; dispatch reads the actual binding.
             assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
             assertFalse(app.lyricSeek(target, content, activate = true))
-            val waveform = TrackWaveform("track", WaveformState.READY, "wave", "product", "fixture",
+            val waveform = TrackWaveform("track", WaveformState.READY, "wave", "product", "energy-u8-v1",
                 durationSeconds = app.presentation.duration, bins = listOf(0))
             val held = app.presentation.seekFrame(content.copy(waveform = waveform)).drag(null, 1.25f)
             assertEquals(SeekSource.Waveform(null), held.source)

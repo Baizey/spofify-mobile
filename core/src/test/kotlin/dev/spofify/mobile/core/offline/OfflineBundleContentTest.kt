@@ -23,7 +23,7 @@ class OfflineBundleContentTest {
     private val replacement = byteArrayOf(4, 3, 2, 1)
     private val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0isAAAAASUVORK5CYII="
     private val artwork = """{"contentType":"image/png","base64":"$png"}"""
-    private val waveform = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"src","algorithmVersion":"peak-u8-two-pass-v1-half-up","productVersion":"prod","frames":2,"sampleRate":1,"channels":1,"durationSeconds":2,"bins":[0,255],"integratedLoudnessLufs":-24.75}"""
+    private val waveform = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"src","algorithmVersion":"energy-u8-v1","productVersion":"prod","frames":2,"sampleRate":1,"channels":1,"durationSeconds":2,"bins":[0,255],"integratedLoudnessLufs":-24.75}"""
     private fun lyrics(text: String = "Synthetic line", transfer: Boolean = true) = """{"version":1,"trackId":"one","recordingVersion":"recording","sourceGeneration":"lyrics","state":"timed","offlineTransferAllowed":$transfer,"lines":[{"startMs":100,"text":"$text"}],"attribution":{"name":"Fixture","ownership":"library"}}"""
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     private fun bundle(bytes: ByteArray = audio, content: String = """{"waveform":$waveform,"lyrics":${lyrics()},"artwork":$artwork}"""): OfflineTrackBundle {
@@ -60,6 +60,14 @@ class OfflineBundleContentTest {
         assertThrows(IllegalArgumentException::class.java) {
             OfflineParser.bundle(ByteArray(OFFLINE_BUNDLE_BYTES + 1), "one")
         }
+    }
+
+    @Test fun obsoletePeakAlgorithmDropsOnlyTheWaveform() {
+        val obsolete = waveform.replace("energy-u8-v1", "peak-u8-two-pass-v1-half-up")
+        val content = bundle(content = """{"waveform":$obsolete,"lyrics":${lyrics()},"artwork":$artwork}""").content.display
+        assertNull(content.waveform)
+        assertEquals(LyricsState.TIMED, content.lyrics!!.state)
+        assertArrayEquals(Base64.getDecoder().decode(png), content.artwork)
     }
 
     @Test fun coldSharedRetentionPromotionAndDuplicateResumeKeepOneSidecarUntilFinalUnpin() = runBlocking {

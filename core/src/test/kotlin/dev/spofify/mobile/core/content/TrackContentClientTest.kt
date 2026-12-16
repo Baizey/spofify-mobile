@@ -46,7 +46,7 @@ class TrackContentClientTest {
 
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json; charset=utf-8").setBody(body)
-    private fun waveform(id: String) = """{"version":1,"trackId":"$id","state":"unavailable","sourceGeneration":"","algorithmVersion":"peak-u8-two-pass-v1-half-up"}"""
+    private fun waveform(id: String) = """{"version":1,"trackId":"$id","state":"unavailable","sourceGeneration":"","algorithmVersion":"energy-u8-v1"}"""
     private fun lyrics(id: String) = """{"version":1,"trackId":"$id","recordingVersion":"recording","sourceGeneration":"source-disabled-v1","state":"unavailable","lines":[],"offlineTransferAllowed":false}"""
 
     @Test fun onlyDocumentedGetsEncodeOneTrackSegmentWithoutQueriesOrMutation() = runBlocking { fixture { server, sessions, identity ->
