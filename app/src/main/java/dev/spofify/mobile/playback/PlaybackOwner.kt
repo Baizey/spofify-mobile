@@ -23,7 +23,8 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private val mutable = MutableStateFlow<NativePlayer?>(null)
     internal val state = mutable.asStateFlow()
     internal val current get() = mutable.value?.takeIf { sessions.isCurrent(it.identity) }
-    private val storage = MusicStorage(app, scope)
+    @androidx.annotation.VisibleForTesting
+    internal val storage = MusicStorage(app, scope)
     private val modeChanges = Mutex()
     private var started = false
     private var wasBackgrounded = false

@@ -29,13 +29,20 @@ internal data class SeekFrame(val elapsed: Double, val duration: Double, val rea
 
 internal data class SeekDrag(val seconds: Float, val source: SeekSource)
 
-internal fun PlayerPresentation.seekFrame(content: TrackContentState): SeekFrame {
+internal fun PlayerPresentation.seekFrame(content: TrackContentState, downloaded: TrackWaveform? = null): SeekFrame {
+    val preview = downloaded?.takeIf { ready && requiresDownloadedRecording && it.trackId == view.current?.id }
     val recording = content.recording
     if (recording != null) {
         val clock = savedPlaybackClock(recording)
-        val waveform = clock?.let { content.waveformForDuration(it.duration) }
+        val waveform = clock?.let { content.waveformForDuration(it.duration) ?: preview?.waveformForDuration(it.duration) }
         if (clock != null && waveform != null)
             return SeekFrame(clock.elapsed, clock.duration, ready, waveform, SeekSource.Waveform(recording), savedSeekLimit(clock.duration))
+    }
+    // While opening the file, the selected download can supply pixels only.
+    // The prepared decoder still owns the timeline, gestures and lyric clock.
+    if (view.preparingDownload && preview != null) {
+        val knownDuration = duration.takeIf { it > 0 } ?: preview.durationSeconds
+        return SeekFrame(elapsed, duration, ready, knownDuration?.let(preview::waveformForDuration), SeekSource.Ordinary)
     }
     val localRecording = displayRecording
     val live = recording == null && localRecording == null
@@ -57,10 +64,10 @@ private val downloadRail = List(DisplayBins) { 102 }
 @Composable
 internal fun PlaybackSeek(
     playback: State<PlayerPresentation>, binding: PlaybackGestureContext, content: State<TrackContentState>,
-    preferredStyle: SeekbarStyle, onSeek: (Double, SeekSource) -> Unit,
+    preferredStyle: SeekbarStyle, downloaded: TrackWaveform? = null, onSeek: (Double, SeekSource) -> Unit,
 ) {
     // Capture the rendered frame rather than reading a newer projection in a gesture callback.
-    val state = playback.project { it.seekFrame(content.value) }.value
+    val state = playback.project { it.seekFrame(content.value, downloaded) }.value
     val seconds = state.elapsed
     val total = state.duration
     val waveform = state.waveform

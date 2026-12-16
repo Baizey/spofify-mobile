@@ -83,6 +83,48 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, null))
     }
 
+    @Test fun downloadedNeighbourCanPaintDuringTheSkipButCannotSupplyThePlaybackClock() {
+        val track = first.copy(duration = 120.0)
+        val connected = playback(track, local = true, duration = 120.0)
+        val preparing = connected.copy(view = connected.view.copy(offline = true, preparingDownload = true))
+        val wave = TrackWaveform(track.id, WaveformState.READY, "wave", "product", "energy-u8-v1",
+            durationSeconds = 120.0, bins = listOf(53, 210, 108))
+        val empty = TrackContentState(track.id)
+        val frame = preparing.seekFrame(empty, wave)
+        assertSame(wave, frame.waveform)
+        assertEquals(SeekSource.Ordinary, frame.source)
+        assertFalse(frame.downloading)
+        assertNull(preparing.seekFrame(empty, wave.copy(trackId = "other")).waveform)
+        assertNull(preparing.seekFrame(empty, wave.copy(durationSeconds = 200.0)).waveform)
+        val noDuration = playback(duration = 0.0, local = true, reported = false)
+        val unmeasured = noDuration.copy(view = noDuration.view.copy(offline = true, preparingDownload = true)).seekFrame(empty, wave)
+        assertSame(wave, unmeasured.waveform)
+        assertEquals(0.0, unmeasured.duration, 0.0)
+        assertNull(connected.seekFrame(empty, wave).waveform)
+        assertNull(preparing.copy(view = preparing.view.copy(preparingDownload = false)).seekFrame(empty, wave).waveform)
+
+        val recording = MusicRecording("sha", "instance")
+        val prepared = preparing.copy(view = preparing.view.copy(preparingDownload = false, localRecording = recording,
+            localDecodedDurationSeconds = 120.0, localDecodedElapsedSeconds = 2.0))
+        val installed = empty.copy(recording = recording)
+        val ready = prepared.seekFrame(installed, wave)
+        assertSame(wave, ready.waveform)
+        assertEquals(SeekSource.Waveform(recording), ready.source)
+        assertEquals(2.0, ready.elapsed, 0.0)
+        assertNull(prepared.seekFrame(installed.copy(recording = recording.copy(instance = "replaced")), wave).waveform)
+    }
+
+    @Test fun onlyNearbyDownloadsAreReadIncludingWrapAndDuplicateRows() {
+        val tracks = listOf("a", "b", "c", "d").map { first.copy(id = it) }
+        val q = PlaybackQueueState(queue = tracks, position = 0)
+        assertEquals(listOf("a", "b"), q.nearbyTrackIds())
+        assertEquals(listOf("b", "c", "d"), q.copy(position = 2).nearbyTrackIds())
+        assertEquals(listOf("d", "a", "b"), q.copy(repeat = "all").nearbyTrackIds())
+        assertEquals(listOf("c", "d", "a"), q.copy(position = 3, repeat = "all").nearbyTrackIds())
+        assertEquals(listOf("track"), q.copy(queue = listOf(first, second), repeat = "all").nearbyTrackIds())
+        assertTrue(PlaybackQueueState().nearbyTrackIds().isEmpty())
+    }
+
     @Test fun retainedPresentationDuringSeekKeepsTheWaveformLyricsAndArtButCannotSeek() {
         val saved = MusicRecording("sha", "saved")
         val start = playback(local = true)
