@@ -74,9 +74,9 @@ with Offline mode off, the app reconnects in the background.
 
 Offline mode plays only saved or cached audio. Only fully downloaded playlists
 appear in **Playlists**, and you can't edit them offline. Waveforms and lyrics
-aren't available. **History** shows a cached snapshot; offline plays aren't
-recorded or synced. **Settings → Music storage** lets you clear the automatic
-cache without removing saved playlists.
+are available when saved with the audio. **History** shows a cached snapshot;
+offline plays aren't recorded or synced. **Settings → Music storage** lets you
+clear the automatic cache without removing saved playlists.
 
 ## Development
 

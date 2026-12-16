@@ -30,7 +30,7 @@ class StrictJsonObjectTest {
     }
 
     @Test fun trackDomainProjectionAndLimitsRemainUnchanged() {
-        val waveform = """{"version":1,"trackId":"one","state":"unavailable","sourceGeneration":"","algorithmVersion":"peak-u8-two-pass-v1-half-up"}"""
+        val waveform = """{"version":1,"trackId":"one","state":"unavailable","sourceGeneration":"","algorithmVersion":"energy-u8-v1"}"""
         assertEquals(WaveformState.UNAVAILABLE, TrackContentParser.waveform(waveform.toByteArray(), "one").state)
         assertTrue(runCatching { TrackContentParser.waveform(waveform.replace("\"version\":1", "\"version\":1,\"version\":2").toByteArray(), "one") }.isFailure)
         assertTrue(runCatching { TrackContentParser.waveform(" ".repeat(16 * 1024 + 1).toByteArray(), "one") }.isFailure)

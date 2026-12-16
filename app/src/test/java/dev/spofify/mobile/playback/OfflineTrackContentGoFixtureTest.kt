@@ -88,7 +88,9 @@ class OfflineTrackContentGoFixtureTest {
                         val untimed = store.retainedContent(SongKey(owner, plain), recording(plain), true) { true }!!
                         assertEquals("Synthetic untimed lyrics", untimed.lyrics?.plainText)
                         val timed = store.retainedContent(key, saved, true) { true }!!
-                        assertEquals(-24.75, timed.waveform!!.integratedLoudnessLufs!!, 0.0)
+                        val waveform = requireNotNull(timed.waveform)
+                        assertEquals("energy-u8-v1", waveform.algorithmVersion)
+                        assertEquals(-24.75, waveform.integratedLoudnessLufs!!, 0.0)
                         assertEquals(listOf(100L, 600L), timed.lyrics!!.lines.map { it.startMs })
                         assertTrue(timed.lyrics!!.offlineTransferAllowed)
                         assertNotNull(timed.artwork)
@@ -170,7 +172,9 @@ class OfflineTrackContentGoFixtureTest {
                             val firstVisit = first.snapshot!!.state.occurrence!!.eventId
                             val clock = PlayerPresentation(first).savedLyricClock(saved)!!
                             assertEquals(1000L, clock.throughMs)
-                            assertEquals(timed.lyrics!!.lines.first(), reopened.retainedContent(key, saved, true) { true }!!.lyrics!!.currentLine(clock.elapsedMs!!, clock.throughMs))
+                            val restored = requireNotNull(reopened.retainedContent(key, saved, true) { true })
+                            assertEquals(waveform, restored.waveform)
+                            assertEquals(timed.lyrics!!.lines.first(), restored.lyrics!!.currentLine(clock.elapsedMs!!, clock.throughMs))
                             withContext(looper) { channel.next() }
                             val repeated = channel.state.first { it.localRecording == saved && it.isPlaying && it.snapshot?.state?.occurrence?.eventId != firstVisit }
                             assertEquals(id, repeated.current?.id)

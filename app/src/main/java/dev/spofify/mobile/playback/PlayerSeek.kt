@@ -127,15 +127,22 @@ private fun Modifier.playerTimeLabelColumn(end: Boolean): Modifier = layout { me
     }
 }
 
-/** Max pooling preserves peaks and original amplitude; there is no per-song gain/autoscaling. */
+/** Blend 7/8 mean with 1/8 maximum so isolated transients don't flatten the server's energy contour. */
 internal fun displayWaveformBins(bins: List<Int>, maximum: Int = DisplayBins): List<Int> {
     require(maximum > 0)
     if (bins.size <= maximum) return bins
     return List(maximum) { index ->
         val start = index * bins.size / maximum
         val end = (index + 1) * bins.size / maximum
-        var peak = 0
-        for (sample in start until end) peak = max(peak, bins[sample])
-        peak
+        val count = end - start
+        var sum = 0
+        var highest = 0
+        for (sample in start until end) {
+            val level = bins[sample]
+            sum += level
+            highest = max(highest, level)
+        }
+        // Round half up once, after weighting. With at most 2048 u8 levels, the numerator fits in Int.
+        (7 * sum + count * highest + 4 * count) / (8 * count)
     }
 }

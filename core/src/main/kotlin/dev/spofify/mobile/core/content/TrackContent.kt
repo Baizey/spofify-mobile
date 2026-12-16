@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlin.math.abs
 import kotlin.math.max
 
+internal const val WAVEFORM_ALGORITHM = "energy-u8-v1"
+
 enum class WaveformState {
     READY, UNAVAILABLE, QUEUED, RUNNING, STALE, UNSUPPORTED, MISSING, ERROR, TIMEOUT, CANCELLED,
 }
@@ -18,6 +20,7 @@ data class TrackWaveform(
     val sampleRate: Int? = null,
     val channels: Int? = null,
     val durationSeconds: Double? = null,
+    /** Display-ready, track-relative energy levels (0 = silence, 255 = top of the scale). */
     val bins: List<Int> = emptyList(),
     val integratedLoudnessLufs: Double? = null,
 ) {

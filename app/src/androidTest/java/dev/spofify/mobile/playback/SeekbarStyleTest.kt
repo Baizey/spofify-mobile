@@ -42,6 +42,18 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
+/** A transient every 32 bins outside the silent gap would pin 48 of the 56 bars at full height under max pooling. */
+internal fun syntheticEnergyBins() = List(2048) { i ->
+    val phase = i / 2048.0
+    val cycle = (i % 512) / 512.0
+    val level = (1 - kotlin.math.abs(2 * cycle - 1)).coerceAtLeast(.08)
+    when {
+        phase in 0.29..0.43 -> 0
+        i % 32 == 0 -> 255
+        else -> (255 * level * level * (1 - phase / 3)).toInt()
+    }
+}
+
 @OptIn(ExperimentalTestApi::class)
 class SeekbarStyleTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -62,15 +74,9 @@ class SeekbarStyleTest {
             "fixture", 1, 1, queue, status, emptyList(), "", "", null, 0,
         ))
         val playback = mutableStateOf(PlayerPresentation(view))
-        val waveform = TrackWaveform(track.id, WaveformState.READY, "fixture", "synthetic", "peak-u8-two-pass-v1-half-up",
+        val waveform = TrackWaveform(track.id, WaveformState.READY, "fixture", "synthetic", "energy-u8-v1",
             frames = 4_800_000, sampleRate = 48_000, channels = 1, durationSeconds = duration,
-            bins = List(2048) { i ->
-                // Synthetic groups of peaks, a long quiet gap and an exact silent floor.
-                val phase = i / 2048.0
-                val cycle = (i % 512) / 512.0
-                val peak = (1 - kotlin.math.abs(2 * cycle - 1)).coerceAtLeast(.08)
-                if (phase in 0.29..0.43) 0 else (255 * peak * peak * (1 - phase / 3)).toInt()
-            })
+            bins = syntheticEnergyBins())
         val readyContent = TrackContentState(trackId = track.id, waveform = waveform)
         val content = mutableStateOf(readyContent)
         val calls = mutableListOf<Double>()
@@ -150,7 +156,7 @@ class SeekbarStyleTest {
             assertEquals("Stale samples must never shape the ribbon", local.fingerprint(), seek.captureToImage().asAndroidBitmap().fingerprint())
             compose.runOnIdle { content.value = readyContent.copy(loadingWaveform = true) }
             seek.assertContentDescriptionEquals("Waveform seek")
-            assertEquals("A refresh replaced the real peaks", rendered.elementAt(SeekbarStyle.RIBBON.ordinal),
+            assertEquals("A refresh replaced the real waveform", rendered.elementAt(SeekbarStyle.RIBBON.ordinal),
                 seek.captureToImage().asAndroidBitmap().fingerprint())
             compose.runOnIdle { content.value = readyContent }
 

@@ -7,6 +7,7 @@ import dev.spofify.mobile.core.content.TrackContentException
 import dev.spofify.mobile.core.content.TrackContentFailure
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.content.TrackWaveform
+import dev.spofify.mobile.core.content.WAVEFORM_ALGORITHM
 import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.library.LibraryApi
 import dev.spofify.mobile.core.library.LibraryException
@@ -160,7 +161,7 @@ class LocalMusicCatalog internal constructor(
             override suspend fun waveform(trackId: String): TrackWaveform {
                 requireCurrent()
                 validMusicEntityId(trackId)
-                return TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, "")
+                return TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, WAVEFORM_ALGORITHM)
             }
 
             override suspend fun lyrics(trackId: String): TrackLyrics {
