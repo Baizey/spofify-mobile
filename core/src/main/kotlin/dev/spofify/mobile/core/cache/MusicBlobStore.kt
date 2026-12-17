@@ -47,7 +47,9 @@ data class SongKey(val owner: MusicOwner, val id: String)
 data class MusicRecording(val sha256: String, val instance: String)
 
 data class StoredSong(val key: SongKey, val title: String, val bytes: Long, val auto: Boolean, val offline: Boolean,
-    val direct: Boolean = false, val contentRecording: MusicRecording? = null)
+    val direct: Boolean = false, val contentRecording: MusicRecording? = null,
+    /** Identifies an installed recording even when its bundle contained no extras. */
+    val recording: MusicRecording? = contentRecording)
 
 /** Verified audio and its retained extras (not manifests, metadata, or incomplete transfers). Shared blobs belong
  * to offline storage first; cache bytes also include audio still in use or awaiting a retry to unlink.
@@ -192,7 +194,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             usageByOwner.getOrPut(row.key.owner, ::Usage).change(row, entry.contentBytes, offline, reading)
             if (!row.auto && !offline && !reading) null
             else StoredSong(row.key, row.title, row.size, row.auto, offline, DIRECT_DOWNLOAD in row.refs,
-                entry.recording.takeIf { entry.hasContent && (row.auto || offline) })
+                entry.recording.takeIf { entry.hasContent && (row.auto || offline) },
+                entry.recording.takeIf { row.auto || offline })
         }
         mutableUsage.value = usageByOwner.mapValues { it.value.snapshot() }
         completePlaylists.value = complete

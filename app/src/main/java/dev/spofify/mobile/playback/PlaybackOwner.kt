@@ -29,6 +29,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private var started = false
     private var wasBackgrounded = false
     private var activityVisible = false
+    private var removedTaskSession: String? = null
     private var downloadJobActive = false
     private val downloadAllowed = MutableStateFlow(false)
     internal val pendingPlaylistDownloads = MutableStateFlow<Boolean?>(null)
@@ -157,6 +158,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
 
     fun foreground() {
         activityVisible = true
+        removedTaskSession = null
         downloadAllowed.value = true
         val returned = wasBackgrounded
         wasBackgrounded = false
@@ -174,12 +176,18 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     internal fun retainServiceAfterTaskRemoval(): Boolean {
         val p = current ?: return false
         val view = p.view ?: return false
-        return retainLocalPlaybackService(view, p.audio.facts(), p.audio.player.playWhenReady)
+        return retainLocalPlaybackService(view, p.audio.facts(), p.audio.player.playWhenReady) ||
+            p.audio.hasPlaybackAuthority() && p.hasPendingNativePlayback()
     }
     internal fun onTaskRemoved(service: PlaybackService) {
         val request = attachment?.takeIf { it.service === service }
-        if (request != null && retainServiceAfterTaskRemoval()) return
-        if (request == null) service.stopSelf() else retireAttachment(request)
+        if (request == null) { service.stopSelf(); return }
+        val player = current?.takeIf { it.mediaSession === request.session }
+        if (player != null && !activityVisible) {
+            removedTaskSession = request.session.id
+            reconcileServiceFor(player)
+        }
+        if (!retainServiceAfterTaskRemoval()) retireAttachment(request)
     }
 
     internal fun serviceStopped(service: PlaybackService) {
@@ -370,6 +378,13 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         val facts = p.audio.facts()
         val confirmed = p.confirmedNativeFacts(facts)
         p.cache.observe(view, confirmed ?: facts, confirmed != null)
+        val removed = removedTaskSession != null && removedTaskSession == p.mediaSession?.id
+        if (retireBackgroundBinding(activityVisible, removed, p.audio.serviceRefused, view, facts,
+                p.audio.player.playWhenReady, p.audio.isPreparingPlay())) {
+            p.suspendUntilForeground()
+            stopServiceFor(p)
+            return
+        }
         if (shouldStopPlaybackService(view, facts, p.audio.player.playWhenReady)) stopServiceFor(p)
         attachment?.takeIf { it.session === p.mediaSession }?.let { it.service?.reconcileBoundPlayer(it.session) }
     }

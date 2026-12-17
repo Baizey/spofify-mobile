@@ -89,7 +89,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     val trackDownloads = MutableStateFlow<Set<String>>(emptySet())
     val retainedExtras: StateFlow<Map<String, StoredSong>> = flow {
         storage.initialized.await()?.let { store -> emitAll(store.songs.map { songs ->
-            songs.filter { it.key.owner == owner && it.contentRecording != null }.associateBy { it.key.id }
+            songs.filter { it.key.owner == owner && it.recording != null }.associateBy { it.key.id }
         }) }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 

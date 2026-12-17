@@ -44,7 +44,7 @@ class OfflineSkipTest {
 
     @Test fun skipDownloadedRecordingsInOpenPlayer() {
         val app = compose.activity.application as SpofifyApplication
-        val songs = listOf(Tone("Rise", 0), Tone("Pulse", 1), Tone("Fall", 2))
+        val songs = listOf(Tone("Rise", 0), Tone("Pulse", 1), Tone("Fall", 2), Tone("Unmeasured", 3))
         val ids = songs.map { it.id }
         compose.waitUntil(10_000) { app.sessions.state.value is AuthState.SignedOut && app.sessions.offlinePolicyLoaded.value }
         MockWebServer().use { server ->
@@ -125,10 +125,16 @@ class OfflineSkipTest {
         }
         compose.runOnIdle {
             root.view.viewTreeObserver.removeOnDrawListener(observer)
-            target.pause()
             assertTrue("Expected draws for all skips", frames >= sequence.size - 1)
             assertEquals("Missing waveform in $missing of $frames draws", 0, missing)
         }
+        compose.onNodeWithContentDescription("Next song").performClick()
+        compose.waitUntil(8_000) { phone.view?.let { it.current?.id == songs.last().id && it.localRecording != null && it.isPlaying } == true }
+        compose.onNodeWithContentDescription("Playback position").assertIsDisplayed().assertIsEnabled()
+        val plain = checkNotNull(automation.takeScreenshot())
+        File(app.cacheDir, "skip-missing.png").outputStream().use { check(plain.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        plain.recycle()
+        compose.runOnIdle { target.pause() }
     }
 
     private class Origin(private val songs: List<Tone>) : Dispatcher() {
@@ -169,10 +175,11 @@ class OfflineSkipTest {
             for (a in amplitudes) repeat(128) { putShort((if (it % 32 < 16) a else -a).toShort()) }
         }.array()
         val sha = MessageDigest.getInstance("SHA-256").digest(wav).joinToString("") { "%02x".format(it) }
+        private val content = if (kind == 3) "{}" else """{"waveform":{"version":1,"trackId":"$id","state":"ready",
+            "sourceGeneration":"$sha","productVersion":"test","algorithmVersion":"energy-u8-v1","frames":262144,
+            "sampleRate":16384,"channels":1,"durationSeconds":16,"bins":$levels}}"""
         val bundle = """{"media":{"version":1,"trackId":"$id","mediaVersion":"sha256:$sha","sha256":"$sha",
             "byteLength":${wav.size},"format":"wav","contentType":"audio/wav","downloadUrl":"$path/audio?version=sha256%3A$sha"},
-            "content":{"waveform":{"version":1,"trackId":"$id","state":"ready","sourceGeneration":"$sha","productVersion":"test",
-            "algorithmVersion":"energy-u8-v1","frames":262144,"sampleRate":16384,"channels":1,
-            "durationSeconds":16,"bins":$levels}}}"""
+            "content":$content}"""
     }
 }

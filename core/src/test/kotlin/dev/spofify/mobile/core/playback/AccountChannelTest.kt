@@ -154,12 +154,13 @@ class AccountChannelTest {
         f.snapshot(owner = "other", cursor = first.copy(positionMs = 6_500),
             observation = AccountObservation(1, "first", 6_500, WALL, "loading"))
         assertTrue(f.view.wantsPause) // Reachable loading output still offers Pause.
-        val before = f.view.snapshot!!.state
         f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "other")),
             "devices" to encode(listOf(AccountDevice("self", "Phone", true))))
         runCurrent()
-        assertEquals("other", f.view.snapshot!!.selectedDeviceId)
-        assertEquals(before, f.view.snapshot!!.state)
+        assertEquals("", f.view.snapshot!!.selectedDeviceId)
+        assertFalse(f.view.playback!!.isLoading)
+        assertFalse(f.view.playback!!.hasReportedPlayback)
+        assertEquals(6.5, f.view.playback!!.elapsed, 0.0)
         assertTrue(f.view.desiredPlaying) // Retained server intent is not reachability.
         assertFalse(f.view.wantsPause)
         f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "other")),
@@ -172,6 +173,148 @@ class AccountChannelTest {
         assertEquals("resume", resume.action.kind)
         assertEquals(AccountBasis("room", 1, 1, "first", 1), resume.basis)
         assertTrue(f.audio.starts.isEmpty())
+    }
+
+    @Test fun reservedOutputLosesAllEvidenceUntilTheReboundOwnerReportsAgain() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        val self = AccountDevice("self", "Phone", true)
+        val pc = AccountDevice("other", "PC", true)
+        val sample = AccountObservation(1, "first", 8_000, WALL, "playing")
+        fun roster(vararg remote: AccountDevice) {
+            f.socket.frame("type" to "ownership", "owner" to encode(AccountOwner(1, "other")),
+                "devices" to encode(listOf(self, *remote)))
+            runCurrent()
+        }
+        fun report() {
+            f.socket.frame("type" to "observation", "generation" to 1, "revision" to 1,
+                "observation" to encode(sample.copy(sampledAtMs = WALL + testScheduler.currentTime)))
+            runCurrent()
+        }
+        f.snapshot(owner = "other", observation = sample)
+        assertTrue(f.view.isPlaying)
+        roster()
+        assertFalse(f.view.isPlaying)
+        assertEquals("", f.view.snapshot!!.selectedDeviceId)
+        assertFalse(f.channel.selectDevice("other"))
+        advanceTimeBy(2_500); runCurrent()
+        assertEquals(8.0, f.view.playback!!.elapsed, 0.0)
+        roster(pc.copy(canPlay = false))
+        assertFalse(f.channel.selectDevice("other"))
+        report()
+        assertFalse(f.view.playback!!.hasReportedPlayback)
+        assertFalse(f.view.wantsPause)
+        roster(pc)
+        assertEquals("other", f.view.snapshot!!.selectedDeviceId)
+        assertFalse(f.view.isPlaying)
+        report()
+        assertTrue(f.view.isPlaying)
+        assertTrue(f.socket.commands().isEmpty())
+        assertTrue(f.audio.starts.isEmpty())
+    }
+
+    @Test fun explicitStartsRecoverOnlyOnTheServerGrantWithOrWithoutAReservedLease() = runTest {
+        for (reserved in listOf(true, false)) for (action in listOf("resume", "jump", "play")) {
+            val f = Fixture(this)
+            f.connect()
+            val cursor = first.copy(positionMs = 8_000, desiredPlaying = reserved)
+            f.snapshot(owner = if (reserved) "other" else null, cursor = cursor,
+                observation = AccountObservation(1, "first", 8_000, WALL, "playing"),
+                roster = listOf(AccountDevice("self", "Phone", true)))
+            assertFalse(f.view.isPlaying)
+            assertFalse(f.view.wantsPause)
+            assertTrue(when (action) {
+                "resume" -> f.channel.toggle()
+                "jump" -> f.channel.jump(rows[1].key)
+                else -> f.channel.playTrack(PlaybackTrackReference("new"))
+            })
+            val start = f.socket.commands().single()
+            assertEquals(action, start.action.kind)
+            assertEquals(AccountBasis("room", 1, 1, "first", 1), start.basis)
+            if (action == "jump") assertEquals(rows[1].key, start.action.long("key"))
+            f.result(start, "accepted", 1)
+            if (action != "resume") f.delta(2, AccountDelta(repeat = "off"), start)
+            assertTrue(f.audio.starts.isEmpty())
+            assertFalse(f.view.isPlaying)
+            val active = when (action) {
+                "resume" -> cursor.copy(desiredPlaying = true)
+                "jump" -> AccountCursor(rows[1].key, "new-visit", 0, true)
+                else -> AccountCursor(3, "new-visit", 0, true)
+            }
+            val queue = if (action == "play") listOf(rows.first().copy(key = 3, id = "new")) else rows
+            val grant = AccountState(queue, active, "off", false)
+            f.snapshot(grant, generation = 2, revision = 3)
+            assertEquals(active.key, f.view.current?.key)
+            assertEquals(active.occurrence, f.view.snapshot?.state?.occurrence?.eventId)
+            assertEquals(active.positionMs.seconds(), f.audio.seeks.single(), 0.0)
+            assertTrue(f.view.isPlaying)
+            assertTrue(f.channel.pause())
+            assertEquals(active.occurrence, f.socket.commands().last().basis.occurrence)
+            f.result(start, "applied", 3)
+            f.snapshot(grant, generation = 2, revision = 3)
+            assertEquals(1, f.audio.starts.size)
+            assertEquals(listOf(action, "pause"), f.socket.commands().map { it.action.kind })
+            f.channel.close()
+        }
+    }
+
+    @Test fun interruptedSharedStreamWithNoReturnSampleYieldsToTheActualWinner() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        val native = f.audio.starts.single()
+        f.audio.facts = f.audio.facts.copy(elapsed = 7.0, isPlaying = false, error = "connection")
+        assertTrue(f.audio.observations.tryEmit(AudioObservation(native, f.audio.facts)))
+        runCurrent()
+        f.disconnect(); f.connect()
+        assertNull(f.offer)
+        f.snapshot(owner = "other", generation = 2, revision = 2, connection = "rebound",
+            cursor = first.copy(desiredPlaying = false))
+        assertFalse(f.view.localOutput || f.view.isolatedOutput)
+        assertTrue(f.channel.toggle())
+        assertEquals("resume", f.socket.commands().single().action.kind)
+        assertEquals(listOf(native), f.audio.starts)
+    }
+
+    @Test fun acceptedManualGrantActuallyReplacesPrivateAudioButAnOfferDoesNot() = runTest {
+        val f = Fixture(this)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference(rows.first().id))); runCurrent()
+        f.connect(); f.snapshot(owner = "other")
+        assertTrue(f.view.isolatedOutput)
+        f.socket.frame("type" to "offer", "id" to "transfer", "generation" to 1L); runCurrent()
+        assertEquals("transfer", f.socket.sent.last { it.kind == "accept" }.string("id"))
+        assertTrue(f.view.isolatedOutput && f.audio.facts.isPlaying)
+        f.snapshot(generation = 2, cursor = first.copy(positionMs = 6_000))
+        assertFalse(f.view.isolatedOutput)
+        assertEquals(listOf(0.0, 6.0), f.audio.seeks)
+        assertEquals("first", f.audio.facts.binding?.eventId)
+        assertEquals(2L, f.socket.report().long("generation"))
+    }
+
+    @Test fun privateRebindDoesNotReplaySharedIntentButCanExecuteAFreshStart() = runTest {
+        val f = Fixture(this)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference(rows.first().id))); runCurrent()
+        val privateRun = f.audio.starts.single()
+        f.connect(); f.snapshot(cursor = first.copy(desiredPlaying = false))
+        assertTrue(f.view.isolatedOutput)
+        assertEquals(listOf(privateRun), f.audio.starts)
+        assertTrue(f.socket.sent.none { it.kind in setOf("refresh", "report", "command") })
+        val resume = AccountCommand("other:1", WALL, AccountBasis("room", 1, 1, "first", 1), fields("type" to "resume"))
+        f.delta(2, AccountDelta(cursor = first.copy(positionMs = 7_000)), resume)
+        assertFalse(f.view.isolatedOutput)
+        assertEquals(listOf(0.0, 7.0), f.audio.seeks)
+        assertEquals("first", f.audio.facts.binding?.eventId)
+        assertEquals("playing", f.socket.report()["observation"]!!.jsonObject.string("status"))
+    }
+
+    @Test fun ineligibleSelfCannotRefreshExecuteOrAcceptAnOfferOnAReservedId() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(roster = listOf(AccountDevice("self", "Phone", false)))
+        f.socket.frame("type" to "offer", "id" to "transfer", "generation" to 1L)
+        advanceTimeBy(2_001); runCurrent()
+        assertEquals("", f.view.snapshot?.selectedDeviceId)
+        assertFalse(f.view.localOutput || f.view.wantsPause || f.view.isPlaying)
+        assertTrue(f.audio.starts.isEmpty())
+        assertTrue(f.socket.sent.none { it.kind in setOf("report", "accept", "refresh") })
     }
 
     @Test fun toggleCanStillPauseLocalPlaybackDuringWorkOfflineAndPrivateRecovery() = runTest {

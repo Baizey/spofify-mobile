@@ -3,6 +3,7 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.LyricLine
 import dev.spofify.mobile.core.content.LyricsState
+import dev.spofify.mobile.core.content.TrackContentFailure
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.core.content.WaveformState
@@ -83,6 +84,34 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, null))
     }
 
+    @Test fun plainFallbackRequiresASettledCurrentResultAndNeverInspectsEnergy() {
+        val player = playback(reported = false)
+        val wave = TrackWaveform(first.id, WaveformState.READY, "wave", "product", "energy-u8-v1",
+            durationSeconds = 42.0, bins = List(2048) { 0 })
+        val blank = TrackContentState(first.id)
+        val preferred = SeekbarStyle.CAPSULE_BARS
+        fun style(content: TrackContentState) = player.seekFrame(content).style(preferred)
+        for (state in WaveformState.entries) {
+            val content = blank.copy(waveform = if (state == WaveformState.READY) wave else wave.copy(state = state, bins = emptyList()))
+            val pendingOrReady = state in setOf(WaveformState.READY, WaveformState.QUEUED, WaveformState.RUNNING)
+            assertEquals(state.name, if (pendingOrReady) preferred else SeekbarStyle.PLAIN, style(content))
+            assertEquals(preferred, style(content.copy(loadingWaveform = true)))
+            assertEquals(SeekbarStyle.PLAIN, player.seekFrame(content).style(SeekbarStyle.PLAIN))
+        }
+        val ready = blank.copy(waveform = wave)
+        assertSame(wave, player.seekFrame(ready).waveform)
+        assertEquals(preferred, style(blank))
+        assertEquals(preferred, style(blank.copy(waveformFailure = TrackContentFailure.UNAVAILABLE)))
+        assertEquals(preferred, style(blank.copy(waveformFailure = TrackContentFailure.INVALID_RESPONSE)))
+        assertEquals(SeekbarStyle.PLAIN, style(blank.copy(waveformFailure = TrackContentFailure.NOT_FOUND)))
+        assertEquals(preferred, style(ready.copy(waveform = wave.copy(bins = emptyList()))))
+        assertEquals(preferred, style(ready.copy(waveform = wave.copy(durationSeconds = null))))
+        assertEquals(preferred, playback(duration = 0.0, reported = false).seekFrame(ready).style(preferred))
+        assertEquals(preferred, style(ready.copy(waveform = wave.copy(durationSeconds = 42.25))))
+        assertEquals(SeekbarStyle.PLAIN, style(ready.copy(waveform = wave.copy(durationSeconds = 42.251))))
+        assertEquals(preferred, style(ready.copy(waveform = wave.copy(trackId = "other", state = WaveformState.MISSING))))
+    }
+
     @Test fun downloadedNeighbourCanPaintDuringTheSkipButCannotSupplyThePlaybackClock() {
         val track = first.copy(duration = 120.0)
         val connected = playback(track, local = true, duration = 120.0)
@@ -109,6 +138,13 @@ class LyricTimelineTest {
         val installed = empty.copy(recording = recording)
         val ready = prepared.seekFrame(installed, wave)
         assertSame(wave, ready.waveform)
+        val absent = installed.copy(retainedWaveformAbsent = true)
+        assertTrue(prepared.seekFrame(absent).waveformUnavailable)
+        assertFalse(prepared.seekFrame(installed).waveformUnavailable)
+        assertFalse(prepared.seekFrame(absent.copy(loadingWaveform = true)).waveformUnavailable)
+        assertFalse(prepared.seekFrame(absent.copy(recording = recording.copy(instance = "old"))).waveformUnavailable)
+        assertFalse(prepared.seekFrame(absent, wave).waveformUnavailable)
+        assertTrue(prepared.seekFrame(installed.copy(waveform = wave.copy(durationSeconds = 200.0))).waveformUnavailable)
         assertEquals(SeekSource.Waveform(recording), ready.source)
         assertEquals(2.0, ready.elapsed, 0.0)
         assertNull(prepared.seekFrame(installed.copy(recording = recording.copy(instance = "replaced")), wave).waveform)

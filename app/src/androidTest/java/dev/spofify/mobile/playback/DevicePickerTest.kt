@@ -144,6 +144,15 @@ class DevicePickerTest {
         assertSameGlyphBounds(receiverInk, glyphInk(unknown, leading = false))
         save("device-picker-trigger-unknown.png", unknown)
 
+        compose.runOnIdle { socket.withdrawReceiver() }
+        compose.waitUntil(5_000) { channel.state.value.snapshot?.selectedDeviceId == "" }
+        compose.onNodeWithContentDescription("Playback devices: no output selected").assertIsEnabled().performClick()
+        row("Phone").assertIsNotSelected()
+        row("Studio").assertIsNotSelected()
+        compose.onNodeWithText("Receiver").assertIsNotEnabled().assertIsNotSelected()
+        save("device-picker-unselected.png", captureSettledWindow())
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Playback devices").assertDoesNotExist()
         compose.runOnIdle { channel.setOffline(true) }
         val offline = compose.onNodeWithContentDescription("Playback devices: paused on this phone").assertIsNotEnabled()
             .captureToImage().asAndroidBitmap()
@@ -224,6 +233,9 @@ class DevicePickerTest {
         }""").getOrThrow()
 
         fun renamed(name: String) = frames.trySend("""{"type":"ownership","owner":${ownerFrame(PC_ID, 1)},"devices":${devices(name, false)}}""")
+            .getOrThrow()
+
+        fun withdrawReceiver() = frames.trySend("""{"type":"ownership","owner":${ownerFrame(RECEIVER_ID, 2)},"devices":${devices("Studio", false)}}""")
             .getOrThrow()
 
         private fun ownerFrame(owner: String, generation: Int) = """{"generation":$generation,"deviceId":"$owner"}"""

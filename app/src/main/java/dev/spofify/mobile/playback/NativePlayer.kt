@@ -45,6 +45,7 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         private set
     private var reconnect: PlaybackReconnect? = null
     private var reconnectGrant: OnlineGrant? = null
+    private var suspendedUntilForeground = false
     private enum class ReconnectPhase { ADMISSION_OR_UPGRADE, FIRST_SNAPSHOT }
     private class ReconnectDiagnostic {
         var phase = ReconnectPhase.ADMISSION_OR_UPGRADE
@@ -130,13 +131,16 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
 
     private fun synchronizeReconnect() {
         val controller = target.value?.controller ?: return
-        val exact = sessions.onlineGrant.value?.takeIf { it.identity == identity && !manual && !sessions.manualOffline.value }
+        val exact = sessions.onlineGrant.value?.takeIf {
+            !suspendedUntilForeground && it.identity == identity && !manual && !sessions.manualOffline.value
+        }
         if (reconnectGrant === exact) return
         reconnect?.close()
         reconnectGrant = exact
         reconnect = exact?.let { owner ->
             PlaybackReconnect(scope, controller.state,
-                { !retired && sessions.isCurrent(identity) && !sessions.manualOffline.value && sessions.onlineGrant.value === owner },
+                { !retired && !suspendedUntilForeground && sessions.isCurrent(identity) &&
+                    !sessions.manualOffline.value && sessions.onlineGrant.value === owner },
                 {
                     reconnectDiagnostic = ReconnectDiagnostic()
                     controller.connect(defaultOutputName(app.contentResolver), deviceId, owner)
@@ -170,8 +174,18 @@ internal class NativePlayer(private val app: Application, val identity: AccountI
         audio.player === player && target.value === selected && mediaSession?.controllerForCurrentRequest != null
     }
 
+    fun suspendUntilForeground() {
+        if (suspendedUntilForeground || retired) return
+        suspendedUntilForeground = true
+        target.value?.controller?.finishConnection()
+        synchronizeReconnect()
+    }
+
     fun foreground(returned: Boolean) {
-        if (returned) {
+        if (suspendedUntilForeground) {
+            suspendedUntilForeground = false
+            synchronizeReconnect()
+        } else if (returned) {
             target.value?.controller?.foregroundReturned()
             reconnect?.foregroundReturned()
         }

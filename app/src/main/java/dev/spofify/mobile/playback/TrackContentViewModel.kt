@@ -24,6 +24,8 @@ data class TrackContentState(
     val lyricsFailure: TrackContentFailure? = null,
     val lyricsRead: Long = 0,
     val recording: MusicRecording? = null,
+    /** An identified bundle has no waveform. A pending or failed read is not absence. */
+    val retainedWaveformAbsent: Boolean = false,
 ) {
     val loading: Boolean get() = loadingWaveform || loadingLyrics
 
@@ -122,6 +124,7 @@ class TrackContentViewModel(private val api: TrackContentApi, private val local:
                 catch (_: Exception) { null }
                 if (current(token, trackId, binding)) mutable.value = mutable.value.copy(
                     waveform = result?.waveform, lyrics = result?.lyrics,
+                    retainedWaveformAbsent = result != null && result.waveform == null,
                     loadingWaveform = false, loadingLyrics = false)
             }
             return

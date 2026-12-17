@@ -49,6 +49,8 @@ class AccountChannel(
     private var revision = 0L
     private var confirmed = AccountState.Empty
     private var actual: AccountObservation? = null
+    // A disconnected owner's last sample can still position the visit, but cannot prove sound.
+    private var detachedPosition: Long? = null
     private var nativeCursor = AccountCursor.Empty
     private var displayedCursor: AccountCursor? = null
     private var exhaustedVisit: Pair<String, Long>? = null
@@ -212,15 +214,18 @@ class AccountChannel(
         return prepared.localRecording == previous.recording && !prepared.ended && prepared.error.isEmpty()
     }
 
-    private fun isOwner() = online && !retainedLocal && owner.deviceId == deviceId && owner.generation >= witnessedGeneration
+    private fun playable(id: String, roster: List<AccountDevice> = devices) = roster.any { it.deviceId == id && it.canPlay }
+    private fun boundOwner() = owner.deviceId?.takeIf { online && owner.generation >= witnessedGeneration && playable(it) }
+    private fun isOwner() = !retainedLocal && boundOwner() == deviceId
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
         confirmed.copy(cursor = nativeCursor) else confirmed
 
     private fun publish() {
         val v = view.value
+        val selected = boundOwner().orEmpty()
         val sameOutput = v.sessionId == sessionId && v.connectionId == connectionId && v.established == established &&
-            v.snapshot?.outputVersion == owner.generation && v.snapshot?.selectedDeviceId == (if (online) owner.deviceId.orEmpty() else "") &&
+            v.snapshot?.outputVersion == owner.generation && v.snapshot.selectedDeviceId == selected &&
             v.localOutput == localAuthority && v.offline == (!online && !superseded) && v.isolatedOutput == retainedLocal
         val q: PlaybackQueueState
         var fact: AccountObservation? = null
@@ -236,7 +241,7 @@ class AccountChannel(
             val overlayChangesTransport = projected.cursor != basis.cursor ||
                 pending.values.any { !it.reflected && it.command.action.kind in TRANSPORT_ACTIONS &&
                     it.command.basis.occurrence == projected.cursor.occurrence }
-            val compatible = sample?.takeIf { !overlayChangesTransport && !desynced && owner.deviceId != null && it.matches(projected.cursor) }
+            val compatible = sample?.takeIf { !overlayChangesTransport && !desynced && selected.isNotEmpty() && it.matches(projected.cursor) }
             val now = if (isOwner()) clock.wallTimeMs() else sampleClock.serverNow()
             val age = compatible?.let { sample -> now?.minus(sample.sampledAtMs) }
             fact = compatible?.let { if (it.status == "playing" && (age == null || age !in -2_000..10_000)) it.copy(status = "stopped") else it }
@@ -251,6 +256,7 @@ class AccountChannel(
             val pos = when {
                 fact != null -> (fact.positionMs + extrapolate).coerceAtMost(MAX_SAFE_INTEGER)
                 keepPosition -> secondsMs(requireNotNull(v.snapshot).state.elapsed)
+                !seeking && cursor.sameVisit(confirmed.cursor) -> detachedPosition ?: cursor.positionMs
                 else -> cursor.positionMs
             }
             displayedCursor = cursor
@@ -264,7 +270,7 @@ class AccountChannel(
             q.isPlaying, q.isBuffering, q.isLoading, q.error)
         val snap = PlaybackSnapshot(sessionId, revision, outputVersion, q, p,
             if (online) devices.map(AccountDevice::project) else emptyList(),
-            if (online) owner.deviceId.orEmpty() else "", if (isOwner()) connectionId else "", null, 0)
+            selected, if (isOwner()) connectionId else "", null, 0)
         val displayAudio = displayAudio(q)
         // A seek or resume temporarily retires the decoder. Keep only the presentation
         // of this exact visit, never its execution authority or a different recording.
@@ -309,12 +315,24 @@ class AccountChannel(
             return
         }
         connectionFailed = false
+        disconnect(flush = false)
+    }
+
+    /** The app is no longer available for shared starts. The lifecycle owner gates new
+     * attempts until foreground. Flush final reports without changing offline policy. */
+    fun finishConnection() {
+        if (connection == PlaybackConnectionState.CLOSED || manual || superseded || !current()) return
+        disconnect(flush = true)
+    }
+
+    private fun disconnect(flush: Boolean) {
         ++life
+        val live = socket
+        socket = null
+        if (flush && online) live?.finish() else live?.close()
         worker?.cancel()
         worker = null
-        socket?.close()
-        socket = null
-        detach(false)
+        detach(flush && live?.superseded == true)
     }
 
     /** A socket bound to the old route cannot migrate to the new default network. Its
@@ -400,7 +418,7 @@ class AccountChannel(
                         "playStartCancel" -> cancelPlayStartHint(frame)
                         "observation" -> observation(frame)
                         "result" -> result(frame)
-                        "offer" -> if (frame.long("generation") == owner.generation && online && !desynced)
+                        "offer" -> if (frame.long("generation") == owner.generation && online && !desynced && playable(deviceId))
                             send(fields("type" to "accept", "id" to frame.string("id"), "generation" to owner.generation))
                         "pong" -> { sampleClock.accept(frame.long("clientTimeMs"), frame.long("serverTimeMs")); publish() }
                         "personal" -> {
@@ -453,7 +471,7 @@ class AccountChannel(
             // One queue per account: a controller keeps the latest confirmed shared
             // traversal, never its old isolated queue or an optimistic prediction.
             val measured = actual?.takeIf { it.matches(confirmed.cursor) }
-            confirmed.presentation(elapsedMs = measured?.positionMs ?: confirmed.cursor.positionMs)
+            confirmed.presentation(elapsedMs = measured?.positionMs ?: detachedPosition ?: confirmed.cursor.positionMs)
                 .copy(desiredPlaying = false)
         } else null
         if (replaced || !retainedLocal && online && !isOwner()) {
@@ -463,6 +481,8 @@ class AccountChannel(
             nativeFact = null
         }
         online = false
+        actual = null
+        detachedPosition = null
         retainedLocal = false
         superseded = replaced
         localAuthority = !replaced
@@ -520,14 +540,15 @@ class AccountChannel(
         val old = confirmed
         val generationChanged = nextSession != sessionId || nextOwner.generation != owner.generation
         val routineSync = echo && !desynced && !generationChanged &&
-            nextRevision == revision && next == old && nextOwner == owner
+            nextRevision == revision && next == old && nextOwner == owner &&
+            (nextOwner.deviceId != deviceId || playable(deviceId) == playable(deviceId, roster))
         orderedTrackPlay = m["orderedTrackPlay"] == JsonPrimitive(true)
         if (initial) engine.cancelOrderedPlay()
         if (routineSync) {
             // A personal freshness check also echoes the canonical player. The unchanged echo
             // does not reject a local EOF or conditional action still waiting to be reflected.
             devices = roster
-            actual = sample
+            acceptSnapshotSample(sample, sameCursor = true)
             sampleClock.seed(serverTime)
             publish()
             return
@@ -550,13 +571,18 @@ class AccountChannel(
         // The server decides whether an idle output can yield. A different
         // winner is authoritative, even when both devices have the same song.
         val acceptedCursor = sameOutput && sameVisit && continuing && offer?.cursor == next.cursor
-        val follow = initial && (onReturn == ReturnMode.FOLLOW || offer != null)
+        // A buffering or interrupted shared run may lack a measured return cursor. That
+        // doesn't make it private or let it ignore a committed handoff during the outage.
+        val follow = initial && (onReturn == ReturnMode.FOLLOW || offer != null ||
+            onReturn == ReturnMode.CONTINUE && local.sameTraversal(old))
         if (initial) onReturn = ReturnMode.PRIVATE
         val reattached = rebind || acceptedCursor
         retainedLocal = when {
             reattached -> false
             follow -> false
             !previouslyOnline -> localAuthority && continuing
+            // A new grant on this socket, not the preceding offer, takes over the decoder.
+            generationChanged && nextOwner.deviceId == deviceId && playable(deviceId, roster) -> false
             else -> retainedLocal
         }
         val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
@@ -586,7 +612,7 @@ class AccountChannel(
         connectionFailed = false
         if (initial) ++established
         online = true
-        actual = sample
+        acceptSnapshotSample(sample, sameCursor = !generationChanged && old.cursor == next.cursor)
         sampleClock.seed(serverTime)
         syncRepair = null
         projection.rememberCollection(confirmed.queue, confirmed.collectionFirst)
@@ -603,6 +629,13 @@ class AccountChannel(
             return
         }
         val own = isOwner()
+        if (own && generationChanged && next.cursor.desiredPlaying) {
+            // Unlike Play/Jump, recovered Resume has no old-generation command echo.
+            // Don't mask this grant's native reports until the terminal receipt arrives.
+            pending.values.filter { it.accepted && it.command.action.kind == "resume" &&
+                it.command.basis.occurrence == next.cursor.occurrence && it.command.basis.key == next.cursor.key
+            }.forEach { it.reflected = true }
+        }
         if (!own) {
             localAuthority = false
             // Revoke and pause isolated sound before projecting the remote snapshot.
@@ -633,7 +666,9 @@ class AccountChannel(
             // to prepare audio. Stop the old visit without opening a different source.
             if ((follow || pausedAfterLoss) && !display.desiredPlaying) {
                 engine.pauseAt(display)
-                observed(AudioFacts(elapsed = display.elapsed))
+                val stopped = AudioFacts(elapsed = display.elapsed)
+                if (pausedAfterLoss && localFailure.isNotEmpty() && next.cursor.desiredPlaying) failed(localFailure, stopped)
+                else observed(stopped)
             } else {
                 engine.adopt(display, !keep)
                 if (keep) syncLocalMeasurements()
@@ -657,14 +692,28 @@ class AccountChannel(
         else if (!q.desiredPlaying) observed(AudioFacts(elapsed = q.elapsed))
     }
 
+    private fun acceptSnapshotSample(sample: AccountObservation?, sameCursor: Boolean) {
+        val reachable = boundOwner() != null
+        detachedPosition = if (reachable || owner.deviceId == null) null else sample?.positionMs ?:
+            (actual?.positionMs ?: detachedPosition).takeIf { sameCursor }
+        actual = sample.takeIf { reachable }
+    }
+
     private fun ownership(m: JsonObject) {
         val received = m.decode<AccountOwner>("owner").also {
             require(it.generation in 0..MAX_SAFE_INTEGER && it.deviceId?.isEmpty() != true)
         }
         val roster = m.decode<List<AccountDevice>>("devices")
         if (received != owner) { requestSync(minGeneration = received.generation); return }
+        val wasOwner = isOwner()
         devices = roster
-        publish()
+        if (boundOwner() == null) {
+            actual?.let { detachedPosition = it.positionMs }
+            actual = null
+        }
+        if (wasOwner && !isOwner()) revokeSharedOutput()
+        // A roster update can withdraw authority, never grant it to a new local run.
+        if (!wasOwner && isOwner()) requestSync() else publish()
     }
 
     private fun stateUpdate(m: JsonObject) {
@@ -699,6 +748,7 @@ class AccountChannel(
         delta.queue?.let { projection.rememberCollection(it.rows, it.collectionFirst) }
         if (delta.cursor != null) {
             actual = null
+            detachedPosition = null
             // Another device can seek back to the exact old command position
             // (often zero). Only pause/resume leave the displayed time alone.
             when (routed?.action?.kind) {
@@ -708,6 +758,15 @@ class AccountChannel(
         }
         routed?.let { pending[it.id]?.reflected = true }
         retireSettled()
+        // An implicit rebind may have preserved a private download. It never inherits
+        // shared playback, but a newly committed explicit start must be executable here.
+        if (retainedLocal && boundOwner() == deviceId && delta.cursor?.desiredPlaying == true &&
+            routed?.action?.kind in setOf("play", "resume", "jump")) {
+            retainedLocal = false
+            engine.resetOutput()
+            nativeCursor = old.cursor
+            nativeFact = null
+        }
         if (isOwner()) {
             if (pauseBeforePlay) pauseCommittedPlay(requireNotNull(routed))
             else if (!adoptStart || !commitPlayStart(requireNotNull(start), requireNotNull(routed))) execute(old.cursor, delta, routed)
@@ -981,11 +1040,12 @@ class AccountChannel(
     }
 
     private fun observation(m: JsonObject) {
-        if (m.long("generation") != owner.generation || m.long("revision") != revision || isOwner()) return
+        if (m.long("generation") != owner.generation || m.long("revision") != revision || isOwner() || boundOwner() == null || desynced) return
         val next = m.decode<AccountObservation>("observation")
         if (!next.matches(confirmed.cursor) || !next.valid()) return
         if (actual?.let { it.sampledAtMs > next.sampledAtMs && it.matches(confirmed.cursor) } == true) return
         actual = next
+        detachedPosition = null
         publish()
     }
 
@@ -1020,8 +1080,11 @@ class AccountChannel(
         if (generation <= witnessedGeneration) return
         val wasOwner = isOwner()
         witnessedGeneration = generation
-        if (!wasOwner || isOwner()) return
-        // A newer generation revokes our old shared run, not an already-private visit.
+        if (wasOwner && !isOwner()) revokeSharedOutput()
+    }
+
+    private fun revokeSharedOutput() {
+        // Losing authority revokes the old shared run, not an already-private visit.
         // Keep the confirmed basis until a usable snapshot, but do not retain this audio on loss.
         localAuthority = false
         discardPlayStart(restore = false)
@@ -1160,7 +1223,7 @@ class AccountChannel(
     }
 
     private fun pulse() {
-        if (isOwner()) send(fields("type" to "refresh", "generation" to owner.generation))
+        if (isOwner() && localAuthority) send(fields("type" to "refresh", "generation" to owner.generation))
         ping()
     }
 
@@ -1252,7 +1315,7 @@ class AccountChannel(
     fun toggleShuffle() = setShuffle(state.value.snapshot?.state?.shuffle != true)
     fun setRepeat(mode: String) = mode in setOf("off", "all", "one") && issue(fields("type" to "repeat", "repeat" to mode)) { engine.setRepeat(mode); true }
     fun cycleRepeat() = setRepeat(LocalPlaybackQueue.nextRepeat(state.value.snapshot?.state?.repeat))
-    fun selectDevice(deviceId: String) = issue(fields("type" to "select", "deviceId" to deviceId))
+    fun selectDevice(deviceId: String) = online && playable(deviceId) && issue(fields("type" to "select", "deviceId" to deviceId))
     fun renameDevice(name: String, deviceId: String) = online && send(fields("type" to "rename", "name" to name, "deviceId" to deviceId))
     private fun selection(track: PlaybackTrackReference?, ctx: PlaybackContext?) = buildJsonObject {
         put("kind", if (track == null) "collection" else "track")

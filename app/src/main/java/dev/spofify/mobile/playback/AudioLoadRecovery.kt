@@ -64,7 +64,9 @@ internal class AudioSourceOwner(val key: String, val trackId: String) {
     private val interruptions = mutableSetOf<AudioLoadRetry>()
 
     @Synchronized fun bind(next: AudioLoadScope): Boolean {
-        if (trackId != next.trackId || interruptions.isNotEmpty() || !job.isActive) return false
+        // A retired network reader may drain buffered samples, but can never reopen a
+        // range. A later explicit seek/resume must install a fresh period instead.
+        if (trackId != next.trackId || interruptions.isNotEmpty() || !job.isActive || networkStopped) return false
         binding = next
         return true
     }

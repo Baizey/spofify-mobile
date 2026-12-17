@@ -37,7 +37,9 @@ class DeviceGlyphTest {
         assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "unknown"))))
         assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "detached"))))
         for (ineligible in listOf(pc.copy(available = false), pc.copy(canPlay = false))) {
-            assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(devices = listOf(ineligible, phone)))))
+            val inactive = ready.copy(snapshot = snapshot.copy(devices = listOf(ineligible, phone)))
+            assertEquals(SpofifyGlyph.NeutralOutput, glyph(inactive))
+            assertEquals(PlayerOutputState(true, false, false, null, PlaybackDeviceKind.NEUTRAL), output(inactive))
         }
         assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(offline = true)))
     }

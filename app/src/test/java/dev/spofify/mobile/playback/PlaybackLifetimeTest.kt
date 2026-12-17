@@ -378,6 +378,51 @@ class PlaybackLifetimeTest {
         assertTrue(shouldStopPlaybackService(sibling, AudioFacts(isPlaying = true)))
     }
 
+    @Test fun onlyAnIdleDismissedTaskOrActualBackgroundServiceRefusalWithdrawsTheBinding() {
+        val paused = view(local = true).withIntent(false)
+        val blocked = paused.copy(playback = paused.playback!!.copy(error = "blocked"))
+        val refused = AudioFacts(error = "blocked", stoppedByRefusal = true)
+        assertFalse(retireBackgroundBinding(false, false, false, paused, AudioFacts(), false, false))
+        assertTrue(retireBackgroundBinding(false, true, false, paused, AudioFacts(), false, false))
+        assertFalse(retireBackgroundBinding(true, true, true, blocked, refused, false, false))
+        assertFalse(retireBackgroundBinding(false, false, false, blocked, refused, false, false)) // focus
+        assertFalse(retireBackgroundBinding(false, false, true, paused, refused, false, false)) // not reported
+        assertTrue(retireBackgroundBinding(false, false, true, blocked, refused, false, false))
+        for (error in listOf("connection", "media", "unavailable", "output")) {
+            assertFalse(retireBackgroundBinding(false, false, false, paused.copy(playback = paused.playback!!.copy(error = error)),
+                AudioFacts(error = error), false, false))
+        }
+        for (active in listOf(AudioFacts(isPlaying = true), AudioFacts(isBuffering = true), AudioFacts(isLoading = true)))
+            assertFalse(retireBackgroundBinding(false, true, false, paused, active, false, false))
+        assertFalse(retireBackgroundBinding(false, true, false, paused, AudioFacts(), true, false))
+        assertFalse(retireBackgroundBinding(false, true, false, paused, AudioFacts(), false, true))
+    }
+
+    @Test fun failedBackgroundOutputFinishesAfterReportingAndNeverRestartsOnForegroundRebind() = runTest {
+        Harness(this).use { h ->
+            h.start(); h.snapshot(local = true)
+            val old = h.transport.sockets.single()
+            h.audio.blocked(); runCurrent()
+            val failed = h.controller.state.value
+            assertTrue(retireBackgroundBinding(false, false, true, failed, h.audio.facts(), false, false))
+            h.controller.finishConnection()
+            h.reconnect.stop()
+            runCurrent()
+            assertEquals("failed", old.sent.last()["observation"]?.jsonObject?.get("status")?.jsonPrimitive?.content)
+            assertTrue(old.finished)
+            val sent = old.sent.size
+            h.reconnect.networkImproved(); advanceTimeBy(15_000); runCurrent()
+            assertEquals(sent, old.sent.size)
+            assertEquals(1, h.transport.sockets.size)
+            assertFalse(h.controller.state.value.offlineConfirmed)
+            h.start(); h.snapshot(local = true)
+            assertEquals(1, h.audio.executions)
+            assertFalse(h.controller.state.value.wantsPause)
+            assertTrue(h.controller.toggle())
+            assertEquals("resume", h.transport.sockets.last().commands().single().getValue("action").jsonObject.getValue("type").jsonPrimitive.content)
+        }
+    }
+
     @Test fun musicCacheRequiresLiveSelectedPlaybackAndYieldsToNativeLoading() {
         val local = view(local = true)
         val binding = AudioBinding("instruction", 1, "visit", "track")
@@ -448,6 +493,8 @@ class PlaybackLifetimeTest {
             return true
         }
         fun commands() = sent.filter { it.getValue("type").jsonPrimitive.content == "command" }
+        var finished = false
+        override fun finish() { finished = true; close() }
         fun replace() { superseded = true; close() }
         override fun close() { isOpen = false; incoming.close() }
     }

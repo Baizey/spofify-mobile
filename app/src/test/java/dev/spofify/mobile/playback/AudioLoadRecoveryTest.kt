@@ -97,6 +97,18 @@ class AudioLoadRecoveryTest {
         assertSame(replacement, replacement.forRange(scope.trackId, replacement.key))
     }
 
+    @Test fun retiredNetworkPeriodCannotOwnAResumeOrSeekAfterSocketRecovery() {
+        for (drain in listOf(false, true)) {
+            val source = AudioSourceOwner("period", scope.trackId)
+            assertTrue(source.bind(scope))
+            source.stopNetwork(drain)
+            assertTrue(source.job.isActive) // Existing buffered samples can still drain.
+            assertTrue(source.networkStopped)
+            source.unbind()
+            assertFalse(source.bind(AudioLoadScope(scope.trackId) { true }))
+        }
+    }
+
     @Test fun healthyInBufferSeekCanReuseSourceAndOwnASubsequentInterruption() {
         assertTrue(installed.bind(scope))
         installed.unbind()
