@@ -165,7 +165,9 @@ internal fun FullPlayer(
     fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording &&
         (if (recording != null) canReadRetained else allowLive)
     val currentContent = content.project { it.takeIf { value -> value.matchesCurrent() }
-        ?: TrackContentState(trackId = track.id, binding = binding, recording = recording) }
+        ?: TrackContentState(trackId = track.id, binding = binding, recording = recording,
+            retainedWaveformAbsent = contentApi.isCurrent && recording != null && retained != null &&
+                retained.recording == recording && retained.contentRecording == null && (!downloadOnly || retained.offline)) }
 
     var overlay by remember(controller, contentApi) {
         mutableStateOf(when (creditReturn?.placeFor(selection)) {

@@ -269,7 +269,8 @@ class AccountPlayStartTest {
             channel.connect("Phone", "android")
             test.runCurrent()
             receive(fields("type" to "snapshot", "sessionId" to "room", "connectionId" to "socket", "revision" to 1L,
-                "owner" to encode(AccountOwner(1, if (owner) "android" else "other")), "devices" to JsonArray(emptyList()),
+                "owner" to encode(AccountOwner(1, if (owner) "android" else "other")),
+                "devices" to encode(listOf(AccountDevice("android", "Phone", true), AccountDevice("other", "Other", true))),
                 "player" to encode(initial), "serverTimeMs" to clock.wallTimeMs()))
         }
         fun remoteCommand() = AccountCommand("other:1", clock.wallTimeMs(), AccountBasis("room", 1, 1), fields(

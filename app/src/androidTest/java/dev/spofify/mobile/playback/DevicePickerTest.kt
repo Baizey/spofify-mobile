@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -39,13 +40,20 @@ class DevicePickerTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val socket = RosterSocket()
+    private val starts = mutableListOf<AudioBinding>()
     private val channel = AccountChannel(PlaybackTransport { _, _, _ -> socket }, object : AudioExecutor {
+        private var facts = AudioFacts()
         override val observations = emptyFlow<AudioObservation>()
-        override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("Remote output only")
+        override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("No media")
         override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-            desiredPlaying: Boolean, isAuthorized: () -> Boolean) = error("Remote output only")
-        override fun pause() = Unit
-        override fun facts() = AudioFacts()
+            desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
+            check(isAuthorized() && desiredPlaying && elapsed == 25.0)
+            starts += binding
+            facts = AudioFacts(binding, elapsed, 100.0, isPlaying = true)
+            return AudioResult.OK
+        }
+        override fun pause() { facts = facts.copy(isPlaying = false) }
+        override fun facts() = facts
     }, scope)
     private val playback = AppPlayback(channel) { true }
 
@@ -144,12 +152,62 @@ class DevicePickerTest {
         assertSameGlyphBounds(receiverInk, glyphInk(unknown, leading = false))
         save("device-picker-trigger-unknown.png", unknown)
 
+        compose.runOnIdle { socket.withdrawReceiver() }
+        compose.waitUntil(5_000) { channel.state.value.snapshot?.selectedDeviceId == "" }
+        compose.onNodeWithContentDescription("Playback devices: no output selected").assertIsEnabled().performClick()
+        row("Phone").assertIsNotSelected()
+        row("Studio").assertIsNotSelected()
+        compose.onNodeWithText("Receiver").assertIsNotEnabled().assertIsNotSelected()
+        save("device-picker-unselected.png", captureSettledWindow())
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Playback devices").assertDoesNotExist()
         compose.runOnIdle { channel.setOffline(true) }
         val offline = compose.onNodeWithContentDescription("Playback devices: paused on this phone").assertIsNotEnabled()
             .captureToImage().asAndroidBitmap()
         assertSameGlyphBounds(receiverInk, glyphInk(offline, leading = false))
         save("device-picker-trigger-offline.png", offline)
         compose.runOnIdle { assertEquals(2, socket.writes.size) }
+    }
+
+    @Test fun detachedLeaseNeedsExplicitResumeAndAConfirmedLocalGrant() {
+        val loader = ImageLoader(compose.activity)
+        compose.setContent {
+            SpofifyTheme {
+                Box(Modifier.testTag("transport")) {
+                    MiniPlayer(playback, loader, onExpand = {}, onDevices = {}, onNavigate = { _ -> })
+                }
+            }
+        }
+        compose.runOnIdle {
+            channel.connect("Fixture phone", MOBILE_ID)
+            socket.playingSnapshot(granted = false)
+        }
+        compose.onNodeWithContentDescription("Playback devices: playing on Studio PC").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
+        val bar = compose.onNodeWithTag("transport")
+        val bounds = bar.getUnclippedBoundsInRoot()
+        compose.mainClock.capturePlaybackFrames(compose.activity.cacheDir, "resume", bar,
+            "remote-playing" to { },
+            "owner-detached" to { compose.runOnIdle { socket.detachComputer() } },
+            "tap-resume" to {
+                compose.onNodeWithContentDescription("Playback devices: no output selected").assertIsDisplayed()
+                compose.runOnIdle { assertTrue(socket.writes.isEmpty() && starts.isEmpty()) }
+                compose.onNodeWithContentDescription("Play").assertIsEnabled().performClick()
+                Unit
+            },
+            "local-grant" to {
+                compose.runOnIdle {
+                    val request = socket.writes.single()
+                    assertEquals("resume", request.getJSONObject("action").getString("type"))
+                    assertTrue(starts.isEmpty())
+                    assertFalse(channel.state.value.isPlaying)
+                    socket.playingSnapshot(granted = true)
+                }
+            })
+        compose.onNodeWithContentDescription("Playback devices: playing on Fixture phone").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
+        assertEquals(bounds, bar.getUnclippedBoundsInRoot())
+        compose.runOnIdle { assertEquals("visit", starts.single().eventId) }
     }
 
     private fun row(name: String) = compose.onNode(hasText(name) and hasClickAction())
@@ -223,7 +281,29 @@ class DevicePickerTest {
             "serverTimeMs":${System.currentTimeMillis()}
         }""").getOrThrow()
 
+        private val mobile = """{"deviceId":"$MOBILE_ID","name":"Fixture phone","canPlay":true,"deviceKind":"mobile"}"""
+        private val computer = """{"deviceId":"$PC_ID","name":"Studio PC","canPlay":true,"deviceKind":"desktop"}"""
+
+        fun detachComputer() = frames.trySend("""{"type":"ownership","owner":${ownerFrame(PC_ID, 1)},"devices":[$mobile]}""").getOrThrow()
+
+        fun playingSnapshot(granted: Boolean) {
+            val now = System.currentTimeMillis()
+            val observation = if (granted) "" else """, "observation":{"key":1,"occurrence":"visit","positionMs":25000,"sampledAtMs":$now,"status":"playing"}"""
+            frames.trySend("""{
+                "type":"snapshot","sessionId":"fixture-room","connectionId":"fixture-binding","revision":1,
+                "owner":${if (granted) ownerFrame(MOBILE_ID, 2) else ownerFrame(PC_ID, 1)},
+                "devices":${if (granted) "[$mobile]" else "[$mobile,$computer]"},
+                "player":{"queue":[{"id":"fixture","name":"Night Drive","artists":[{"name":"Test Artist"}],
+                    "albumName":"","albumId":"","duration":100,"key":1,"order":1,"intent":"low"}],
+                    "cursor":{"key":1,"occurrence":"visit","positionMs":25000,"desiredPlaying":true},"repeat":"off","shuffle":false},
+                "serverTimeMs":$now$observation
+            }""").getOrThrow()
+        }
+
         fun renamed(name: String) = frames.trySend("""{"type":"ownership","owner":${ownerFrame(PC_ID, 1)},"devices":${devices(name, false)}}""")
+            .getOrThrow()
+
+        fun withdrawReceiver() = frames.trySend("""{"type":"ownership","owner":${ownerFrame(RECEIVER_ID, 2)},"devices":${devices("Studio", false)}}""")
             .getOrThrow()
 
         private fun ownerFrame(owner: String, generation: Int) = """{"generation":$generation,"deviceId":"$owner"}"""

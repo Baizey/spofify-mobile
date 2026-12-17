@@ -153,7 +153,33 @@ class SeekbarStyleTest {
             compose.runOnIdle {
                 content.value = readyContent.copy(waveform = waveform.copy(durationSeconds = 120.0))
             }
-            assertEquals("Stale samples must never shape the ribbon", local.fingerprint(), seek.captureToImage().asAndroidBitmap().fingerprint())
+            assertEquals("Mismatched durations must draw Plain", rendered.first(), seek.captureToImage().asAndroidBitmap().fingerprint())
+            compose.runOnIdle {
+                content.value = readyContent.copy(waveform = waveform.copy(state = WaveformState.MISSING, bins = emptyList()))
+            }
+            seek.assertContentDescriptionEquals("Playback position").assert(position).assertIsEnabled()
+            assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+            val missing = seek.captureToImage().asAndroidBitmap()
+            assertEquals(rendered.first(), missing.fingerprint())
+            assertEquals(SeekbarStyle.RIBBON, SeekbarPreferences(activity).style.value)
+            save("seekbar-missing-${screenWidth}dp.png", missing)
+            if (screenWidth == 320) {
+                val absent = content.value
+                val loading = TrackContentState(trackId = track.id, loadingWaveform = true)
+                fun show(next: TrackContentState) = compose.runOnIdle { content.value = next }
+                compose.mainClock.capturePlaybackFrames(activity.cacheDir, "wave", seek,
+                    "loading" to { show(loading) }, "missing" to { show(absent) },
+                    "loading-again" to { show(loading) }, "ready" to { show(readyContent) })
+                seek.assertContentDescriptionEquals("Waveform seek").assert(position)
+                assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+            }
+            compose.runOnIdle {
+                content.value = readyContent.copy(waveform = waveform.copy(state = WaveformState.QUEUED, bins = emptyList()))
+            }
+            assertEquals(local.fingerprint(), seek.captureToImage().asAndroidBitmap().fingerprint())
+            compose.runOnIdle { content.value = readyContent.copy(waveform = waveform.copy(bins = List(2048) { 0 })) }
+            seek.assertContentDescriptionEquals("Waveform seek")
+            assertNotEquals(missing.fingerprint(), seek.captureToImage().asAndroidBitmap().fingerprint())
             compose.runOnIdle { content.value = readyContent.copy(loadingWaveform = true) }
             seek.assertContentDescriptionEquals("Waveform seek")
             assertEquals("A refresh replaced the real waveform", rendered.elementAt(SeekbarStyle.RIBBON.ordinal),

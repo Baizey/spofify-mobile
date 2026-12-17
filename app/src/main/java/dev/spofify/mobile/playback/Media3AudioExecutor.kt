@@ -63,6 +63,9 @@ internal class Media3AudioExecutor(
     // A late EOF after stopped setup is not a new traversal, even after its readiness waiter completes.
     private var traversalBinding: AudioBinding? = null
     private var terminalError = ""
+    // Distinguish a refused service start from transient focus loss or a bad source.
+    var serviceRefused = false
+        private set
     private var released = false
     private var playbackAuthority: (() -> Boolean)? = null
 
@@ -168,7 +171,7 @@ internal class Media3AudioExecutor(
                 mutableObservations.tryEmit(AudioObservation(binding, facts()))
                 return AudioResult.OK
             }
-            if (!admitted || !canContinuePlayback()) return stopFailedStart(AudioResult.BLOCKED, "admission")
+            if (!admitted || !canContinuePlayback()) return stopFailedStart(AudioResult.BLOCKED, "admission", serviceFailure = true)
             val positionBeforePlay = player.currentPosition
             confirmingStart = nativeGeneration
             val start = try {
@@ -220,6 +223,7 @@ internal class Media3AudioExecutor(
         traversalBinding = next.takeIf { playRequested }
         endedBinding = null
         terminalError = ""
+        serviceRefused = false
         val token = generation
         try {
             if (track == null) {
@@ -260,7 +264,7 @@ internal class Media3AudioExecutor(
             }
             if (token != generation || binding != next) return AudioResult.REJECTED
             return when (outcome) {
-                AudioResult.BLOCKED -> stopFailedStart(outcome, "admission")
+                AudioResult.BLOCKED -> stopFailedStart(outcome, "admission", serviceFailure = true)
                 AudioResult.MEDIA -> stopFailedStart(outcome, "prepare")
                 AudioResult.REJECTED -> outcome.also { pause(retireMedia = true) }
                 AudioResult.OK -> outcome
@@ -593,18 +597,19 @@ internal class Media3AudioExecutor(
                 it.key == player.currentMediaItem?.localConfiguration?.customCacheKey }?.localRecording)
     }
 
-    private fun stopFailedStart(result: AudioResult, stage: String): AudioResult {
+    private fun stopFailedStart(result: AudioResult, stage: String, serviceFailure: Boolean = false): AudioResult {
         Log.w("SpofifyPlayer", "Playback $stage failed: result=$result state=${player.playbackState} " +
             "playWhenReady=${player.playWhenReady} suppression=${player.playbackSuppressionReason} " +
             "mediaErrorCode=${player.playerError?.errorCode ?: 0}")
         val failure = if (result == AudioResult.BLOCKED) "blocked" else mediaError().ifEmpty { "output" }
         pause(retireMedia = true)
         terminalError = failure
+        serviceRefused = serviceFailure
         return result
     }
 
     fun backgroundStartBlocked() {
-        stopFailedStart(AudioResult.BLOCKED, "service-recovery")
+        stopFailedStart(AudioResult.BLOCKED, "service-recovery", serviceFailure = true)
         binding?.let { mutableObservations.tryEmit(AudioObservation(it, facts())) }
     }
 

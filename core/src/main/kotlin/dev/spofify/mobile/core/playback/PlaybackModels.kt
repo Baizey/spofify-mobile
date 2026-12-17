@@ -171,6 +171,8 @@ data class PlaybackView(
     val localDisplay: LocalMediaDisplay? = null,
     /** A local visit is preparing. This grants no decoder or seek authority. */
     val preparingDownload: Boolean = false,
+    /** A local execution failed, but its canonical report is not yet queued for this binding. */
+    val failureReportPending: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()

@@ -61,6 +61,19 @@ internal fun handlePlaybackServiceLoss(
 internal fun hasPendingNativePlayback(facts: AudioFacts, localPlayWhenReady: Boolean, preparingPlay: Boolean = false): Boolean =
     facts.isPlaying || !facts.ended && (localPlayWhenReady || preparingPlay)
 
+/** Task dismissal outlives the notification: an active player keeps its socket until idle.
+ * Ordinary background, pause, transient focus loss and media errors are not dismissal. */
+internal fun retireBackgroundBinding(
+    visible: Boolean, taskRemoved: Boolean, serviceRefused: Boolean, view: PlaybackView,
+    facts: AudioFacts, playWhenReady: Boolean, preparingPlay: Boolean,
+): Boolean {
+    if (visible || view.superseded || hasPendingNativePlayback(facts, playWhenReady, preparingPlay)) return false
+    // Wait for Core to report failure for this operation before finishing the socket.
+    if (serviceRefused && view.localOutput && facts.stoppedByRefusal)
+        return view.playback?.error == "blocked" && !view.failureReportPending
+    return taskRemoved && !retainLocalPlaybackService(view, facts, playWhenReady)
+}
+
 internal const val PLAYBACK_SERVICE_ADMISSION_TIMEOUT_MS = 5_000L
 
 /** The mirrored notification controller cannot be allowed to remove the focus prerequisite. */

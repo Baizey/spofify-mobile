@@ -214,20 +214,16 @@ private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Mo
 }
 
 internal data class PlayerOutputState(
-    val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String, val kind: PlaybackDeviceKind,
+    val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String?, val kind: PlaybackDeviceKind,
 )
 
 internal fun PlayerPresentation.outputState(): PlayerOutputState {
-    val selected = if (onlineReady) view.devices.firstOrNull {
+    val selected = if (onlineReady && !view.isolatedOutput) view.devices.firstOrNull {
         it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
     } else null
-    val remote = isPlaying && onlineReady && !view.localOutput
-    val name = selected?.name ?: when {
-        view.localOutput -> "this phone"
-        onlineReady && !view.snapshot?.selectedDeviceId.isNullOrEmpty() -> "another device"
-        else -> "no output"
-    }
-    return PlayerOutputState(onlineReady, remote, isPlaying, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)
+    val remote = isPlaying && selected != null && !view.localOutput
+    val name = selected?.name ?: if (view.localOutput) "this phone" else null
+    return PlayerOutputState(onlineReady, remote, isPlaying && name != null, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)
 }
 
 @Composable
@@ -236,7 +232,8 @@ internal fun PlayerOutputButton(playback: State<PlayerPresentation>, onClick: ()
     IconButton(onClick, enabled = state.enabled, modifier = Modifier.size(PlayerTouchTarget)) {
         Box(contentAlignment = Alignment.Center) {
             SpofifyIcon(outputGlyph(state.kind),
-                "Playback devices: ${if (state.playing) "playing" else "paused"} on ${state.name}",
+                if (state.name == null) "Playback devices: no output selected"
+                else "Playback devices: ${if (state.playing) "playing" else "paused"} on ${state.name}",
                 tint = if (state.remote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.remote) Text("↗", Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)

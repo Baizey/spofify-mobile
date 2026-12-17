@@ -62,6 +62,18 @@ class OfflineBundleContentTest {
         }
     }
 
+    @Test fun audioOnlyInventoryIdentifiesThePinWithoutGrantingAnExtrasRead() = runBlocking {
+        val store = MusicBlobStore(folder.root)
+        store.download(key, "Synthetic", 3, { true }, { bundle(content = "{}") }, { it(); true }) { _, consume -> consume(audio.inputStream()) }
+        val song = store.songs.value.single()
+        assertNull(song.contentRecording)
+        requireNotNull(store.pin(key, downloadOnly = true) { true }).use { pin ->
+            assertEquals(pin.recording, song.recording)
+            assertNull(store.read(requireNotNull(pin.recording), onlyDownload = true))
+        }
+        assertEquals(song.recording, MusicBlobStore(folder.root).songs.value.single().recording)
+    }
+
     @Test fun obsoletePeakAlgorithmDropsOnlyTheWaveform() {
         val obsolete = waveform.replace("energy-u8-v1", "peak-u8-two-pass-v1-half-up")
         val content = bundle(content = """{"waveform":$obsolete,"lyrics":${lyrics()},"artwork":$artwork}""").content.display

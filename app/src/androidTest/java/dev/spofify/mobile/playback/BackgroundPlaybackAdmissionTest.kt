@@ -4,7 +4,10 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -23,6 +26,7 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
@@ -144,6 +148,7 @@ class BackgroundPlaybackAdmissionTest {
                         shell("input keyevent KEYCODE_WAKEUP")
                         shell("wm dismiss-keyguard")
                     }
+                    checkTaskRemoval(origin, diagnostics)
                 }
                 instrumentation.sendStatus(2, Bundle().apply {
                     putString("background_playback_admission", if (expectEarly) "held-fgs-and-advanced" else "baseline-held-no-fgs")
@@ -159,6 +164,45 @@ class BackgroundPlaybackAdmissionTest {
                 if (signedIn) await("fixture account retired") { app.playback.current == null && !isMediaForeground() }
             }
         }
+    }
+
+    /** Deliver the service callback explicitly, without relying on a particular launcher gesture. */
+    private fun checkTaskRemoval(origin: Fixture, diagnostics: () -> String) {
+        val attached = CompletableFuture<PlaybackService>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                attached.complete((binder as PlaybackService.LocalBinder).service)
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        assertTrue(main { app.bindService(Intent(app, PlaybackService::class.java)
+            .setAction(PlaybackService.ATTACH_LOCAL), connection, Context.BIND_AUTO_CREATE) })
+        try {
+            val service = attached.get(5, SECONDS)
+            main {
+                service.onTaskRemoved(null)
+                assertTrue(requireNotNull(app.playback.current).audio.player.isPlaying)
+                assertTrue(requireNotNull(app.playback.current?.target?.value).controller.hasOpenPlaybackConnection)
+            }
+            origin.pause()
+            await("dismissed player released its binding after Pause", diagnostics) {
+                app.playback.current?.view?.connection == PlaybackConnectionState.DISCONNECTED && !isMediaForeground()
+            }
+            val count = origin.refreshes.get()
+            main { requireNotNull(app.playback.current).networkImproved() }
+            SystemClock.sleep(2_500)
+            assertEquals(count, origin.refreshes.get())
+            assertEquals(1, origin.bindings())
+            main { app.playback.foreground() }
+            await("foreground reopens the socket, not the audio", diagnostics) {
+                app.playback.current?.view?.connection == PlaybackConnectionState.READY && origin.bindings() == 2
+            }
+            main {
+                assertFalse(app.sessions.manualOffline.value)
+                assertFalse(requireNotNull(app.playback.current).audio.player.playWhenReady)
+            }
+            instrumentation.sendStatus(2, Bundle().apply { putString("task_removal", "active-retained-idle-released") })
+        } finally { main { app.unbindService(connection) } }
     }
 
     @Test fun verifiedPlaylistHintStartsRealAudioBeforeQueueAndDoesNotSeekOnCommit() {
@@ -277,6 +321,11 @@ class BackgroundPlaybackAdmissionTest {
             private set
 
         fun audioReads() = requests.get(Route.WAV.ordinal)
+        fun bindings() = hello.get()
+        fun pause() {
+            assertTrue(requireNotNull(bound.get()).send("""{"type":"state","generation":1,"revision":3,
+                "delta":{"cursor":{"key":1,"occurrence":"test-visit","positionMs":12000,"desiredPlaying":false}}}"""))
+        }
 
         fun sendPlaylistStart() {
             assertTrue(requireNotNull(bound.get()).send("""{"type":"playStart","generation":1,"revision":1,"commandId":"remote:1","trackId":"$TRACK"}"""))
@@ -321,6 +370,7 @@ class BackgroundPlaybackAdmissionTest {
         }
 
         private fun playbackSocket() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 when (frame.getValue("type").jsonPrimitive.content) {
