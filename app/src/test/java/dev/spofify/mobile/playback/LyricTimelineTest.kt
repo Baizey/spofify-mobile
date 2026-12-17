@@ -112,6 +112,23 @@ class LyricTimelineTest {
         assertEquals(preferred, style(ready.copy(waveform = wave.copy(trackId = "other", state = WaveformState.MISSING))))
     }
 
+    @Test fun localStreamUsesItsDecoderForWaveformValidationNotRoundedCatalogMetadata() {
+        val product = TrackWaveform(first.id, WaveformState.READY, "wave", "product", "energy-u8-v1",
+            durationSeconds = 42.5, bins = List(2048) { 0 })
+        val content = TrackContentState(first.id, waveform = product)
+        val stream = playback(local = true, decoded = 42.5, reported = false)
+        assertEquals(42.0, stream.duration, 0.0)
+        val matching = stream.seekFrame(content)
+        assertSame(product, matching.waveform)
+        assertFalse(matching.waveformUnavailable)
+        assertEquals(SeekSource.Waveform(null), matching.source)
+        assertTrue(stream.seekFrame(content.copy(waveform = product.copy(durationSeconds = 42.0))).waveformUnavailable)
+        val unknown = stream.copy(view = stream.view.copy(localDecodedDurationSeconds = null))
+        assertFalse(unknown.seekFrame(content).waveformUnavailable)
+        val held = unknown.copy(view = unknown.view.copy(localDisplay = LocalMediaDisplay(null, 42.5, 1.0)))
+        assertSame(product, held.seekFrame(content).waveform)
+    }
+
     @Test fun downloadedNeighbourCanPaintDuringTheSkipButCannotSupplyThePlaybackClock() {
         val track = first.copy(duration = 120.0)
         val connected = playback(track, local = true, duration = 120.0)
@@ -273,7 +290,7 @@ class LyricTimelineTest {
             assertEquals(2.0, app.presentation.view.localDecodedDurationSeconds)
             assertFalse(app.lyricSeek(target, content, activate = true))
             val waveform = TrackWaveform("track", WaveformState.READY, "wave", "product", "energy-u8-v1",
-                durationSeconds = app.presentation.duration, bins = listOf(0))
+                durationSeconds = app.presentation.view.localDecodedDurationSeconds, bins = listOf(0))
             val held = app.presentation.seekFrame(content.copy(waveform = waveform)).drag(null, 1.25f)
             assertEquals(SeekSource.Waveform(null), held.source)
             assertEquals(SeekSource.Ordinary, app.presentation.seekFrame(content).source)

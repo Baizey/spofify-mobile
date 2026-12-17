@@ -398,6 +398,40 @@ class PlaybackLifetimeTest {
         assertFalse(retireBackgroundBinding(false, true, false, paused, AudioFacts(), false, true))
     }
 
+    @Test fun blockedBackgroundTransportWaitsForCanonicalEchoAndFailureReportBeforeRetiring() = runTest {
+        for (action in listOf("seek", "next", "eof")) Harness(this).use { h ->
+            h.start(); h.snapshot(local = true)
+            val socket = h.transport.sockets.single()
+            socket.incoming.send("""{"type":"state","generation":1,"revision":2,"delta":{"repeat":"all"}}""")
+            runCurrent()
+            val command = """{"type":"command","id":"peer:1","issuedAtMs":1,
+                "basis":{"sessionId":"room","generation":1,"revision":2,"key":1,"occurrence":"visit","successorKey":1},
+                "action":{"type":"$action"${if (action == "seek") ",\"positionMs\":1000" else ""}}}"""
+            if (action == "eof") {
+                val ended = h.audio.actual.copy(isPlaying = false, ended = true, elapsed = 120.0)
+                h.audio.actual = ended
+                h.audio.events.send(AudioObservation(requireNotNull(ended.binding), ended))
+            } else socket.incoming.send("""{"type":"execute","generation":1,"revision":2,"command":$command}""")
+            runCurrent()
+            val cursor = if (action == "eof") {
+                val next = socket.sent.single { it.containsKey("advance") }.getValue("advance").jsonObject.getValue("toOccurrence")
+                """{"key":1,"occurrence":$next,"positionMs":0,"desiredPlaying":true}"""
+            } else socket.sent.single { it.containsKey("settlements") }.getValue("settlements").jsonArray.single().jsonObject.getValue("cursor").toString()
+            h.audio.blocked(); runCurrent()
+            fun withdraw() = retireBackgroundBinding(false, false, true, h.controller.state.value, h.audio.facts(), false, false)
+            fun failedReports() = socket.sent.filter { it["observation"]?.jsonObject?.get("status")?.jsonPrimitive?.content == "failed" }
+            assertTrue(failedReports().isEmpty())
+            assertFalse("$action: failure has not been reported", withdraw())
+            val echo = if (action == "eof") "" else ",\"command\":$command"
+            socket.incoming.send("""{"type":"state","generation":1,"revision":3,"delta":{"cursor":$cursor}$echo}""")
+            runCurrent()
+            assertEquals("3", failedReports().single().getValue("revision").jsonPrimitive.content)
+            assertTrue("$action: failed output may now finish", withdraw())
+            assertEquals("blocked", h.controller.state.value.playback?.error)
+            assertEquals(2, h.audio.executions)
+        }
+    }
+
     @Test fun failedBackgroundOutputFinishesAfterReportingAndNeverRestartsOnForegroundRebind() = runTest {
         Harness(this).use { h ->
             h.start(); h.snapshot(local = true)

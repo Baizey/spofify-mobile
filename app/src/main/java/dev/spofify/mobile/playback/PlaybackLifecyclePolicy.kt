@@ -69,7 +69,8 @@ internal fun retireBackgroundBinding(
 ): Boolean {
     if (visible || view.superseded || hasPendingNativePlayback(facts, playWhenReady, preparingPlay)) return false
     // Wait for Core to report failure for this operation before finishing the socket.
-    if (serviceRefused && view.localOutput && facts.stoppedByRefusal) return view.playback?.error == "blocked"
+    if (serviceRefused && view.localOutput && facts.stoppedByRefusal)
+        return view.playback?.error == "blocked" && !view.failureReportPending
     return taskRemoved && !retainLocalPlaybackService(view, facts, playWhenReady)
 }
 

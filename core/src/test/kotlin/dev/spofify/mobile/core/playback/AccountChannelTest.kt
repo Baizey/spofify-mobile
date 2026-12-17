@@ -735,6 +735,125 @@ class AccountChannelTest {
         assertTrue(f.socket.commands().isEmpty())
     }
 
+    @Test fun preparingSuccessorBeforeHelloCannotReplayTheOutgoingVisit() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(); f.disconnect()
+        val gate = CompletableDeferred<Unit>()
+        f.audio.readyGate = gate
+        f.audio.eof(48.0); runCurrent()
+        val preparing = f.audio.starts.last()
+        assertEquals(2L, f.view.current?.key)
+        f.connect()
+        assertNull(f.offer)
+        f.snapshot(connection = "rebound")
+        assertEquals(2L, f.view.current?.key)
+        assertTrue(f.view.isolatedOutput)
+        gate.complete(Unit); runCurrent()
+        assertTrue(f.view.isPlaying)
+        assertEquals(preparing, f.audio.facts.binding)
+        assertEquals(2, f.audio.starts.size)
+        assertTrue(f.socket.sent.none { it.kind in setOf("command", "reconcileClaim", "report", "refresh") })
+        assertFalse(f.socket.open) // Re-enter via the normal measured hello, not a local grant.
+        f.socket = Socket(); f.connect()
+        val cursor = requireNotNull(f.offer).cursor
+        assertEquals(preparing.eventId, cursor.occurrence)
+        f.snapshot(cursor = cursor, revision = 2, connection = "measured")
+        assertEquals(preparing, f.audio.facts.binding)
+        assertEquals(2, f.audio.starts.size)
+        assertFalse(f.view.isolatedOutput)
+        assertEquals(cursor.occurrence, f.socket.report().getValue("observation").jsonObject.string("occurrence"))
+    }
+
+    @Test fun aCommittedHandoffWhileWaitingForASampleFencesThePendingBinding() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(); f.disconnect()
+        val gate = CompletableDeferred<Unit>()
+        f.audio.readyGate = gate
+        f.channel.next(); runCurrent()
+        f.connect(); f.snapshot(connection = "unmeasured")
+        assertTrue(f.view.isolatedOutput)
+        f.snapshot(owner = "other", generation = 2, connection = "unmeasured")
+        gate.complete(Unit); runCurrent()
+        assertFalse(f.view.localOutput || f.view.isolatedOutput || f.audio.facts.isPlaying)
+        assertEquals("other", f.view.snapshot?.selectedDeviceId)
+        assertTrue(f.socket.sent.none { it.kind in setOf("command", "reconcileClaim", "report", "refresh") })
+    }
+
+    @Test fun newerPauseOrNextDuringAcceptedReturnReconcilesOnlyItsCursorOnce() = runTest {
+        for (pause in listOf(true, false)) {
+            val f = Fixture(this)
+            f.connect(); f.snapshot(); f.disconnect(); f.connect()
+            val offer = requireNotNull(f.offer)
+            if (pause) f.channel.pause() else f.channel.next()
+            runCurrent()
+            val newer = AccountState.from(requireNotNull(f.view.snapshot).state).cursor
+            val starts = f.audio.starts.toList()
+            val pauses = f.audio.pauses
+            f.snapshot(cursor = offer.cursor, connection = "rebound")
+            assertEquals(starts, f.audio.starts)
+            assertEquals(!pause, f.view.wantsPause)
+            assertEquals(newer.occurrence, f.view.snapshot?.state?.occurrence?.eventId)
+            val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
+            assertEquals(setOf("type", "id", "basis", "cursor"), claim.keys)
+            assertEquals("rebound:1", claim.string("id"))
+            assertEquals(encode(AccountBasis("room", 1, 1, first.occurrence)), claim["basis"])
+            assertEquals(encode(newer), claim["cursor"])
+            assertTrue(f.socket.sent.none { it.kind in setOf("command", "report") })
+            f.snapshot(cursor = newer, revision = 2, connection = "rebound")
+            f.socket.frame("type" to "result", "id" to "rebound:1", "status" to "applied", "revision" to 2)
+            runCurrent()
+            assertEquals(starts, f.audio.starts)
+            assertEquals(pauses, f.audio.pauses)
+            assertEquals(!pause, f.view.isPlaying)
+            assertEquals(!pause, f.view.wantsPause)
+            assertEquals(newer.occurrence, f.socket.report()["observation"]!!.jsonObject.string("occurrence"))
+            assertEquals(1, f.socket.sent.count { it.kind == "reconcileClaim" })
+            assertTrue(f.channel.setRepeat("one"))
+            assertEquals("rebound:2", f.socket.commands().single().id)
+            f.channel.close()
+        }
+    }
+
+    @Test fun handshakeClaimUsesAcceptedSnapshotBasisAndDoesNotRetryRejectedOrMissingReplies() = runTest {
+        for (answered in listOf(false, true)) {
+            val f = Fixture(this)
+            f.connect(); f.snapshot(); f.disconnect()
+            f.audio.facts = f.audio.facts.copy(elapsed = 7.0)
+            f.connect()
+            val offered = requireNotNull(f.offer).cursor
+            f.channel.next(); runCurrent()
+            f.snapshot(cursor = offered, generation = 3, revision = 3, connection = "return")
+            val claim = f.socket.sent.single { it.kind == "reconcileClaim" }
+            assertEquals(encode(AccountBasis("room", 3, 3, offered.occurrence)), claim["basis"])
+            if (!answered) {
+                advanceTimeBy(5_001); runCurrent()
+                assertEquals(1, f.socket.sent.count { it.kind == "sync" })
+            }
+            f.snapshot(owner = "other", cursor = offered.copy(desiredPlaying = false), generation = 4, revision = 4, connection = "return")
+            f.socket.frame("type" to "result", "id" to "return:1", "status" to "stale", "revision" to 4)
+            runCurrent()
+            assertFalse(f.view.localOutput || f.audio.facts.isPlaying)
+            assertEquals(1, f.socket.sent.count { it.kind == "reconcileClaim" })
+            assertTrue(f.socket.sent.none { it.kind in setOf("command", "report") })
+            f.channel.close()
+        }
+    }
+
+    @Test fun handshakeNextCannotOverwriteANewerRemotePauseOrACompetingOwner() = runTest {
+        for (winner in listOf("other", "self")) {
+            val f = Fixture(this)
+            f.connect(); f.snapshot(); f.disconnect(); f.connect()
+            f.channel.next(); runCurrent()
+            f.snapshot(owner = winner, cursor = first.copy(desiredPlaying = false), revision = 2,
+                generation = if (winner == "other") 2 else 1, connection = "winner")
+            assertEquals(first.occurrence, f.view.snapshot?.state?.occurrence?.eventId)
+            assertFalse(f.view.wantsPause || f.audio.facts.isPlaying)
+            assertTrue(f.socket.sent.none { it.kind in setOf("command", "reconcileClaim") })
+            assertEquals(2, f.audio.starts.size)
+            f.channel.close()
+        }
+    }
+
     @Test fun interruptedStreamRestartsAtItsMeasuredPositionWhenTheSameOutputReconnects() = runTest {
         val f = Fixture(this)
         f.connect(); f.snapshot()

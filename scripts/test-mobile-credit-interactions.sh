@@ -83,16 +83,17 @@ done
 
 # Verify the real picker on the stock emulator configuration before resizing for lyrics.
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test#swappedLabelsRenderKindsAndKeepRenameSeparateFromSelect" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test" "$runner" \
     | tee "$outputs/device-picker-instrumentation.txt" || status=$?
 picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
-    device-picker-trigger-unknown.png device-picker-trigger-offline.png device-picker-unselected.png)
+    device-picker-trigger-unknown.png device-picker-trigger-offline.png device-picker-unselected.png
+    resume.tsv resume-{00..15}.png)
 for name in "${picker_renders[@]}"; do
     if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
         "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
     fi
 done
-if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/device-picker-instrumentation.txt"; then
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
     exit 1
 fi
@@ -107,8 +108,10 @@ for width in 320 600; do
         > "$state/seekbar-${width}dp.txt" || status=$?
     renders=()
     for key in picker 0 1 2 3 4 5 loading-{0..5} local missing focus; do
-        name="seekbar-$key-${width}dp.png"
-        renders+=("$name")
+        renders+=("seekbar-$key-${width}dp.png")
+    done
+    if [[ "$width" == 320 ]]; then renders+=(wave.tsv wave-{00..15}.png); fi
+    for name in "${renders[@]}"; do
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
             "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
         fi

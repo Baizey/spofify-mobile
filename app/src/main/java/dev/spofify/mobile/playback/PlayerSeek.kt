@@ -63,14 +63,21 @@ internal fun PlayerPresentation.seekFrame(content: TrackContentState, downloaded
     }
     val localRecording = displayRecording
     val live = recording == null && localRecording == null
-    val liveWaveform = if (live) content.waveformForDuration(duration) else null
+    // A stream's catalog length can be rounded. Only the exact prepared/retained
+    // decoder can disprove a local product; it doesn't change shared seek bounds.
+    val validationDuration = when {
+        !live -> clock?.duration
+        view.localOutput -> view.localDecodedDurationSeconds ?: view.localDisplay?.duration
+        else -> duration
+    }
+    val liveWaveform = if (live) content.waveformForDuration(validationDuration ?: duration) else null
     val source = when {
         liveWaveform != null -> SeekSource.Waveform(null)
         localRecording != null -> SeekSource.RecordedSlider(localRecording)
         else -> SeekSource.Ordinary
     }
     val unavailable = content.trackId == view.current?.id && recording == localRecording &&
-        content.waveformUnavailable(if (live) duration else clock?.duration)
+        content.waveformUnavailable(validationDuration)
     return SeekFrame(elapsed, duration, ready, liveWaveform, source,
         downloading = live && onlineReady && content.loadingWaveform, waveformUnavailable = unavailable)
 }

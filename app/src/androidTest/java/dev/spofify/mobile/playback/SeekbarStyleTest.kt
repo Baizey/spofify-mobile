@@ -163,6 +163,16 @@ class SeekbarStyleTest {
             assertEquals(rendered.first(), missing.fingerprint())
             assertEquals(SeekbarStyle.RIBBON, SeekbarPreferences(activity).style.value)
             save("seekbar-missing-${screenWidth}dp.png", missing)
+            if (screenWidth == 320) {
+                val absent = content.value
+                val loading = TrackContentState(trackId = track.id, loadingWaveform = true)
+                fun show(next: TrackContentState) = compose.runOnIdle { content.value = next }
+                compose.mainClock.capturePlaybackFrames(activity.cacheDir, "wave", seek,
+                    "loading" to { show(loading) }, "missing" to { show(absent) },
+                    "loading-again" to { show(loading) }, "ready" to { show(readyContent) })
+                seek.assertContentDescriptionEquals("Waveform seek").assert(position)
+                assertEquals(bounds, seek.getUnclippedBoundsInRoot())
+            }
             compose.runOnIdle {
                 content.value = readyContent.copy(waveform = waveform.copy(state = WaveformState.QUEUED, bins = emptyList()))
             }

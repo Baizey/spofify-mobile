@@ -40,6 +40,8 @@ class AccountChannel(
     // Only an interrupted shared visit can return. A pending stop or handoff must win.
     private enum class ReturnMode { PRIVATE, CONTINUE, FOLLOW }
     private var onReturn = ReturnMode.PRIVATE
+    // An unmeasured detached successor is local only until it can make a measured hello.
+    private val awaitingMeasurement get() = online && retainedLocal && onReturn == ReturnMode.CONTINUE
     @Volatile private var localAuthority = true
     private var deviceId = ""
     private var connectionId = ""
@@ -55,6 +57,7 @@ class AccountChannel(
     private var displayedCursor: AccountCursor? = null
     private var exhaustedVisit: Pair<String, Long>? = null
     private var nativeFact: AccountObservation? = null
+    private var reportedFailure: AccountObservation? = null
     private var carriedAudioBinding: AudioBinding? = null
     private var nativeRevision = 0L
     private var execution = 0L
@@ -62,7 +65,7 @@ class AccountChannel(
         var sentAt: Long? = null)
     private val advances = ArrayDeque<AdvanceReport>()
     private val advancing get() = advances.firstOrNull()?.advance
-    private data class ConditionalExecution(val id: String, val cursor: AccountCursor)
+    private data class ConditionalExecution(val id: String, val cursor: AccountCursor, val claimDeadline: Long? = null)
     private var transportCommit: ConditionalExecution? = null
     private val handledExecutions = linkedSetOf<String>()
     private fun nativeAhead() = advancing != null || transportCommit != null
@@ -136,6 +139,7 @@ class AccountChannel(
                     error = "unavailable"
                 }
                 if (advances.firstOrNull()?.sentAt?.let { now - it >= ADVANCE_CONFIRM_MS } == true) socket?.close()
+                if (!desynced && transportCommit?.claimDeadline?.let { now >= it } == true) requestSync()
                 publish()
             }
         }
@@ -299,7 +303,8 @@ class AccountChannel(
             localDecodedElapsedSeconds = displayAudio?.takeIf { it.localRecording != null }?.elapsed?.takeIf(::safeSeconds),
             localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null,
             offlineConfirmed = manual || connectionFailed, localDisplay = display,
-            preparingDownload = (!online || retainedLocal) && display == null && visit != null && engine.preparing(visit))
+            preparingDownload = (!online || retainedLocal) && display == null && visit != null && engine.preparing(visit),
+            failureReportPending = isOwner() && nativeFact.isFailure() && nativeFact !== reportedFailure)
         if (next != v) view.value = next
     }
 
@@ -354,9 +359,13 @@ class AccountChannel(
         if (!local.sameTraversal(confirmed) || !local.cursor.desiredPlaying || local.cursor.occurrence == null) return null
         val sample = engine.sampleCurrent()?.takeIf { it.isPlaying } ?: return null
         val measured = sample.elapsed.takeIf(::safeSeconds)?.let(::secondsMs) ?: local.cursor.positionMs
-        val limit = engine.state.value.current?.duration?.takeIf { it > 0 }?.let(::secondsMs)
         return PlaybackReturn(AccountBasis(sessionId, owner.generation, revision, confirmed.cursor.occurrence),
-            local.cursor.copy(positionMs = limit?.let { minOf(it, measured) } ?: measured))
+            local.cursor.copy(positionMs = sharedPosition(measured)))
+    }
+
+    private fun sharedPosition(position: Long): Long {
+        val limit = engine.state.value.current?.duration?.takeIf { it > 0 }?.let(::secondsMs)
+        return limit?.let { minOf(it, position) } ?: position
     }
 
     fun connect(name: String, deviceId: String, personalGrant: OnlineGrant? = null): Job {
@@ -456,7 +465,7 @@ class AccountChannel(
             replaced || manual -> ReturnMode.PRIVATE
             !online -> onReturn // A failed dial cannot turn a shared visit into a private one.
             stopOrHandoffPending() -> ReturnMode.FOLLOW
-            isOwner() && confirmed.cursor.desiredPlaying -> ReturnMode.CONTINUE
+            (isOwner() || awaitingMeasurement) && confirmed.cursor.desiredPlaying -> ReturnMode.CONTINUE
             else -> ReturnMode.PRIVATE
         }
         discardPlayStart(restore = false)
@@ -563,28 +572,44 @@ class AccountChannel(
         val sameTraversal = local.sameTraversal(next)
         val continuing = local.cursor.desiredPlaying || localFailure == "connection"
         val sameOutput = initial && onReturn == ReturnMode.CONTINUE && localAuthority && !interruptedByStart && sameTraversal &&
-            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId
+            nextSession == sessionId && owner.deviceId == deviceId && nextOwner.deviceId == deviceId && playable(deviceId, roster)
         val sameVisit = local.cursor.sameVisit(next.cursor)
         val rebind = sameOutput && continuing && !generationChanged && next.cursor.desiredPlaying &&
             old.cursor.sameVisit(next.cursor) && sameVisit &&
             (old.cursor.positionMs == next.cursor.positionMs || local.cursor.positionMs == next.cursor.positionMs)
         // The server decides whether an idle output can yield. A different
         // winner is authoritative, even when both devices have the same song.
-        val acceptedCursor = sameOutput && sameVisit && continuing && offer?.cursor == next.cursor
+        val acceptedReturn = sameOutput && offer?.cursor == next.cursor
+        // Expiry checkpoints once and a successful return replaces that paused cursor.
+        val openingRevision = revision + when {
+            generationChanged -> 2L
+            old.cursor != next.cursor -> 1L
+            else -> 0L
+        }
+        val acceptedCursor = acceptedReturn && sameVisit && continuing
+        // The hello was measured before the handshake finished. Publish a newer visit or
+        // stop once, never an elapsed-time tick, local error, or an offline queue edit.
+        val reconcile = acceptedReturn && nextRevision == openingRevision && localFailure.isEmpty() && local.cursor.occurrence != null &&
+            (!sameVisit || local.cursor.desiredPlaying != next.cursor.desiredPlaying)
+        // No measured hello means no reconciliation permit. Keep the pending successor
+        // only over the exact unchanged rebind; the first real sample can return normally.
+        val waitForSample = (sameOutput && offer == null && !sameVisit && continuing || awaitingMeasurement && sameBinding) &&
+            !generationChanged && nextRevision == revision && next == old && playable(deviceId, roster)
         // A buffering or interrupted shared run may lack a measured return cursor. That
         // doesn't make it private or let it ignore a committed handoff during the outage.
         val follow = initial && (onReturn == ReturnMode.FOLLOW || offer != null ||
             onReturn == ReturnMode.CONTINUE && local.sameTraversal(old))
-        if (initial) onReturn = ReturnMode.PRIVATE
         val reattached = rebind || acceptedCursor
         retainedLocal = when {
-            reattached -> false
+            waitForSample -> true
+            reattached || awaitingMeasurement -> false
             follow -> false
             !previouslyOnline -> localAuthority && continuing
             // A new grant on this socket, not the preceding offer, takes over the decoder.
             generationChanged && nextOwner.deviceId == deviceId && playable(deviceId, roster) -> false
             else -> retainedLocal
         }
+        if (!waitForSample) onReturn = ReturnMode.PRIVATE
         val pausedAfterLoss = !reattached && !previouslyOnline && nextOwner.deviceId == deviceId &&
             local.cursor.occurrence != null && sameVisit && !continuing
         if (generationChanged) {
@@ -626,9 +651,14 @@ class AccountChannel(
             // The socket is recovered (including personal updates) but this local visit
             // remains private. Do not replace its queue or report progress to the room.
             publish()
+            if (awaitingMeasurement && engine.sampleCurrent()?.isPlaying == true) socket?.close()
             return
         }
         val own = isOwner()
+        if (own && reconcile) {
+            reconcileOpeningCursor(local.cursor.copy(positionMs = sharedPosition(local.cursor.positionMs)))
+            return
+        }
         if (own && generationChanged && next.cursor.desiredPlaying) {
             // Unlike Play/Jump, recovered Resume has no old-generation command echo.
             // Don't mask this grant's native reports until the terminal receipt arrives.
@@ -677,6 +707,22 @@ class AccountChannel(
         publish()
     }
 
+    /** This transition already ran locally. Fence its observations like a conditional
+     * Next until the owner's canonical snapshot commits it or repairs a rejected claim. */
+    private fun reconcileOpeningCursor(cursor: AccountCursor) {
+        val id = requireNotNull(newCommandId())
+        val basis = AccountBasis(sessionId, owner.generation, revision, confirmed.cursor.occurrence)
+        transportCommit = ConditionalExecution(id, cursor, clock.monotonicMs() + ADVANCE_CONFIRM_MS)
+        nativeRevision = revision
+        nativeCursor = cursor
+        nativeFact = null
+        carriedAudioBinding = engine.sampleCurrent()?.binding
+        if (!send(fields("type" to "reconcileClaim", "id" to id, "basis" to playbackJson.encodeToJsonElement(basis),
+                "cursor" to playbackJson.encodeToJsonElement(cursor)))) return
+        syncLocalMeasurements()
+        publish()
+    }
+
     private fun stopOrHandoffPending() = pending.values.any {
         it.command.action.kind in setOf("pause", "close", "select")
     }
@@ -707,6 +753,7 @@ class AccountChannel(
         if (received != owner) { requestSync(minGeneration = received.generation); return }
         val wasOwner = isOwner()
         devices = roster
+        if (awaitingMeasurement && boundOwner() != deviceId) revokeSharedOutput()
         if (boundOwner() == null) {
             actual?.let { detachedPosition = it.positionMs }
             actual = null
@@ -760,8 +807,9 @@ class AccountChannel(
         retireSettled()
         // An implicit rebind may have preserved a private download. It never inherits
         // shared playback, but a newly committed explicit start must be executable here.
-        if (retainedLocal && boundOwner() == deviceId && delta.cursor?.desiredPlaying == true &&
-            routed?.action?.kind in setOf("play", "resume", "jump")) {
+        if (retainedLocal && boundOwner() == deviceId && delta.cursor != null &&
+            (awaitingMeasurement || delta.cursor.desiredPlaying && routed?.action?.kind in setOf("play", "resume", "jump"))) {
+            onReturn = ReturnMode.PRIVATE
             retainedLocal = false
             engine.resetOutput()
             nativeCursor = old.cursor
@@ -962,6 +1010,14 @@ class AccountChannel(
         publish()
     }
 
+    private fun adoptNativeState() {
+        val p = confirmed.presentation(nativeFact)
+        // An echo confirms the visit, not a successful start. Keep its local refusal
+        // reason through publication and the subsequent lifecycle policy check.
+        engine.adopt(if (nativeFact.isFailure()) p.copy(desiredPlaying = false, error = engine.state.value.error) else p,
+            execute = false)
+    }
+
     private fun execute(old: AccountCursor, delta: AccountDelta, command: AccountCommand?) {
         val next = confirmed.cursor
         val action = command?.action?.kind
@@ -974,7 +1030,7 @@ class AccountChannel(
                 nativeRevision = revision
                 if (advances.isNotEmpty()) sendAdvance()
                 else {
-                    engine.adopt(confirmed.presentation(nativeFact), execute = false)
+                    adoptNativeState()
                     nativeFact?.let { report(it) }
                 }
             }
@@ -991,7 +1047,7 @@ class AccountChannel(
             if (command != null && stale) queueSettlement(command.id, "stale")
             if (advances.isEmpty()) {
                 nativeCursor = next
-                engine.adopt(confirmed.presentation(nativeFact), execute = false)
+                adoptNativeState()
                 nativeFact?.let { report(it) }
             } else sendAdvance()
             return
@@ -1008,11 +1064,7 @@ class AccountChannel(
         }
         if (delta.cursor == null || old == next && action !in setOf("play", "seek", "resume", "pause", "next", "previous", "jump", "close")) {
             nativeRevision = revision
-            if (!nativeAhead()) {
-                val p = confirmed.presentation(nativeFact)
-                engine.adopt(if (nativeFact.isFailure()) p.copy(desiredPlaying = false, error = engine.state.value.error) else p,
-                    execute = false)
-            }
+            if (!nativeAhead()) adoptNativeState()
             return
         }
         // A new transport run supersedes suspended execution of an earlier command.
@@ -1080,10 +1132,14 @@ class AccountChannel(
         if (generation <= witnessedGeneration) return
         val wasOwner = isOwner()
         witnessedGeneration = generation
-        if (wasOwner && !isOwner()) revokeSharedOutput()
+        if (wasOwner && !isOwner() || awaitingMeasurement) revokeSharedOutput()
     }
 
     private fun revokeSharedOutput() {
+        if (awaitingMeasurement) {
+            retainedLocal = false
+            onReturn = ReturnMode.PRIVATE
+        }
         // Losing authority revokes the old shared run, not an already-private visit.
         // Keep the confirmed basis until a usable snapshot, but do not retain this audio on loss.
         localAuthority = false
@@ -1127,6 +1183,7 @@ class AccountChannel(
 
     private fun observed(f: AudioFacts) {
         if (localAuthority && !f.ended) sampleHistory(f)
+        if (awaitingMeasurement && f.isPlaying && !f.ended) socket?.close()
         // A paused offline seek can finish without a queue or clock change.
         // Publish the new decoder even if StateFlow coalesces that equal queue.
         if ((!online || retainedLocal) && localAuthority && !f.ended &&
@@ -1219,7 +1276,10 @@ class AccountChannel(
             advance?.let { put("advance", playbackJson.encodeToJsonElement(it)) }
             if (settlements.isNotEmpty()) put("settlements", playbackJson.encodeToJsonElement(settlements.toList()))
         }
-        if (send(frame)) settlements.clear()
+        if (send(frame)) {
+            settlements.clear()
+            if (!nativeAhead() && fact.isFailure()) reportedFailure = fact
+        }
     }
 
     private fun pulse() {
@@ -1272,6 +1332,7 @@ class AccountChannel(
         }
         if (retainedLocal) {
             retainedLocal = false
+            onReturn = ReturnMode.PRIVATE
             engine.resetOutput()
             localAuthority = isOwner()
             nativeCursor = confirmed.cursor
