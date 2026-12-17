@@ -10,6 +10,7 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -61,7 +62,20 @@ class AccountChannelGoFixtureTest {
             }
             val reference = PlaybackTrackReference(requireNotNull(track))
             if (device != null) {
-                val (mobile, audio) = phone("Fixture Android", device)
+                // The handoff checkpoint depends on how much PCM Rust rendered. Capture
+                // the grant itself: the first observed local view can already include Seek.
+                var handoff: AccountCursor? = null
+                val (mobile, audio) = phone("Fixture Android", device) { socket ->
+                    object : PlaybackConnection by socket {
+                        override val messages = socket.messages.onEach { text ->
+                            if (handoff == null) {
+                                val frame = playbackJson.parseToJsonElement(text).jsonObject
+                                if (frame.kind == "snapshot" && frame.getValue("owner").jsonObject["deviceId"]?.jsonPrimitive?.content == device)
+                                    handoff = playbackJson.decodeFromJsonElement<AccountCursor>(frame.getValue("player").jsonObject.getValue("cursor"))
+                            }
+                        }
+                    }
+                }
                 val following = mobile.await { !it.localOutput && it.snapshot?.selectedDeviceId == externalPeer }
                 assertTrue(mobile.playTrack(reference))
                 val remote = mobile.await { it.isPlaying && it.current?.id == track && it.current?.key?.let(::isPublishedQueueKey) == true }
@@ -71,13 +85,22 @@ class AccountChannelGoFixtureTest {
                 val local = mobile.await { it.snapshot?.selectedDeviceId == device && it.localOutput && it.isPlaying }
                 assertEquals(following.snapshot!!.outputVersion + 1, local.snapshot?.outputVersion)
                 assertEquals(remote.snapshot?.state?.occurrence?.eventId, local.snapshot?.state?.occurrence?.eventId)
-                assertEquals(1, audio.starts)
-                // The paired Rust peer writes this only after checking demotion, Android
-                // Playing, and silence of its own PCM output. Keep reporting until it does.
+                // Rust may issue its reciprocal Seek before this coroutine resumes.
+                // Its marker follows demotion, silent PCM and the committed 5s Seek.
                 val control = Path.of(requireNotNull(System.getenv("CROSS_NATIVE_CONTROL")))
                 withTimeout(8_000) {
                     while (!Files.isRegularFile(control.resolve("cross-rust-asserted"))) delay(25)
                 }
+                val grant = requireNotNull(handoff)
+                val visit = requireNotNull(remote.snapshot?.state?.occurrence)
+                assertEquals(visit.key, grant.key)
+                assertEquals(visit.eventId, grant.occurrence)
+                assertTrue(grant.desiredPlaying)
+                val generation = requireNotNull(local.snapshot).outputVersion
+                assertEquals(listOf(
+                    Start(visit.eventId, generation, grant.positionMs.seconds()),
+                    Start(visit.eventId, generation, 5.0),
+                ), audio.executions)
                 return@runBlocking
             }
             if (expiryCheck) {
@@ -293,11 +316,13 @@ class AccountChannelGoFixtureTest {
     private suspend fun AccountChannel.await(label: String = "expected playback state", predicate: (PlaybackView) -> Boolean): PlaybackView =
         withTimeoutOrNull(10_000) { state.first(predicate) } ?: error("Timed out: $label (${state.value.connection})")
 
+    private data class Start(val visit: String, val generation: Long, val elapsed: Double)
+
     private class FixtureAudio : AudioExecutor {
         override val observations = MutableSharedFlow<AudioObservation>(extraBufferCapacity = 16)
         private var latest = AudioFacts()
-        var starts = 0
-            private set
+        val executions = mutableListOf<Start>()
+        val starts get() = executions.size
         val firstStart = CompletableDeferred<AudioBinding>()
         override fun facts() = latest
         override fun pause() { latest = latest.copy(isPlaying = false) }
@@ -305,7 +330,7 @@ class AccountChannelGoFixtureTest {
         override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
             desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
             if (!isAuthorized()) return AudioResult.REJECTED
-            if (desiredPlaying) starts++
+            if (desiredPlaying) executions += Start(binding.eventId, binding.outputVersion, elapsed)
             latest = AudioFacts(binding, elapsed, duration = track?.duration ?: 0.0, isPlaying = desiredPlaying)
             if (desiredPlaying) firstStart.complete(binding)
             return AudioResult.OK
