@@ -591,9 +591,11 @@ class AccountChannel(
         // stop once, never an elapsed-time tick, local error, or an offline queue edit.
         val reconcile = acceptedReturn && nextRevision == openingRevision && localFailure.isEmpty() && local.cursor.occurrence != null &&
             (!sameVisit || local.cursor.desiredPlaying != next.cursor.desiredPlaying)
-        // No measured hello means no reconciliation permit. Keep the pending successor
-        // only over the exact unchanged rebind; the first real sample can return normally.
-        val waitForSample = (sameOutput && offer == null && !sameVisit && continuing || awaitingMeasurement && sameBinding) &&
+        // No measured hello means no reconciliation permit. Keep the successor (even if
+        // paused while preparing) over the exact unchanged rebind. Only real playback
+        // can trigger another measured hello; the old visit must not start on Pause.
+        val unmeasuredSuccessor = sameOutput && offer == null && !sameVisit && local.cursor.occurrence != null
+        val waitForSample = (unmeasuredSuccessor || awaitingMeasurement && sameBinding) &&
             !generationChanged && nextRevision == revision && next == old && playable(deviceId, roster)
         // A buffering or interrupted shared run may lack a measured return cursor. That
         // doesn't make it private or let it ignore a committed handoff during the outage.
@@ -645,8 +647,19 @@ class AccountChannel(
         val existingVisit = nativeCursor
         val awaitingTransport = transportCommit
         val committedTransport = awaitingTransport?.cursor == next.cursor
-        advances.clear()
         transportCommit = null
+        // The claim snapshot commits the source of the buffered EOF, not the current
+        // decoder. Release that advance on the new revision without replaying its source.
+        val head = advancing
+        if (sameBinding && previouslyOwner && isOwner() && !generationChanged && committedTransport &&
+            awaitingTransport?.claimDeadline != null && head != null && head.fromKey == next.cursor.key &&
+            head.fromOccurrence == next.cursor.occurrence && old.sameTraversal(next)) {
+            nativeRevision = revision
+            sendAdvance()
+            publish()
+            return
+        }
+        advances.clear()
         if (retainedLocal) {
             // The socket is recovered (including personal updates) but this local visit
             // remains private. Do not replace its queue or report progress to the room.
