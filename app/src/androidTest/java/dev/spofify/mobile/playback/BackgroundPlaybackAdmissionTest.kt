@@ -246,7 +246,7 @@ class BackgroundPlaybackAdmissionTest {
 
         val tasks = app.getSystemService(ActivityManager::class.java)
         val id = main { activity.taskId }
-        fun present() = tasks.appTasks.any { it.taskInfo.taskId == id }
+        fun present() = tasks.appTasks.any { it.taskInfo?.taskId == id }
         assertTrue(present())
         start = position()
         shell("input keyevent KEYCODE_APP_SWITCH")
