@@ -45,7 +45,7 @@ internal fun SettingsScreen(
     SettingsPage("Settings") {
         SettingsGroup("Account")
         SettingsLink("Account and server", identity.username, onAccount)
-        SettingsLink("API tokens", null, onTokens)
+        SettingsLink("MCP tokens", null, onTokens)
         SettingsGroup("Playback")
         playbackSetting()
         if (appearanceSetting != null) {
