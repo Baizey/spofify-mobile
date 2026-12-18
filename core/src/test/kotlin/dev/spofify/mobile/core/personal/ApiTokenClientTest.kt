@@ -108,6 +108,25 @@ class ApiTokenClientTest {
         enqueue(json("{}", 403))
         assertTrue(runCatching { client.list() }.isFailure)
         assertEquals(7, requestCount)
+        enqueue(json("{}", 409))
+        assertTrue(runCatching { client.create("test", read, null) }.exceptionOrNull() is TokenLimitReached)
+        assertEquals(8, requestCount)
+    }
+
+    @Test fun returnedGrantMustMatchTheDraftExactlyRegardlessOfPermissionOrder() = fixture { client, _ ->
+        val until = Instant.now().epochSecond + 86400
+        val both = TokenPermission.entries.toSet()
+        val matching = token.replace("[\"write\"]", "[\"write\",\"read\"]").replace("\"expiresAt\":null", "\"expiresAt\":$until")
+        fun issue(metadata: String) = enqueue(json("""{"token":$metadata,"secret":"synthetic-only"}""", 201))
+        issue(matching)
+        assertTrue(client.create("Home 🎵", both, until).secret.isNotEmpty())
+        for (invalid in listOf(matching.replace("\"write\",", ""), matching.replace("$until", "null"),
+            matching.replace("$until", "${until + 1}"), matching.replace("Home", "Away"))) {
+            issue(invalid)
+            val failure = runCatching { client.create("Home 🎵", both, until) }.exceptionOrNull()
+            assertTrue(failure is AuthFailure && failure.kind == AuthFailure.Kind.INVALID_RESPONSE)
+        }
+        assertEquals(6, requestCount)
     }
 
     @Test fun retirementCancelsPendingSecretAndOldClientCannotUseRenewedGrant() = fixture { client, sessions ->

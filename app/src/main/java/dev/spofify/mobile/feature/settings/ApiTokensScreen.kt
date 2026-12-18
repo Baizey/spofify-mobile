@@ -21,6 +21,7 @@ import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.ApiTokenClient
 import dev.spofify.mobile.core.personal.IssuedToken
+import dev.spofify.mobile.core.personal.TokenLimitReached
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.feature.personal.PersonalConfirmSheet
 import java.time.Instant
@@ -31,9 +32,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionRepository, offline: Boolean) {
+internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionRepository) {
+    // Manual offline retires the grant; a player socket interruption alone must not lose a secret.
     val current by sessions.onlineGrant.collectAsState()
-    val grant = current?.takeIf { it.identity == identity && !offline }
+    val grant = current?.takeIf { it.identity == identity }
     if (grant == null) {
         SettingsPage("API tokens") { TokenCaption("Connect to manage API tokens.") }
     } else key(grant) {
@@ -46,7 +48,23 @@ internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionReposit
 private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
     val client = remember { ApiTokenClient(sessions, grant) }
     val scope = rememberCoroutineScope()
+    val formatter = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+        .withZone(ZoneId.systemDefault()) }
+    fun date(seconds: Long) = formatter.format(Instant.ofEpochSecond(seconds))
     var tokens by remember { mutableStateOf<List<ApiToken>?>(null) }
+    val details = remember(tokens) {
+        buildMap {
+            for (group in tokens.orEmpty().groupBy { it.name }.values) {
+                if (group.size == 1) continue
+                for (token in group) {
+                    val suffix = token.id.takeLast(8)
+                    val unique = group.none { it.id != token.id && it.id.endsWith(suffix) }
+                    val id = if (token.id.length > 8 && unique) "…$suffix" else token.id
+                    put(token.id, "Created ${date(token.createdAt)} · ID $id")
+                }
+            }
+        }
+    }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -61,7 +79,9 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            sessions.publishIfCurrent(grant) { error = "Couldn’t load API tokens." }
+            sessions.publishIfCurrent(grant) {
+                error = listOfNotNull(error, "Couldn’t load API tokens.").joinToString(" ")
+            }
         } finally {
             sessions.publishIfCurrent(grant) { busy = false }
         }
@@ -80,9 +100,12 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
                 sessions.publishIfCurrent(grant) { busy = false }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (problem: Exception) {
                 // The server might have committed. Reconcile with a GET, never replay the write.
-                sessions.publishIfCurrent(grant) { error = failure; tokens = null }
+                sessions.publishIfCurrent(grant) {
+                    error = if (problem is TokenLimitReached) "Token limit reached. Revoke an unused or expired token." else failure
+                    tokens = null
+                }
                 load()
             }
         }
@@ -98,7 +121,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
             Button({ creating = true }, Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 enabled = !busy, shape = SpofifySurfaces.control) { Text("Create token") }
             if (items.isEmpty()) TokenCaption("No API tokens")
-            items.forEach { token -> TokenRow(token, !busy) { revoking = token } }
+            items.forEach { token -> TokenRow(token, details[token.id], ::date, !busy) { revoking = token } }
         }
     }
     if (creating) CreateTokenSheet({ creating = false }) { name, permissions, expiry ->
@@ -111,7 +134,8 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         }
     }
     revoking?.let { token ->
-        PersonalConfirmSheet("Revoke “${token.name}”?", "Apps using this token will lose access immediately.", "Revoke",
+        val detail = details[token.id]?.let { "$it\n\n" }.orEmpty()
+        PersonalConfirmSheet("Revoke “${token.name}”?", detail + "Apps using this token will lose access immediately.", "Revoke",
             onDismiss = { revoking = null }) {
             write("Couldn’t confirm revocation.") {
                 client.revoke(token.id)
@@ -125,14 +149,12 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
 }
 
 @Composable
-private fun TokenRow(token: ApiToken, enabled: Boolean, revoke: () -> Unit) {
-    val formatter = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withZone(ZoneId.systemDefault()) }
-    fun date(seconds: Long) = formatter.format(Instant.ofEpochSecond(seconds))
+private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, enabled: Boolean, revoke: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(token.name, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) TokenCaption(detail)
             TokenCaption(token.permissions.joinToString(" · ") { it.replaceFirstChar(Char::uppercase) })
             TokenCaption(when (val expires = token.expiresAt) {
                 null -> "Never expires"
@@ -141,7 +163,9 @@ private fun TokenRow(token: ApiToken, enabled: Boolean, revoke: () -> Unit) {
             TokenCaption(token.lastUsedAt?.let { "Last used ${date(it)}" } ?: "Never used")
         }
         TextButton(revoke, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier.semantics { contentDescription = "Revoke ${token.name}" }) { Text("Revoke") }
+            modifier = Modifier.semantics {
+                contentDescription = listOfNotNull("Revoke ${token.name}", detail).joinToString(", ")
+            }) { Text("Revoke") }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }

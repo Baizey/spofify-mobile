@@ -228,7 +228,7 @@ internal fun MusicRoot(
                     updates = { currentUpdates.value() })
             }
             composable("music-cache") { dev.spofify.mobile.feature.settings.MusicCacheScreen(currentPlayer.value.cache) }
-            composable("api-tokens") { ApiTokensScreen(identity, sessions, offline) }
+            composable("api-tokens") { ApiTokensScreen(identity, sessions) }
             composable("credits") { CreditsScreen { navigation.navigate("font-license") } }
             composable("font-license") { FontLicenseScreen() }
             composable("account") { currentAccount.value() }

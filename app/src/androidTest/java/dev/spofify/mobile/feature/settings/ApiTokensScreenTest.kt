@@ -2,12 +2,14 @@ package dev.spofify.mobile.feature.settings
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
 import dev.spofify.mobile.designsystem.SpofifyTheme
@@ -15,6 +17,7 @@ import dev.spofify.mobile.feature.personal.captureSettledWindow
 import dev.spofify.mobile.playback.MusicStorageStatus
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -42,25 +45,35 @@ class ApiTokensScreenTest {
             }, object : LoginStore {
                 override fun read(): RememberedLogin? = null
                 override fun write(value: RememberedLogin) = Unit
-            }, OkHttpAuthApiFactory(), scope)
+            }, OkHttpAuthApiFactory(), scope, manualOfflineStore = object : ManualOfflineStore {
+                override fun read() = false
+                override fun write(enabled: Boolean) = Unit
+            })
             try {
-                server.enqueue(json("""{"accountId":"fixture","username":"Listener","role":"user","csrfToken":"synthetic"}"""))
+                val summary = """{"accountId":"fixture","username":"Listener","role":"user","csrfToken":"synthetic"}"""
+                server.enqueue(json(summary))
                 sessions.start()
                 val grant = runBlocking { withTimeout(5_000) { sessions.onlineGrant.first { it != null }!! } }
                 val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
                 var detail by mutableStateOf(false)
-                var offline by mutableStateOf(false)
-                val existing = """{"id":"a","name":"Living room","permissions":["read"],"createdAt":1791000000,"expiresAt":2000000000,"lastUsedAt":1792000000}"""
+                val existing = """{"id":"living-00000001","name":"Living room","permissions":["read"],"createdAt":1791000000,"expiresAt":2000000000,"lastUsedAt":1792000000}"""
+                val duplicate = existing.replace("living-00000001", "living-00000002")
                 val created = """{"id":"b","name":"Music assistant","permissions":["write"],"createdAt":1793000000,"expiresAt":null,"lastUsedAt":null}"""
                 server.enqueue(json("""{"tokens":[$existing]}"""))
-                server.enqueue(json("""{"token":$created,"secret":"synthetic-only"}""", 201))
+                server.enqueue(json("""{"token":$created,"secret":"synthetic-only"}""", 201).setBodyDelay(1, TimeUnit.SECONDS))
+                server.enqueue(json(summary)) // HTTP probe after player socket failures during creation
+                server.enqueue(json(summary)) // and while the dialog is open
                 server.enqueue(MockResponse().setResponseCode(204))
+                server.enqueue(json("{}", 409))
+                server.enqueue(json("""{"tokens":[$existing,$duplicate]}"""))
                 compose.setContent {
                     SpofifyTheme {
-                        Surface(Modifier.fillMaxSize()) {
-                            if (detail) ApiTokensScreen(grant.identity, sessions, offline)
-                            else SettingsScreen(grant.identity, storage, modeSetting = {}, onCache = {}, onAccount = {},
-                                onCredits = {}, onTokens = { detail = true })
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                                if (detail) ApiTokensScreen(grant.identity, sessions)
+                                else SettingsScreen(grant.identity, storage, modeSetting = {}, onCache = {}, onAccount = {},
+                                    onCredits = {}, onTokens = { detail = true })
+                            }
                         }
                     }
                 }
@@ -83,14 +96,26 @@ class ApiTokensScreenTest {
                 compose.onNodeWithText("Never").performClick()
                 compose.onNode(hasSetTextAction()).performTextInput("Music assistant")
                 compose.onNodeWithText("Create").performScrollTo().assertIsEnabled().performClick()
+                compose.waitUntil(5_000) { server.requestCount >= 3 }
+                runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
                 waitFor("Token created")
+                runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
                 // No screenshots of the protected dialog, and no clipboard side effects on a developer device.
-                compose.onNodeWithContentDescription("API token").assertIsDisplayed()
-                compose.onNodeWithText("Copy token").assertHasClickAction()
+                val credential = compose.onNodeWithContentDescription("API token").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val copy = compose.onNodeWithText("Copy token").assertHasClickAction()
+                val done = compose.onNodeWithText("Done").assertHasClickAction()
+                val copyBounds = copy.fetchSemanticsNode().boundsInRoot
+                val doneBounds = done.fetchSemanticsNode().boundsInRoot
+                assertTrue(credential.bottom <= copyBounds.top && copyBounds.right <= doneBounds.left)
+                assertEquals(copyBounds.center.y, doneBounds.center.y, 1f)
+                if (InstrumentationRegistry.getArguments().getString("hostedTokenCopy") == "true") {
+                    copy.performClick()
+                    compose.onNodeWithText("Copied").assertIsNotEnabled()
+                }
                 val clip = sensitiveTokenClip("synthetic-only")
                 assertTrue(clip.description.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
                 assertTrue(clip.getItemAt(0).text == "synthetic-only")
-                compose.onNodeWithText("Done").performClick()
+                done.performClick()
                 compose.onNodeWithText("Copy token").assertDoesNotExist()
                 compose.onNodeWithText("Never expires").assertIsDisplayed()
                 compose.onNodeWithText("Never used").assertIsDisplayed()
@@ -98,15 +123,32 @@ class ApiTokensScreenTest {
                 compose.onNodeWithContentDescription("Revoke Music assistant").performClick()
                 save("api-token-revoke")
                 compose.onNodeWithText("Cancel").performClick()
-                assertEquals(3, server.requestCount)
+                assertEquals(5, server.requestCount)
                 compose.onNodeWithContentDescription("Revoke Music assistant").performClick()
                 compose.onNode(hasText("Revoke") and hasAnyAncestor(hasAnyDescendant(hasText("Cancel")))).performClick()
                 compose.waitUntil(5_000) { compose.onAllNodesWithText("Music assistant").fetchSemanticsNodes().isEmpty() }
-                compose.runOnIdle { offline = true }
+                assertEquals(6, server.requestCount)
+                compose.onNodeWithText("Create token").performClick()
+                compose.onNodeWithText("Lifetime").performClick()
+                compose.onNodeWithText("Custom date").performClick()
+                compose.onNodeWithText("Set date").assertIsNotEnabled()
+                save("api-token-date")
+                compose.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Set date")))).performClick()
+                compose.onNode(hasSetTextAction()).performTextInput("At capacity")
+                compose.onNodeWithText("Create").performScrollTo().performClick()
+                waitFor("Token limit reached. Revoke an unused or expired token.")
+                waitFor("Living room")
+                save("api-token-limit")
+                compose.onNodeWithContentDescription("ID …00000002", substring = true).performClick()
+                compose.onNodeWithText("ID …00000002\n\nApps using", substring = true).assertIsDisplayed()
+                save("api-token-duplicate")
+                runBlocking { sessions.setManualOffline(true) }
+                compose.onNodeWithText("Cancel").assertDoesNotExist()
                 compose.onNodeWithText("Living room").assertDoesNotExist()
                 compose.onNodeWithText("Create token").assertDoesNotExist()
                 compose.onNodeWithText("Connect to manage API tokens.").assertIsDisplayed()
-                assertEquals(4, server.requestCount)
+                assertEquals(8, server.requestCount)
+                save("api-token-offline")
             } finally { scope.cancel() }
         }
     }

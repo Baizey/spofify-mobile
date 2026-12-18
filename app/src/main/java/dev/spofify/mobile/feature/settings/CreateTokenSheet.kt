@@ -18,6 +18,7 @@ import dev.spofify.mobile.designsystem.SpofifySheet
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -68,7 +69,7 @@ internal fun CreateTokenSheet(dismiss: () -> Unit, create: (String, Set<TokenPer
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Box {
                 val value = if (lifetime == TokenLifetime.CUSTOM) {
-                    val midnight = requireNotNull(custom).atStartOfDay()
+                    val midnight = requireNotNull(custom).atStartOfDay(ZoneId.systemDefault())
                     DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).format(midnight)
                 } else lifetime.label
                 SettingsLink("Lifetime", value) { expanded = true }

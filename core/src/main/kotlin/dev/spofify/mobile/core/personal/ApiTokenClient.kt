@@ -6,6 +6,7 @@ import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.http.FeatureResponse
 import dev.spofify.mobile.core.http.isTransientReadStatus
 import dev.spofify.mobile.core.json.StrictJsonObject
+import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +46,8 @@ class IssuedToken(val token: ApiToken, val secret: String) {
     override fun toString() = "IssuedToken(redacted)"
 }
 
+class TokenLimitReached : IOException("API token limit reached")
+
 @Serializable private class TokenList(val tokens: List<ApiToken>)
 @Serializable private class CreateToken(val name: String, val permissions: List<String>, val expiresAt: Long?)
 private val path = listOf("api", "me", "tokens")
@@ -83,8 +86,15 @@ class ApiTokenClient(private val sessions: SessionRepository, private val grant:
             require(expiresAt == null || expiresAt > Instant.now().epochSecond)
             val request = CreateToken(name.trim(), TokenPermission.entries.filter { it in permissions }.map { it.wire }, expiresAt)
             val result = sessions.postJson(grant.identity, path, wire.encodeToString(request), requiredGrant = grant)
+            if (result.status == 409) throw TokenLimitReached()
             require(result.status == 201)
-            result.decode<IssuedToken>()
+            val issued = result.decode<IssuedToken>()
+            // Never hand out credentials for a different grant, including a longer lifetime.
+            if (issued.token.name != request.name || issued.token.expiresAt != request.expiresAt ||
+                issued.token.permissions.toSet() != request.permissions.toSet()) {
+                throw AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
+            }
+            issued
         }
 
     suspend fun revoke(id: String) = sessions.withOnlineGrant(grant) {
