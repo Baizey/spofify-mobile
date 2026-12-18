@@ -42,7 +42,7 @@ class SettingsVersionTest {
                 SpofifyTheme {
                     Surface(Modifier.fillMaxSize()) {
                         SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1), storage,
-                            modeSetting = {}, onCache = {}, onAccount = {}, onCredits = { creditsOpened = true })
+                            modeSetting = {}, onCache = {}, onAccount = {}, onCredits = { creditsOpened = true }, onTokens = {})
                     }
                 }
             }

@@ -60,6 +60,7 @@ renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-row
     library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
     playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
     settings-version-normal.png settings-version-large-text.png
+    api-token-create.png api-token-lifetime.png api-token-list.png api-token-revoke.png
     recent-short.png recent-100-top.png recent-100-bottom.png
     history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
     history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png rule-filters.png rule-song-options.png

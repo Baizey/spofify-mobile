@@ -50,6 +50,7 @@ class PersonalReadRecovery(private val monotonicMs: () -> Long = { System.nanoTi
                     currentCoroutineContext().ensureActive()
                     if (!failure.isTransientPersonalRead()) throw failure
                     val wait = when (failure) {
+                        is AuthFailure -> failure.retryAfterMs
                         is HistoryCalendarHttpFailure -> failure.retryAfterMs
                         is RecentHistoryUnavailable -> failure.retryAfterMs
                         is RulePlaylistFailure -> failure.retryAfterMs

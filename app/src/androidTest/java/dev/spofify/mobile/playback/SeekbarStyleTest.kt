@@ -97,7 +97,7 @@ class SeekbarStyleTest {
                         }
                         SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1),
                             storage, modeSetting = {},
-                            onCache = {}, onAccount = {}, onCredits = {}, appearanceSetting = { SeekbarStyleSetting(preferences) })
+                            onCache = {}, onAccount = {}, onCredits = {}, onTokens = {}, appearanceSetting = { SeekbarStyleSetting(preferences) })
                     }
                 }
             }

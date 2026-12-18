@@ -52,6 +52,16 @@ Online playback and search require a working playback sync v3 connection. If you
 use a reverse proxy, it must preserve the configured Host and pass WebSocket
 upgrades. Online search also needs a configured Typesense index on the server.
 
+## API tokens
+
+Open **Settings → API tokens** while online to grant an app access to your
+account. A new token starts with **Read** access for 30 days. Choose **Write**
+only if the app should make changes. A custom date expires at the start of
+that day in your local time zone.
+
+Copy the token before closing the dialog. It won’t be shown again. To change
+permissions or replace a lost token, revoke it and create another.
+
 ## Listening
 
 - Use **Search** to find tracks, albums, and artists in the server's library.

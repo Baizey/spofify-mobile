@@ -18,6 +18,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     maxHeapSize = "256m"
     maxParallelForks = 1
+    inputs.property("tokenFixture", providers.environmentVariable("SPOFIFY_FIXTURE_ORIGIN").orElse(""))
     System.getenv("TMPDIR")?.let { systemProperty("java.io.tmpdir", it) }
     System.getenv("HOME")?.let { systemProperty("user.home", it) }
 }
