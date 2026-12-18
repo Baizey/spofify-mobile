@@ -66,7 +66,8 @@ class BackgroundPlaybackAdmissionTest {
         MockWebServer().use { server ->
             server.dispatcher = origin
             server.start(InetAddress.getByName("127.0.0.1"), 0)
-            val activity = instrumentation.startActivitySync(Intent.makeMainActivity(ComponentName(app, MainActivity::class.java)))
+            val activity = instrumentation.startActivitySync(Intent.makeMainActivity(ComponentName(app, MainActivity::class.java))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             val stopped = CountDownLatch(1)
             val observer = object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityStopped(current: Activity) { if (current === activity) stopped.countDown() }
