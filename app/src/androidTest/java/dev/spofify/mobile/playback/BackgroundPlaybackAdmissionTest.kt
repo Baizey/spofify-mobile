@@ -299,25 +299,19 @@ class BackgroundPlaybackAdmissionTest {
             ui.waitForIdle(750, 5_000)
             root = overview()
         }
-        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList {
-            add(node)
-            for (i in 0 until node.childCount) node.getChild(i)?.let { addAll(nodes(it)) }
-        }
-        val visible = nodes(root)
+        // The disposable Pixel launcher exposes task cards by resource ID. Their
+        // accessibility descriptions need not contain the application label.
+        val cards = root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/task")
+        val card = requireNotNull(cards.firstOrNull { it.isVisibleToUser }) { "No visible Overview task" }
         val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
-        val card = visible.firstOrNull { dismiss in it.actionList &&
-            it.contentDescription.toString().contains("spofify", ignoreCase = true) }
-        if (card != null) {
-            assertTrue("launcher accepted dismissal", card.performAction(dismiss.id))
-        } else {
+        val accepted = card.performAction(dismiss.id)
+        if (!accepted) {
             val bounds = android.graphics.Rect()
-            root.getBoundsInScreen(bounds)
+            card.getBoundsInScreen(bounds)
             val x = bounds.centerX()
             shell("input swipe $x ${bounds.centerY()} $x 10 250")
         }
-        await("task absent after dismissal (card=${card != null})", {
-            diagnostics() + visible.map { it.viewIdResourceName?.substringAfterLast('/') }.distinct()
-        }) { !present() }
+        await("task absent after dismissal (cards=${cards.size}, action=$accepted)", diagnostics) { !present() }
         await("removed activity destroyed", diagnostics) { activity.isDestroyed }
         assertTrue("no rewind", position() >= start)
         advanced(position(), online = true, allowedStalls = recoveryStalls)
