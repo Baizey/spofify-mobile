@@ -72,7 +72,7 @@ class CoverContinuityTest {
             compose.runOnIdle { expanded = true }
             compose.waitUntil(timeoutMillis = 10_000) { reads.get() == 2 }
             assertEquals(Color.GREEN, pixel("player"))
-            assertEquals(0, retainedReads.get())
+            assertEquals(1, retainedReads.get())
             full.complete(image(Color.BLUE))
             compose.waitUntil(timeoutMillis = 10_000) { pixel("player") == Color.BLUE }
         } finally {

@@ -11,17 +11,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.spofify.mobile.core.content.TrackContentFailure
 import dev.spofify.mobile.core.content.TrackWaveform
-import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.feature.library.duration
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal data class SeekFrame(val elapsed: Double, val duration: Double, val ready: Boolean, val waveform: TrackWaveform?,
-    val source: SeekSource, val seekLimit: Double = duration, val downloading: Boolean = false,
-    val waveformUnavailable: Boolean = false) {
-    fun style(preferred: SeekbarStyle) = if (waveformUnavailable) SeekbarStyle.PLAIN else preferred
+    val source: SeekSource, val seekLimit: Double = duration) {
+    fun style(preferred: SeekbarStyle) = if (waveform == null) SeekbarStyle.PLAIN else preferred
     private val savedWaveform get() = (source as? SeekSource.Waveform)?.recording != null
     val axisEnd: Float get() = if (savedWaveform) duration.toFloat() else duration.toFloat().coerceAtLeast(1f)
     fun previewAt(seconds: Float): Float = if (!savedWaveform) seconds else seconds.coerceIn(0f, seekLimit.toFloat())
@@ -33,18 +30,9 @@ internal data class SeekFrame(val elapsed: Double, val duration: Double, val rea
 
 internal data class SeekDrag(val seconds: Float, val source: SeekSource)
 
-private fun TrackContentState.waveformUnavailable(actualSeconds: Double?): Boolean {
-    if (loadingWaveform) return false
-    val product = waveform ?: return retainedWaveformAbsent || waveformFailure == TrackContentFailure.NOT_FOUND
-    if (product.trackId != trackId) return false
-    return when (product.state) {
-        WaveformState.QUEUED, WaveformState.RUNNING -> false
-        WaveformState.READY -> product.bins.isNotEmpty() && actualSeconds != null && actualSeconds.isFinite() && actualSeconds > 0 &&
-            product.durationSeconds?.let { it.isFinite() && it > 0 } == true && product.waveformForDuration(actualSeconds) == null
-        WaveformState.UNAVAILABLE, WaveformState.STALE, WaveformState.UNSUPPORTED, WaveformState.MISSING,
-        WaveformState.ERROR, WaveformState.TIMEOUT, WaveformState.CANCELLED -> true
-    }
-}
+// Rounded catalogue durations must not disqualify a local waveform before the decoder opens.
+internal val PlayerPresentation.waveformDuration: Double?
+    get() = if (view.localOutput) view.localDecodedDurationSeconds ?: view.localDisplay?.duration else duration
 
 internal fun PlayerPresentation.seekFrame(content: TrackContentState, downloaded: TrackWaveform? = null): SeekFrame {
     val preview = downloaded?.takeIf { ready && requiresDownloadedRecording && it.trackId == view.current?.id }
@@ -63,28 +51,16 @@ internal fun PlayerPresentation.seekFrame(content: TrackContentState, downloaded
     }
     val localRecording = displayRecording
     val live = recording == null && localRecording == null
-    // A stream's catalog length can be rounded. Only the exact prepared/retained
-    // decoder can disprove a local product; it doesn't change shared seek bounds.
-    val validationDuration = when {
-        !live -> clock?.duration
-        view.localOutput -> view.localDecodedDurationSeconds ?: view.localDisplay?.duration
-        else -> duration
-    }
-    val liveWaveform = if (live) content.waveformForDuration(validationDuration ?: duration) else null
+    val liveWaveform = if (live) content.waveformForDuration(waveformDuration ?: duration) else null
     val source = when {
         liveWaveform != null -> SeekSource.Waveform(null)
         localRecording != null -> SeekSource.RecordedSlider(localRecording)
         else -> SeekSource.Ordinary
     }
-    val unavailable = content.trackId == view.current?.id && recording == localRecording &&
-        content.waveformUnavailable(validationDuration)
-    return SeekFrame(elapsed, duration, ready, liveWaveform, source,
-        downloading = live && onlineReady && content.loadingWaveform, waveformUnavailable = unavailable)
+    return SeekFrame(elapsed, duration, ready, liveWaveform, source)
 }
 
-// Only an in-flight network read may use a level rail. It never supplies timing or seek authority.
 private const val DisplayBins = 56
-private val downloadRail = List(DisplayBins) { 102 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,7 +105,7 @@ internal fun PlaybackSeek(
                 thumb = { Spacer(Modifier.size(0.dp)) },
                 track = {
                     val bins = remember(waveform) { waveform?.let { displayWaveformBins(it.bins) } }
-                    SeekTrack(style, bins ?: downloadRail.takeIf { state.downloading },
+                    SeekTrack(style, bins,
                         value / state.axisEnd, preview != null, active)
                 })
             Row(Modifier.fillMaxWidth()) {

@@ -121,7 +121,7 @@ class TrackContentClientTest {
 
     @Test fun physicalLyricResponsesPreserveCreditsAndNeverStartAcquisition() = runBlocking { fixture { server, sessions, identity ->
         val api = TrackContentClient(sessions, identity)
-        val sidecar = """{"version":1,"trackId":"one","recordingVersion":"recording","sourceGeneration":"local-v1","state":"timed","provenance":"local_lrc","lines":[{"startMs":0,"text":"Saved lyrics"}],"attribution":{"name":"LRCLIB","url":"https://lrclib.net/","ownership":"provider"},"offlineTransferAllowed":false}"""
+        val sidecar = """{"version":1,"trackId":"one","recordingVersion":"recording","sourceGeneration":"local-v1","state":"timed","provenance":"local_lrc","lines":[{"startMs":0,"text":"Saved lyrics"}],"attribution":{"name":"LRCLIB","url":"https://lrclib.net/","ownership":"provider"},"offlineTransferAllowed":true}"""
         val plain = sidecar.replace("\"state\":\"timed\"", "\"state\":\"plain\"")
             .replace("[{\"startMs\":0,\"text\":\"Saved lyrics\"}]", "[]").dropLast(1) + ",\"plainText\":\"Saved plain lyrics\"}"
         val missing = lyrics("one").replace("source-disabled-v1", "local-v1")
@@ -141,7 +141,7 @@ class TrackContentClientTest {
             assertEquals(expected, result.state)
             if (expected in setOf(LyricsState.TIMED, LyricsState.PLAIN)) {
                 assertEquals("LRCLIB", result.attribution?.name)
-                assertFalse(result.offlineTransferAllowed)
+                assertTrue(result.offlineTransferAllowed)
             }
             if (expected == LyricsState.PLAIN) assertEquals("Saved plain lyrics", result.plainText)
             val request = server.takeRequest(2, TimeUnit.SECONDS)!!

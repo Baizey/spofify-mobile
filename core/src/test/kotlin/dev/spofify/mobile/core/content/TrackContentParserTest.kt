@@ -151,7 +151,7 @@ class TrackContentParserTest {
         assertFalse(timed.withinDuration(1999))
         assertTrue(timed.withinDuration(2000))
         assertFalse(timed.withinDuration(0))
-        assertFalse(timed.offlineTransferAllowed)
+        assertTrue(timed.offlineTransferAllowed)
     }
 
     @Test fun plainTextNeverInventsTimingAndMissingDoesNotBecomeInstrumental() {
@@ -188,8 +188,9 @@ class TrackContentParserTest {
             LYRICS.replace(LINES, "[]"),
             LYRICS.replace(LINES, List(2049) { "{\"startMs\":0,\"text\":\"x\"}" }.joinToString(",", "[", "]")),
             LYRICS.replace(LINES, List(17) { "{\"startMs\":0,\"text\":\"${"x".repeat(4096)}\"}" }.joinToString(",", "[", "]")),
-            LYRICS.replace("\"offlineTransferAllowed\":false", "\"offlineTransferAllowed\":true"),
-            LYRICS.replace("\"offlineTransferAllowed\":false,", ""),
+            LYRICS.replace("\"offlineTransferAllowed\":true", "\"offlineTransferAllowed\":false"),
+            LYRICS.replace("\"offlineTransferAllowed\":true,", ""),
+            MISSING.replace("\"offlineTransferAllowed\":false", "\"offlineTransferAllowed\":true"),
             LYRICS.replace("\"lines\":$LINES", "\"lines\":null"),
         )
         invalid.forEach { body -> rejected { lyrics(body) } }
@@ -247,7 +248,7 @@ class TrackContentParserTest {
     companion object {
         private const val WAVEFORM = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"source-a","algorithmVersion":"energy-u8-v1","productVersion":"product-a","frames":4,"sampleRate":48000,"channels":2,"durationSeconds":0.00008333333333333333,"bins":[0,128,255,64]}"""
         private const val LINES = """[{"startMs":100,"text":"First"},{"startMs":1000,"text":"Equal"},{"startMs":1000,"text":""},{"startMs":2000,"text":"Last"}]"""
-        private const val LYRICS = """{"version":1,"trackId":"one","recordingVersion":"recording-a","sourceGeneration":"local-v1","state":"timed","offlineTransferAllowed":false,"lines":$LINES,"provenance":"local_lrc","attribution":{"name":"Library text","ownership":"library"}}"""
+        private const val LYRICS = """{"version":1,"trackId":"one","recordingVersion":"recording-a","sourceGeneration":"local-v1","state":"timed","offlineTransferAllowed":true,"lines":$LINES,"provenance":"local_lrc","attribution":{"name":"Library text","ownership":"library"}}"""
         private const val MISSING = """{"version":1,"trackId":"one","recordingVersion":"recording-a","sourceGeneration":"source-disabled-v1","state":"unavailable","offlineTransferAllowed":false,"lines":[],"reason":"source_not_configured"}"""
     }
 }

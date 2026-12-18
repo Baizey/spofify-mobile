@@ -5,6 +5,8 @@ import dev.spofify.mobile.core.content.LyricLine
 import dev.spofify.mobile.core.content.LyricReason
 import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackContentException
+import dev.spofify.mobile.core.content.PlayerResource
+import dev.spofify.mobile.core.content.TrackContentDownload
 import dev.spofify.mobile.core.content.TrackLyrics
 import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.library.AlbumArtist
@@ -40,6 +42,31 @@ class LocalMusicCatalogTest {
     private var available = emptySet<String>()
     private fun open(owner: AccountIdentity = identity) = LocalMusicCatalog(folder.root, owner, { available },
         Clock.fixed(Instant.parse("2025-03-01T00:00:00Z"), ZoneOffset.UTC))
+
+    @Test fun playerMetadataIsIndependentBoundedByOwnerAndCannotDowngradeOnLateWrites() = runBlocking {
+        val catalog = open()
+        val start = """{"version":1,"trackId":"one","recordingVersion":"r","sourceGeneration":"s","offlineTransferAllowed":true,"attribution":{"name":"Library","ownership":"library"},"""
+        val plain = start + """"state":"plain","plainText":"First","lines":[]}"""
+        val timed = start + """"state":"timed","lines":[{"startMs":100,"text":"First"}]}"""
+        val wave = """{"version":1,"trackId":"one","state":"ready","sourceGeneration":"source","algorithmVersion":"energy-u8-v1","productVersion":"product","frames":2,"sampleRate":2,"channels":1,"durationSeconds":1,"bins":[20,0]}"""
+        fun lyrics(value: String) = TrackContentDownload("one", PlayerResource.LYRICS, value.toByteArray())
+        catalog.rememberPlayer(lyrics(plain)) { it(); true }
+        assertEquals("First", open().savedLyrics("one")?.plainText)
+        assertNull(open().savedWaveform("one"))
+        failure<CancellationException> { catalog.rememberPlayer(lyrics(timed)) { false } }
+        assertEquals(LyricsState.PLAIN, open().savedLyrics("one")?.state)
+        catalog.rememberPlayer(lyrics(timed)) { it(); true }
+        catalog.rememberPlayer(lyrics(plain)) { it(); true }
+        catalog.rememberPlayer(TrackContentDownload("one", PlayerResource.WAVEFORM, wave.toByteArray())) { it(); true }
+        assertEquals(LyricsState.TIMED, open().savedLyrics("one")?.state)
+        assertEquals(listOf(20, 0), open().savedWaveform("one")?.bins)
+        assertNull(open(identity.copy(accountId = "other")).savedLyrics("one"))
+        assertNull(open(identity.copy(origin = "https://two.example")).savedWaveform("one"))
+        assertNull(open().savedLyrics("two"))
+        folder.root.walk().single { it.isFile && it.parentFile.name == "lyrics" }.writeText("invalid")
+        assertNull(open().savedLyrics("one"))
+        assertEquals(WaveformState.READY, open().savedWaveform("one")?.state)
+    }
 
     @Test fun discoveryUsesOnlyLocalCanonicalMembershipAndKeepsNameOnlyCredits() = runBlocking {
         val catalog = open()

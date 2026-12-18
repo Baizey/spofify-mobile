@@ -72,7 +72,8 @@ revoke it and create another.
 - Create and edit manual playlists and see recently played tracks in **History**.
 - Manage the queue, control playback on another connected device signed in to
   the same account, or transfer playback with **Playback devices**.
-- Open the player for waveforms and lyrics when available. Local playback
+- The player uses saved artwork, waveforms and lyrics first. While online, it fills gaps
+  and looks for timed lyrics when only plain text is saved. Local playback
   supports Android media controls and **Settings → Crossfade**.
 
 ### Offline listening
@@ -87,7 +88,7 @@ with Offline mode off, the app reconnects in the background.
 
 Offline mode plays only saved or cached audio. Only fully downloaded playlists
 appear in **Playlists**, and you can't edit them offline. Waveforms and lyrics
-are available when saved with the audio. **History** shows a cached snapshot;
+are available when previously saved. **History** shows a cached snapshot;
 offline plays aren't recorded or synced. **Settings → Music storage** lets you
 clear the automatic cache without removing saved playlists.
 

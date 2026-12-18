@@ -93,11 +93,6 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         }) }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    fun hasRetainedContent(id: String, recording: MusicRecording, downloadOnly: Boolean): Boolean =
-        sessions.isCurrent(identity) && storage.ready.value?.songs?.value?.any {
-            it.key == SongKey(owner, id) && it.contentRecording == recording && (!downloadOnly || it.offline)
-        } == true
-
     suspend fun readRetainedContent(id: String, recording: MusicRecording, downloadOnly: Boolean, current: () -> Boolean): RetainedTrackContent? =
         withContext(Dispatchers.IO) {
             storage.ready.value?.retainedContent(SongKey(owner, id), recording, downloadOnly) {
@@ -210,7 +205,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
         scope.launch {
             sessions.onlineGrant.map { grant -> grant?.takeIf { it.identity == identity } }
                 .distinctUntilChanged().collect { grant ->
-                    mutableSources.value = if (grant == null) localSources else onlineMusicSources(sessions, grant, catalog, personal)
+                    mutableSources.value = if (grant == null) localSources else onlineMusicSources(sessions, grant, catalog, personal, scope)
                 }
         }
         scope.launch {

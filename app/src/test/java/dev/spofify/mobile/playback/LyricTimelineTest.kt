@@ -84,7 +84,7 @@ class LyricTimelineTest {
         assertNull(seek.secondsIfCurrent(player, null))
     }
 
-    @Test fun plainFallbackRequiresASettledCurrentResultAndNeverInspectsEnergy() {
+    @Test fun plainSeekWorksBeforeDuringAndAfterAMissAndSwitchesOnlyForMatchingData() {
         val player = playback(reported = false)
         val wave = TrackWaveform(first.id, WaveformState.READY, "wave", "product", "energy-u8-v1",
             durationSeconds = 42.0, bins = List(2048) { 0 })
@@ -92,24 +92,15 @@ class LyricTimelineTest {
         val preferred = SeekbarStyle.CAPSULE_BARS
         fun style(content: TrackContentState) = player.seekFrame(content).style(preferred)
         for (state in WaveformState.entries) {
-            val content = blank.copy(waveform = if (state == WaveformState.READY) wave else wave.copy(state = state, bins = emptyList()))
-            val pendingOrReady = state in setOf(WaveformState.READY, WaveformState.QUEUED, WaveformState.RUNNING)
-            assertEquals(state.name, if (pendingOrReady) preferred else SeekbarStyle.PLAIN, style(content))
-            assertEquals(preferred, style(content.copy(loadingWaveform = true)))
+            val content = blank.copy(waveform = wave.copy(state = state))
+            assertEquals(state.name, if (state == WaveformState.READY) preferred else SeekbarStyle.PLAIN, style(content))
             assertEquals(SeekbarStyle.PLAIN, player.seekFrame(content).style(SeekbarStyle.PLAIN))
         }
-        val ready = blank.copy(waveform = wave)
-        assertSame(wave, player.seekFrame(ready).waveform)
-        assertEquals(preferred, style(blank))
-        assertEquals(preferred, style(blank.copy(waveformFailure = TrackContentFailure.UNAVAILABLE)))
-        assertEquals(preferred, style(blank.copy(waveformFailure = TrackContentFailure.INVALID_RESPONSE)))
-        assertEquals(SeekbarStyle.PLAIN, style(blank.copy(waveformFailure = TrackContentFailure.NOT_FOUND)))
-        assertEquals(preferred, style(ready.copy(waveform = wave.copy(bins = emptyList()))))
-        assertEquals(preferred, style(ready.copy(waveform = wave.copy(durationSeconds = null))))
-        assertEquals(preferred, playback(duration = 0.0, reported = false).seekFrame(ready).style(preferred))
-        assertEquals(preferred, style(ready.copy(waveform = wave.copy(durationSeconds = 42.25))))
-        assertEquals(SeekbarStyle.PLAIN, style(ready.copy(waveform = wave.copy(durationSeconds = 42.251))))
-        assertEquals(preferred, style(ready.copy(waveform = wave.copy(trackId = "other", state = WaveformState.MISSING))))
+        assertEquals(SeekbarStyle.PLAIN, style(blank))
+        assertEquals(SeekbarStyle.PLAIN, style(blank.copy(loadingWaveform = true)))
+        for (failure in TrackContentFailure.entries) assertEquals(SeekbarStyle.PLAIN, style(blank.copy(waveformFailure = failure)))
+        assertEquals(preferred, style(blank.copy(waveform = wave.copy(durationSeconds = 42.25))))
+        assertEquals(SeekbarStyle.PLAIN, style(blank.copy(waveform = wave.copy(durationSeconds = 42.251))))
     }
 
     @Test fun localStreamUsesItsDecoderForWaveformValidationNotRoundedCatalogMetadata() {
@@ -120,11 +111,10 @@ class LyricTimelineTest {
         assertEquals(42.0, stream.duration, 0.0)
         val matching = stream.seekFrame(content)
         assertSame(product, matching.waveform)
-        assertFalse(matching.waveformUnavailable)
         assertEquals(SeekSource.Waveform(null), matching.source)
-        assertTrue(stream.seekFrame(content.copy(waveform = product.copy(durationSeconds = 42.0))).waveformUnavailable)
+        assertNull(stream.seekFrame(content.copy(waveform = product.copy(durationSeconds = 42.0))).waveform)
         val unknown = stream.copy(view = stream.view.copy(localDecodedDurationSeconds = null))
-        assertFalse(unknown.seekFrame(content).waveformUnavailable)
+        assertNull(unknown.seekFrame(content).waveform)
         val held = unknown.copy(view = unknown.view.copy(localDisplay = LocalMediaDisplay(null, 42.5, 1.0)))
         assertSame(product, held.seekFrame(content).waveform)
     }
@@ -139,7 +129,6 @@ class LyricTimelineTest {
         val frame = preparing.seekFrame(empty, wave)
         assertSame(wave, frame.waveform)
         assertEquals(SeekSource.Ordinary, frame.source)
-        assertFalse(frame.downloading)
         assertNull(preparing.seekFrame(empty, wave.copy(trackId = "other")).waveform)
         assertNull(preparing.seekFrame(empty, wave.copy(durationSeconds = 200.0)).waveform)
         val noDuration = playback(duration = 0.0, local = true, reported = false)
@@ -155,13 +144,8 @@ class LyricTimelineTest {
         val installed = empty.copy(recording = recording)
         val ready = prepared.seekFrame(installed, wave)
         assertSame(wave, ready.waveform)
-        val absent = installed.copy(retainedWaveformAbsent = true)
-        assertTrue(prepared.seekFrame(absent).waveformUnavailable)
-        assertFalse(prepared.seekFrame(installed).waveformUnavailable)
-        assertFalse(prepared.seekFrame(absent.copy(loadingWaveform = true)).waveformUnavailable)
-        assertFalse(prepared.seekFrame(absent.copy(recording = recording.copy(instance = "old"))).waveformUnavailable)
-        assertFalse(prepared.seekFrame(absent, wave).waveformUnavailable)
-        assertTrue(prepared.seekFrame(installed.copy(waveform = wave.copy(durationSeconds = 200.0))).waveformUnavailable)
+        assertNull(prepared.seekFrame(installed).waveform)
+        assertNull(prepared.seekFrame(installed.copy(waveform = wave.copy(durationSeconds = 200.0))).waveform)
         assertEquals(SeekSource.Waveform(recording), ready.source)
         assertEquals(2.0, ready.elapsed, 0.0)
         assertNull(prepared.seekFrame(installed.copy(recording = recording.copy(instance = "replaced")), wave).waveform)
@@ -189,7 +173,9 @@ class LyricTimelineTest {
         assertSame(wave, pending.seekFrame(content).waveform)
         assertEquals(1500L, pending.savedLyricClock(saved)?.elapsedMs)
         assertEquals(saved, pending.playingCover.recording)
-        assertFalse(pending.allowsLiveTrackContent)
+        assertTrue(pending.allowsLiveTrackContent)
+        assertFalse(pending.copy(view = pending.view.copy(offline = true)).allowsLiveTrackContent)
+        assertFalse(pending.copy(view = pending.view.copy(isolatedOutput = true)).allowsLiveTrackContent)
         assertNull(LyricSeek(visit, "track", 7, lyrics, 0).secondsIfCurrent(pending, content))
         val stream = pending.copy(view = pending.view.copy(localDisplay = LocalMediaDisplay(null, 42.0, 1.5)))
         assertTrue(stream.allowsLiveTrackContent)

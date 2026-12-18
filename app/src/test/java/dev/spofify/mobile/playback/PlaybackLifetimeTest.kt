@@ -457,7 +457,7 @@ class PlaybackLifetimeTest {
         }
     }
 
-    @Test fun musicCacheRequiresLiveSelectedPlaybackAndYieldsToNativeLoading() {
+    @Test fun musicCacheRunsAlongsideStreamingButYieldsToBuffering() {
         val local = view(local = true)
         val binding = AudioBinding("instruction", 1, "visit", "track")
         val facts = AudioFacts(binding = binding, isPlaying = true)
@@ -468,7 +468,7 @@ class PlaybackLifetimeTest {
         assertTrue(local.readyForMusicCache(facts.copy(binding = binding.copy(outputVersion = 0)), true))
         for (stale in listOf(binding.copy(eventId = "old"), binding.copy(trackId = "other")))
             assertFalse(local.readyForMusicCache(facts.copy(binding = stale), true))
-        assertFalse(local.readyForMusicCache(facts.copy(isLoading = true), true))
+        assertTrue(local.readyForMusicCache(facts.copy(isLoading = true), true))
         assertFalse(local.readyForMusicCache(facts.copy(isBuffering = true), true))
         assertFalse(local.readyForMusicCache(facts.copy(isPlaying = false), true))
         assertFalse(local.copy(offline = true, connection = PlaybackConnectionState.DISCONNECTED).readyForMusicCache(facts, true))

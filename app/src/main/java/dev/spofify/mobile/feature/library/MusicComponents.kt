@@ -55,7 +55,7 @@ internal sealed interface TrackCoverPreference {
 
 internal data class CoverRequest(val kind: MusicKind, val id: String, val recording: MusicRecording? = null,
     val downloadOnly: Boolean = false) {
-    val memoryKey get() = recording?.let { "retained:${it.instance}:$downloadOnly" } ?: "${kind.name}:$id"
+    val memoryKey get() = recording?.let { "retained:${it.instance}:$downloadOnly" } ?: "${kind.name}:$id:$downloadOnly"
 
     suspend fun bytes(catalogue: suspend (MusicKind, String) -> ByteArray?,
         retained: suspend (String, MusicRecording, Boolean) -> ByteArray?): ByteArray =
@@ -70,29 +70,26 @@ internal data class CoverPlan(val primary: CoverRequest?, val fallback: CoverReq
 internal val LocalRetainedTrackCovers = compositionLocalOf<Map<String, StoredSong>> { emptyMap() }
 
 internal fun coverPlan(kind: MusicKind, id: String, song: StoredSong?, preference: TrackCoverPreference?): CoverPlan {
-    val catalogue = CoverRequest(kind, id)
-    if (kind != MusicKind.TRACK || preference == null) return CoverPlan(catalogue)
-    val retained = song?.contentRecording?.takeIf { !preference.downloadOnly || song.offline }
-    return when (preference) {
-        is TrackCoverPreference.Installed -> when (val recording = preference.recording) {
-            null -> CoverPlan(catalogue) // Remote or unversioned audio keeps its catalogue art.
-            retained -> CoverPlan(CoverRequest(kind, id, recording, preference.downloadOnly))
-            else -> CoverPlan(null) // Never decorate a known recording with another blob's cover.
-        }
-        is TrackCoverPreference.Retained -> if (retained == null) CoverPlan(catalogue)
-            else CoverPlan(CoverRequest(kind, id, retained, preference.downloadOnly), fallback = catalogue)
-    }
+    val downloadOnly = preference?.downloadOnly == true
+    val catalogue = CoverRequest(kind, id, downloadOnly = downloadOnly)
+    if (kind != MusicKind.TRACK) return CoverPlan(catalogue)
+    val installed = (preference as? TrackCoverPreference.Installed)?.recording
+    val retained = song?.contentRecording?.takeIf {
+        (!downloadOnly || song.offline) && (installed == null || it == installed)
+    } ?: return CoverPlan(catalogue)
+    return CoverPlan(CoverRequest(kind, id, retained, downloadOnly), fallback = catalogue)
 }
 
 /** A loader belongs to one account graph. No cookie headers or disk cache in presentation. */
 internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false,
+    offlineArtwork: suspend (MusicKind, String) -> ByteArray? = { _, _ -> null },
     retained: suspend (String, MusicRecording, Boolean) -> ByteArray? = { _, _, _ -> null }): ImageLoader =
     ImageLoader.Builder(context).diskCache(null).components {
         add(object : Fetcher.Factory<CoverRequest> {
             override fun create(data: CoverRequest, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
-                val bytes = data.bytes(api::artwork, retained)
+                val bytes = data.bytes(if (data.downloadOnly) offlineArtwork else api::artwork, retained)
                 SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null,
-                    if (data.recording != null || local) DataSource.DISK else DataSource.NETWORK)
+                    if (data.recording != null || local || data.downloadOnly) DataSource.DISK else DataSource.NETWORK)
             }
         })
     }.build()
@@ -108,7 +105,7 @@ internal fun MusicArtwork(
     cover: TrackCoverPreference? = null,
 ) {
     val context = LocalContext.current
-    val song = if (cover != null && kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id] else null
+    val song = if (kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id] else null
     val plan = coverPlan(kind, id, song, cover)
     var visible by remember(kind, id, loader) { mutableStateOf<CoverRequest?>(null) }
     var data by remember(plan, loader) { mutableStateOf(plan.initialRequest(visible)) }

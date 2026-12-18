@@ -171,9 +171,8 @@ internal data class PlayerPresentation(val view: PlaybackView, private val local
         return if (sharedCap == null) decoded else minOf(decoded, sharedCap)
     }
 
-    /** Unversioned live content must never annotate verified audio from a different blob. */
-    val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending &&
-        displayRecording == null && (!view.localOutput || view.localContentReady || view.localDisplay != null)
+    /** The audio transport does not determine whether metadata can be upgraded. */
+    val allowsLiveTrackContent get() = onlineReady && !view.isolatedOutput && !view.transferPending
 
     /** Server content tied to a shared visit must not follow a retained private output. */
     fun sharedTrackSelection(): PlayerTrackSelection? {

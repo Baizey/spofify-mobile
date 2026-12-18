@@ -45,7 +45,7 @@ class OfflineBundleContentTest {
         assertEquals(LyricsState.TIMED, good.lyrics!!.state)
         assertTrue(good.lyrics.offlineTransferAllowed)
         assertArrayEquals(Base64.getDecoder().decode(png), good.artwork)
-        assertFalse(TrackContentParser.lyrics(lyrics(transfer = false).toByteArray(), "one").offlineTransferAllowed)
+        assertTrue(TrackContentParser.lyrics(lyrics().toByteArray(), "one").offlineTransferAllowed)
 
         val rejected = bundle(content = """{"waveform":${waveform.replace("[0,255]", "[0]")},"lyrics":${lyrics(transfer = false)},"artwork":$artwork}""").content.display
         assertNull(rejected.waveform)
