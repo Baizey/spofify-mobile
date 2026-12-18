@@ -193,22 +193,41 @@ class BackgroundPlaybackAdmissionTest {
         val token = activeToken()
         val player = main { requireNotNull(app.playback.current).audio.player }
         // HTTP range requests can resume independently of the installed Media3 item.
-        val interruptions = AtomicInteger()
+        // recheckSourceMode installs a fresh HTTP reader at the current position on return.
+        // Allow one bounded rebuffer there, but no Pause, lost progress or second start.
         val listener = object : Player.Listener {
+            var paused = false
+            var maxJump = 0L
+            var stalls = 0
+            var stallMs = 0L
+            private var stoppedAt = 0L
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) paused = true
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) interruptions.incrementAndGet()
+                if (!isPlaying) {
+                    stalls++
+                    stoppedAt = SystemClock.elapsedRealtime()
+                } else if (stoppedAt != 0L) {
+                    stallMs += SystemClock.elapsedRealtime() - stoppedAt
+                    stoppedAt = 0L
+                }
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                interruptions.incrementAndGet()
+                maxJump = maxOf(maxJump, kotlin.math.abs(newPosition.positionMs - oldPosition.positionMs))
             }
         }
         main { player.addListener(listener) }
         fun position() = main { requireNotNull(app.playback.current).audio.player.currentPosition }
-        fun advanced(start: Long, online: Boolean) {
+        fun advanced(start: Long, online: Boolean, allowedStalls: Int = 0) {
             SystemClock.sleep(2_500)
             main {
                 val phone = requireNotNull(app.playback.current)
                 val view = requireNotNull(phone.view)
+                assertFalse("unexpected pause", listener.paused)
+                assertTrue("position jumped by ${listener.maxJump} ms", listener.maxJump <= 250)
+                assertTrue("stalls=${listener.stalls} duration=${listener.stallMs} ms",
+                    listener.stalls <= allowedStalls && listener.stallMs <= 700)
                 assertSame(player, phone.audio.player)
                 assertTrue(player.isPlaying && isMediaForeground())
                 assertTrue("audio advanced", phone.audio.player.currentPosition >= start + 1_800)
@@ -227,7 +246,6 @@ class BackgroundPlaybackAdmissionTest {
             }
             assertEquals(token, activeToken())
             assertEquals(if (online) 2 else 1, origin.bindings())
-            assertEquals("no pause, buffering or seek", 0, interruptions.get())
             assertEquals(1, origin.play.get())
         }
 
@@ -255,7 +273,8 @@ class BackgroundPlaybackAdmissionTest {
                 origin.refreshes.get() > refreshes
         }
         assertTrue("no rewind", position() >= start)
-        advanced(position(), online = true)
+        advanced(position(), online = true, allowedStalls = 1)
+        val recoveryStalls = main { listener.stalls }
 
         val tasks = app.getSystemService(ActivityManager::class.java)
         val id = main { activity.taskId }
@@ -269,7 +288,7 @@ class BackgroundPlaybackAdmissionTest {
         shell("input swipe $x ${display.heightPixels / 2} $x 10 250")
         await("launcher removed the playing task", diagnostics) { activity.isDestroyed && !present() }
         assertTrue("no rewind", position() >= start)
-        advanced(position(), online = true)
+        advanced(position(), online = true, allowedStalls = recoveryStalls)
         main { player.removeListener(listener) }
         origin.pause()
         await("removed task releases idle service and socket", diagnostics) {
@@ -277,6 +296,8 @@ class BackgroundPlaybackAdmissionTest {
                 !isMediaForeground() && origin.bound.get() == null
         }
         instrumentation.sendStatus(2, Bundle().apply {
+            putLong("recovery_stall_ms", listener.stallMs)
+            putLong("max_position_jump_ms", listener.maxJump)
             putString("hosted_transitions", "deep-idle-network-rebind-recents-single-session")
         })
     }
