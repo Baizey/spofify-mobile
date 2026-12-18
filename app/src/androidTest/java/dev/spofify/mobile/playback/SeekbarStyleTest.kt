@@ -81,11 +81,13 @@ class SeekbarStyleTest {
         val content = mutableStateOf(readyContent)
         val calls = mutableListOf<Double>()
         val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
+        var playedInk = 0
         var focusInk = 0
         lateinit var inputMode: InputModeManager
         compose.setContent {
             SpofifyTheme {
                 val style by preferences.style.collectAsStateWithLifecycle()
+                playedInk = MaterialTheme.colorScheme.primary.toArgb()
                 focusInk = MaterialTheme.colorScheme.tertiary.toArgb()
                 inputMode = LocalInputModeManager.current
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -107,6 +109,11 @@ class SeekbarStyleTest {
         assertEquals(48.dp, bounds.bottom - bounds.top)
         assertTrue(bounds.right - bounds.left in (screenWidth - 40).dp..screenWidth.dp)
         val position = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0:45 of 1:40")
+        // Only a thumb can extend the played color 3 dp past the 45% progress boundary.
+        fun Bitmap.hasThumb(ink: Int): Boolean {
+            val x = (width * .45f + 3 * activity.resources.displayMetrics.density).toInt()
+            return getPixel(x, height / 2) == ink
+        }
         val setting = compose.onNodeWithText("Seekbar style")
         val labels = listOf("Plain", "Capsule bars", "Ribbon", "Threaded ribbon", "Intensity", "Sparse peaks")
         fun option(label: String) = hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
@@ -128,6 +135,7 @@ class SeekbarStyleTest {
                 assertEquals(bounds, seek.getUnclippedBoundsInRoot())
                 assertEquals(style, SeekbarPreferences(activity).style.value)
                 val image = seek.captureToImage().asAndroidBitmap()
+                assertEquals(label, style == SeekbarStyle.PLAIN, image.hasThumb(playedInk))
                 assertTrue("$label must render differently", rendered.add(image.fingerprint()))
                 save("seekbar-$index-${screenWidth}dp.png", image)
             }
@@ -139,6 +147,7 @@ class SeekbarStyleTest {
                 seek.assertContentDescriptionEquals("Playback position").assert(position)
                 assertEquals(bounds, seek.getUnclippedBoundsInRoot())
                 val image = seek.captureToImage().asAndroidBitmap()
+                assertEquals(style.label, style == SeekbarStyle.PLAIN, image.hasThumb(playedInk))
                 assertTrue("$style lost its form during download", waiting.add(image.fingerprint()))
                 if (style == SeekbarStyle.PLAIN) assertEquals(rendered.first(), image.fingerprint())
                 save("seekbar-loading-$index-${screenWidth}dp.png", image)
@@ -148,6 +157,7 @@ class SeekbarStyleTest {
                 content.value = content.value.copy(recording = MusicRecording("digest", "instance"))
             }
             val local = seek.captureToImage().asAndroidBitmap()
+            assertFalse(local.hasThumb(playedInk))
             assertFalse("A local read showed a download placeholder", local.fingerprint() in waiting)
             save("seekbar-local-${screenWidth}dp.png", local)
             compose.runOnIdle {
@@ -205,7 +215,7 @@ class SeekbarStyleTest {
             compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
             seek.requestFocus().assertIsFocused()
             val focused = seek.captureToImage().asAndroidBitmap()
-            assertEquals(focusInk, focused.getPixel((focused.width * .45f).toInt(), focused.height / 2))
+            assertFalse(focused.hasThumb(focusInk))
             val left = focused.width / 6
             assertTrue("focus colors the played envelope", (0 until focused.height).any { focused.getPixel(left, it) == focusInk })
             save("seekbar-focus-${screenWidth}dp.png", focused)

@@ -20,13 +20,18 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 
-private fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, inset: Float) {
+private fun DrawScope.drawPlainSeekRail(cursor: Float, played: Color, unplayed: Color, background: Color, seeking: Boolean) {
+    val inset = min(7.dp.toPx(), size.width / 2f)
     val right = size.width - inset
     val split = cursor.coerceIn(inset, right)
     val y = size.height / 2f
     val thickness = 3.dp.toPx()
     drawLine(unplayed, Offset(inset, y), Offset(right, y), strokeWidth = thickness)
     drawLine(played, Offset(inset, y), Offset(split, y), strokeWidth = thickness)
+    val thumb = Offset(split, y)
+    val radius = if (seeking) 8.dp.toPx() else 7.dp.toPx()
+    drawCircle(background, radius + 1.5.dp.toPx(), thumb)
+    drawCircle(played, radius, thumb)
 }
 
 @Composable
@@ -63,10 +68,8 @@ internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float
 
         onDrawBehind {
             val cursor = size.width * currentProgress.value
-            val inset = min(7.dp.toPx(), size.width / 2f)
-            // A pending recording has a position, but no shape yet.
             when (form) {
-                SeekbarStyle.PLAIN -> drawPlainSeekRail(cursor, played, unplayed, inset)
+                SeekbarStyle.PLAIN -> drawPlainSeekRail(cursor, played, unplayed, background, isSeeking.value)
                 null -> Unit
                 SeekbarStyle.INTENSITY -> {
                     val height = 8.dp.toPx()
@@ -102,10 +105,6 @@ internal fun SeekTrack(style: SeekbarStyle, samples: List<Int>?, progress: Float
                     clipRect(left = cursor) { drawEnvelope(unplayed) }
                 }
             }
-            val thumb = Offset(cursor.coerceIn(inset, size.width - inset), middle)
-            val radius = if (isSeeking.value) 8.dp.toPx() else 7.dp.toPx()
-            drawCircle(background, radius + 1.5.dp.toPx(), thumb)
-            drawCircle(played, radius, thumb)
         }
     })
 }
