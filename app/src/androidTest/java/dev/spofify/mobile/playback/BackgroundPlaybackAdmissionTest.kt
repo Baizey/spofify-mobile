@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.media3.common.Player
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.MainActivity
@@ -281,12 +282,28 @@ class BackgroundPlaybackAdmissionTest {
         fun present() = tasks.appTasks.any { it.taskInfo?.taskId == id }
         assertTrue(present())
         start = position()
+        // Bring this task to the front so Overview selects it even after Home and sleep.
+        shell("am start -W --activity-single-top -n ${app.packageName}/.MainActivity")
+        await("original task resumed", diagnostics) { activity.hasWindowFocus() }
         shell("input keyevent KEYCODE_APP_SWITCH")
-        instrumentation.uiAutomation.waitForIdle(500, 5_000)
-        val display = app.resources.displayMetrics
-        val x = display.widthPixels / 2
-        shell("input swipe $x ${display.heightPixels / 2} $x 10 250")
-        await("launcher removed the playing task", diagnostics) { activity.isDestroyed && !present() }
+        val ui = instrumentation.uiAutomation
+        ui.waitForIdle(750, 5_000)
+        val root = requireNotNull(ui.rootInActiveWindow)
+        val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
+        val card = root.findAccessibilityNodeInfosByText("spofify")
+            .flatMap { generateSequence(it) { node -> node.parent }.toList() }
+            .firstOrNull { dismiss in it.actionList }
+        if (card != null) {
+            assertTrue("launcher accepted dismissal", card.performAction(dismiss.id))
+        } else {
+            // Some launcher builds expose the screenshot without an accessibility action.
+            val bounds = android.graphics.Rect()
+            root.getBoundsInScreen(bounds)
+            val x = bounds.centerX()
+            shell("input swipe $x ${bounds.centerY()} $x 10 150")
+        }
+        await("task absent after dismissal by ${root.packageName} (card=${card != null})", diagnostics) { !present() }
+        await("removed activity destroyed", diagnostics) { activity.isDestroyed }
         assertTrue("no rewind", position() >= start)
         advanced(position(), online = true, allowedStalls = recoveryStalls)
         main { player.removeListener(listener) }
