@@ -288,22 +288,17 @@ class BackgroundPlaybackAdmissionTest {
         shell("input keyevent KEYCODE_APP_SWITCH")
         val ui = instrumentation.uiAutomation
         ui.waitForIdle(750, 5_000)
-        val root = requireNotNull(ui.rootInActiveWindow)
-        val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
-        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList {
-            add(node)
-            for (i in 0 until node.childCount) node.getChild(i)?.let { addAll(nodes(it)) }
+        fun overview() = requireNotNull(ui.rootInActiveWindow)
+        // The fresh Pixel Launcher intercepts the first gesture with its Select tutorial.
+        if (overview().findAccessibilityNodeInfosByText("Select text and images").isNotEmpty()) {
+            shell("input tap 50 150")
+            ui.waitForIdle(500, 5_000)
         }
-        val overview = nodes(root)
-        val card = overview.firstOrNull { dismiss in it.actionList &&
-            it.contentDescription.toString().contains("spofify", ignoreCase = true) }
-        instrumentation.sendStatus(2, Bundle().apply {
-            putString("overview", overview.take(50).joinToString { node ->
-                val rect = android.graphics.Rect()
-                node.getBoundsInScreen(rect)
-                "${node.className}:${node.viewIdResourceName}:${node.contentDescription}:${node.text}:$rect:${dismiss in node.actionList}"
-            })
-        })
+        val root = overview()
+        val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
+        val card = root.findAccessibilityNodeInfosByText("spofify")
+            .flatMap { generateSequence(it) { node -> node.parent }.toList() }
+            .firstOrNull { dismiss in it.actionList }
         if (card != null) {
             assertTrue("launcher accepted dismissal", card.performAction(dismiss.id))
         } else {
@@ -311,9 +306,7 @@ class BackgroundPlaybackAdmissionTest {
             val bounds = android.graphics.Rect()
             root.getBoundsInScreen(bounds)
             val x = bounds.centerX()
-            shell("input swipe $x ${bounds.centerY()} $x 10 300")
-            ui.waitForIdle(750, 5_000)
-            if (present()) shell("input keyevent KEYCODE_DEL")
+            shell("input swipe $x ${bounds.centerY()} $x 10 250")
         }
         await("task absent after dismissal by ${root.packageName} (card=${card != null})", diagnostics) { !present() }
         await("removed activity destroyed", diagnostics) { activity.isDestroyed }
