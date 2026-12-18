@@ -191,13 +191,26 @@ class BackgroundPlaybackAdmissionTest {
         val before = main { requireNotNull(app.playback.current?.view) }
         val binding = main { requireNotNull(app.playback.current?.audio?.facts()?.binding) }
         val token = activeToken()
+        val player = main { requireNotNull(app.playback.current).audio.player }
+        // HTTP range requests can resume independently of the installed Media3 item.
+        val interruptions = AtomicInteger()
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) interruptions.incrementAndGet()
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                interruptions.incrementAndGet()
+            }
+        }
+        main { player.addListener(listener) }
         fun position() = main { requireNotNull(app.playback.current).audio.player.currentPosition }
         fun advanced(start: Long, online: Boolean) {
             SystemClock.sleep(2_500)
             main {
                 val phone = requireNotNull(app.playback.current)
                 val view = requireNotNull(phone.view)
-                assertTrue(phone.audio.player.isPlaying && isMediaForeground())
+                assertSame(player, phone.audio.player)
+                assertTrue(player.isPlaying && isMediaForeground())
                 assertTrue("audio advanced", phone.audio.player.currentPosition >= start + 1_800)
                 assertEquals(binding, phone.audio.facts().binding)
                 assertTrue(view.localOutput && !view.superseded && view.playback?.error.isNullOrEmpty())
@@ -214,7 +227,7 @@ class BackgroundPlaybackAdmissionTest {
             }
             assertEquals(token, activeToken())
             assertEquals(if (online) 2 else 1, origin.bindings())
-            assertEquals(1, origin.audioReads())
+            assertEquals("no pause, buffering or seek", 0, interruptions.get())
             assertEquals(1, origin.play.get())
         }
 
@@ -257,6 +270,7 @@ class BackgroundPlaybackAdmissionTest {
         await("launcher removed the playing task", diagnostics) { activity.isDestroyed && !present() }
         assertTrue("no rewind", position() >= start)
         advanced(position(), online = true)
+        main { player.removeListener(listener) }
         origin.pause()
         await("removed task releases idle service and socket", diagnostics) {
             app.playback.current?.view?.connection == PlaybackConnectionState.DISCONNECTED &&
