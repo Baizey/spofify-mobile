@@ -1,0 +1,167 @@
+package dev.spofify.mobile.feature.settings
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.spofify.mobile.core.auth.*
+import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
+import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.personal.captureSettledWindow
+import dev.spofify.mobile.playback.MusicStorageStatus
+import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class ApiTokensScreenTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun settingsCreateOnceAndConfirmRevokeOnAnIsolatedSession() {
+        fun json(body: String, status: Int = 200) = MockResponse().setResponseCode(status)
+            .setHeader("Content-Type", "application/json").setBody(body)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val origin = "http://127.0.0.1:${server.port}"
+            val sessions = SessionRepository(object : SessionStore {
+                override fun read() = StoredSession(origin, "spofify_session=synthetic; Path=/; HttpOnly",
+                    SessionSummary("fixture", "Listener", "user", "synthetic"))
+                override fun write(value: StoredSession?) = Unit
+            }, object : LoginStore {
+                override fun read(): RememberedLogin? = null
+                override fun write(value: RememberedLogin) = Unit
+            }, OkHttpAuthApiFactory(), scope, manualOfflineStore = object : ManualOfflineStore {
+                override fun read() = false
+                override fun write(enabled: Boolean) = Unit
+            })
+            try {
+                val summary = """{"accountId":"fixture","username":"Listener","role":"user","csrfToken":"synthetic"}"""
+                server.enqueue(json(summary))
+                sessions.start()
+                val grant = runBlocking { withTimeout(5_000) { sessions.onlineGrant.first { it != null }!! } }
+                val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
+                var detail by mutableStateOf(false)
+                val existing = """{"id":"living-00000001","name":"Living room","permissions":["read"],"createdAt":1791000000,"expiresAt":2000000000,"lastUsedAt":1792000000}"""
+                val duplicate = existing.replace("living-00000001", "living-00000002")
+                val created = """{"id":"b","name":"Music assistant","permissions":["write"],"createdAt":1793000000,"expiresAt":null,"lastUsedAt":null}"""
+                server.enqueue(json("""{"tokens":[$existing]}"""))
+                server.enqueue(json("""{"token":$created,"secret":"synthetic-only"}""", 201).setBodyDelay(1, TimeUnit.SECONDS))
+                server.enqueue(json(summary)) // HTTP probe after player socket failures during creation
+                server.enqueue(json(summary)) // and while the dialog is open
+                server.enqueue(MockResponse().setResponseCode(204))
+                server.enqueue(json("{}", 409))
+                server.enqueue(json("""{"tokens":[$existing,$duplicate]}"""))
+                compose.setContent {
+                    SpofifyTheme {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                                if (detail) ApiTokensScreen(grant.identity, sessions)
+                                else SettingsScreen(grant.identity, storage, modeSetting = {}, onCache = {}, onAccount = {},
+                                    onCredits = {}, onTokens = { detail = true })
+                            }
+                        }
+                    }
+                }
+                compose.onNodeWithText("API tokens").assertHasClickAction().performClick()
+                waitFor("Living room")
+                compose.onNodeWithText("Create token").performClick()
+                val read = compose.onNode(hasText("Read") and isToggleable())
+                read.assertIsOn()
+                compose.onNodeWithText("Write").assertIsOff()
+                compose.onNodeWithText("30 days").assertIsDisplayed()
+                save("api-token-create")
+                read.performClick()
+                compose.onNodeWithText("Create").assertIsNotEnabled()
+                compose.onNodeWithText("Write").performClick()
+                compose.onNodeWithText("Lifetime").performClick()
+                compose.onNodeWithText("90 days").assertExists()
+                compose.onNodeWithText("1 year").assertExists()
+                compose.onNodeWithText("Custom date").assertExists()
+                save("api-token-lifetime")
+                compose.onNodeWithText("Never").performClick()
+                compose.onNode(hasSetTextAction()).performTextInput("Music assistant")
+                compose.onNodeWithText("Create").performScrollTo().assertIsEnabled().performClick()
+                compose.waitUntil(5_000) { server.requestCount >= 3 }
+                runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
+                waitFor("Token created")
+                runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
+                // No screenshots of the protected dialog, and no clipboard side effects on a developer device.
+                val credential = compose.onNodeWithContentDescription("API token").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val copy = compose.onNodeWithText("Copy token").assertHasClickAction()
+                val done = compose.onNodeWithText("Done").assertHasClickAction()
+                val copyBounds = copy.fetchSemanticsNode().boundsInRoot
+                val doneBounds = done.fetchSemanticsNode().boundsInRoot
+                assertTrue(credential.bottom <= copyBounds.top && copyBounds.right <= doneBounds.left)
+                assertEquals(copyBounds.center.y, doneBounds.center.y, 1f)
+                if (InstrumentationRegistry.getArguments().getString("hostedTokenCopy") == "true") {
+                    copy.performClick()
+                    compose.onNodeWithText("Copied").assertIsNotEnabled()
+                }
+                val clip = sensitiveTokenClip("synthetic-only")
+                assertTrue(clip.description.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
+                assertTrue(clip.getItemAt(0).text == "synthetic-only")
+                done.performClick()
+                compose.onNodeWithText("Copy token").assertDoesNotExist()
+                compose.onNodeWithText("Never expires").assertIsDisplayed()
+                compose.onNodeWithText("Never used").assertIsDisplayed()
+                save("api-token-list")
+                compose.onNodeWithContentDescription("Revoke Music assistant").performClick()
+                save("api-token-revoke")
+                compose.onNodeWithText("Cancel").performClick()
+                assertEquals(5, server.requestCount)
+                compose.onNodeWithContentDescription("Revoke Music assistant").performClick()
+                compose.onNode(hasText("Revoke") and hasAnyAncestor(hasAnyDescendant(hasText("Cancel")))).performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Music assistant").fetchSemanticsNodes().isEmpty() }
+                assertEquals(6, server.requestCount)
+                compose.onNodeWithText("Create token").performClick()
+                compose.onNodeWithText("Lifetime").performClick()
+                compose.onNodeWithText("Custom date").performClick()
+                compose.onNodeWithText("Set date").assertIsNotEnabled()
+                save("api-token-date")
+                compose.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Set date")))).performClick()
+                compose.onNode(hasSetTextAction()).performTextInput("At capacity")
+                compose.onNodeWithText("Create").performScrollTo().performClick()
+                waitFor("Token limit reached. Revoke an unused or expired token.")
+                waitFor("Living room")
+                save("api-token-limit")
+                compose.onNodeWithContentDescription("ID …00000002", substring = true).performClick()
+                compose.onNodeWithText("ID …00000002\n\nApps using", substring = true).assertIsDisplayed()
+                save("api-token-duplicate")
+                runBlocking { sessions.setManualOffline(true) }
+                compose.onNodeWithText("Cancel").assertDoesNotExist()
+                compose.onNodeWithText("Living room").assertDoesNotExist()
+                compose.onNodeWithText("Create token").assertDoesNotExist()
+                compose.onNodeWithText("Connect to manage API tokens.").assertIsDisplayed()
+                assertEquals(8, server.requestCount)
+                save("api-token-offline")
+            } finally { scope.cancel() }
+        }
+    }
+
+    private fun waitFor(label: String) = compose.waitUntil(5_000) {
+        compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun save(name: String) {
+        compose.waitForIdle()
+        val image = captureSettledWindow()
+        File(compose.activity.cacheDir, "$name.png").outputStream().use {
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+}

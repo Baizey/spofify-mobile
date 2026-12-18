@@ -51,7 +51,8 @@ picker_test=dev.spofify.mobile.playback.DevicePickerTest
 seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
 skip_test=dev.spofify.mobile.playback.OfflineSkipTest
 status=0
-"$adb" -s "$serial" shell am instrument -w -r -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test" "$runner" \
+"$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
+    -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
 renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
@@ -60,6 +61,8 @@ renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-row
     library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
     playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
     settings-version-normal.png settings-version-large-text.png
+    api-token-create.png api-token-lifetime.png api-token-list.png api-token-revoke.png
+    api-token-date.png api-token-limit.png api-token-duplicate.png api-token-offline.png
     recent-short.png recent-100-top.png recent-100-bottom.png
     history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
     history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png rule-filters.png rule-song-options.png

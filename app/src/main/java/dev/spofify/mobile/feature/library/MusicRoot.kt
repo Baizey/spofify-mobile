@@ -222,12 +222,13 @@ internal fun MusicRoot(
                 SettingsScreen(identity, currentPlayer.value.cache.usage,
                     modeSetting = { ManualModeSetting(identity, sessions, playbackOwner) },
                     onCache = { navigation.navigate("music-cache") }, onAccount = { navigation.navigate("account") },
-                    onCredits = { navigation.navigate("credits") },
+                    onCredits = { navigation.navigate("credits") }, onTokens = { navigation.navigate("api-tokens") },
                     playbackSetting = { CrossfadeSetting(currentPlayer.value) },
                     appearanceSetting = { SeekbarStyleSetting(seekbarPreferences) },
                     updates = { currentUpdates.value() })
             }
             composable("music-cache") { dev.spofify.mobile.feature.settings.MusicCacheScreen(currentPlayer.value.cache) }
+            composable("api-tokens") { ApiTokensScreen(identity, sessions) }
             composable("credits") { CreditsScreen { navigation.navigate("font-license") } }
             composable("font-license") { FontLicenseScreen() }
             composable("account") { currentAccount.value() }

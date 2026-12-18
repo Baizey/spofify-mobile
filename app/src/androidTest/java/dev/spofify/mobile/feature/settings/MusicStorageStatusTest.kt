@@ -42,7 +42,7 @@ class MusicStorageStatusTest {
                         val storage by status.collectAsStateWithLifecycle()
                         MusicCacheScreen(CacheOptions(10, false), storage, CacheClearState.IDLE, {}, {})
                     } else SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1), status,
-                        modeSetting = {}, onCache = { detail = true }, onAccount = {}, onCredits = {})
+                        modeSetting = {}, onCache = { detail = true }, onAccount = {}, onCredits = {}, onTokens = {})
                 }
             }
         }
