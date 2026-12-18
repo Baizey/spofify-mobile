@@ -1,5 +1,6 @@
 package dev.spofify.mobile.feature.settings
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
@@ -9,9 +10,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.window.Dialog
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
+import dev.spofify.mobile.core.origin.ServerOrigin
+import dev.spofify.mobile.core.personal.ApiToken
+import dev.spofify.mobile.core.personal.IssuedToken
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.captureSettledWindow
 import dev.spofify.mobile.playback.MusicStorageStatus
@@ -21,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -30,6 +36,23 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class ApiTokensScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun previewWithPlaceholderOnly() {
+        // Render the panel separately. Never capture the secure window or a server response.
+        val setup = McpSetup(ServerOrigin.parse("https://music.example"))
+        val placeholder = IssuedToken(ApiToken("fixture", "Assistant", listOf("read"), 1, null, null),
+            "example-only-not-a-credential-0000000000000000000000")
+        compose.setContent {
+            SpofifyTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Dialog(onDismissRequest = {}) {
+                        TokenCreatedPanel(setup, placeholder, current = { false }, done = {})
+                    }
+                }
+            }
+        }
+        save("api-token-setup-preview")
+    }
 
     @Test fun settingsCreateOnceAndConfirmRevokeOnAnIsolatedSession() {
         fun json(body: String, status: Int = 200) = MockResponse().setResponseCode(status)
@@ -77,7 +100,7 @@ class ApiTokensScreenTest {
                         }
                     }
                 }
-                compose.onNodeWithText("API tokens").assertHasClickAction().performClick()
+                compose.onNodeWithText("MCP tokens").assertHasClickAction().performClick()
                 waitFor("Living room")
                 compose.onNodeWithText("Create token").performClick()
                 val read = compose.onNode(hasText("Read") and isToggleable())
@@ -100,26 +123,49 @@ class ApiTokensScreenTest {
                 runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
                 waitFor("Token created")
                 runBlocking { sessions.confirmServiceAfterSocketFailures(grant) }
-                // No screenshots of the protected dialog, and no clipboard side effects on a developer device.
-                val credential = compose.onNodeWithContentDescription("API token").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-                val copy = compose.onNodeWithText("Copy token").assertHasClickAction()
-                val done = compose.onNodeWithText("Done").assertHasClickAction()
-                val copyBounds = copy.fetchSemanticsNode().boundsInRoot
-                val doneBounds = done.fetchSemanticsNode().boundsInRoot
-                assertTrue(credential.bottom <= copyBounds.top && copyBounds.right <= doneBounds.left)
-                assertEquals(copyBounds.center.y, doneBounds.center.y, 1f)
-                if (InstrumentationRegistry.getArguments().getString("hostedTokenCopy") == "true") {
-                    copy.performClick()
+                fun dialogAction(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()))
+                    .assertHasClickAction().assertIsDisplayed()
+                val credential = compose.onNodeWithContentDescription("MCP token").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val config = dialogAction("Copy configuration")
+                val endpoint = dialogAction("Copy endpoint")
+                val copy = dialogAction("Copy token")
+                val done = dialogAction("Done")
+                val primary = config.fetchSemanticsNode().boundsInRoot
+                val left = endpoint.fetchSemanticsNode().boundsInRoot
+                val right = copy.fetchSemanticsNode().boundsInRoot
+                assertTrue(credential.bottom <= primary.top && primary.bottom <= left.top)
+                assertEquals(left.center.y, right.center.y, 1f)
+                assertTrue(left.right <= right.left && right.bottom <= done.fetchSemanticsNode().boundsInRoot.top)
+
+                // Keep clipboard access on the disposable hosted emulator only.
+                val hosted = InstrumentationRegistry.getArguments().getString("hostedTokenCopy") == "true"
+                fun copied(action: SemanticsNodeInteraction, sensitive: Boolean = false): String {
+                    action.performClick()
                     compose.onNodeWithText("Copied").assertIsNotEnabled()
+                    val clip = checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java)?.primaryClip)
+                    assertEquals(sensitive, clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+                    return clip.getItemAt(0).text.toString()
                 }
-                val clip = sensitiveTokenClip("synthetic-only")
-                assertTrue(clip.description.extras!!.getBoolean("android.content.extra.IS_SENSITIVE"))
-                assertTrue(clip.getItemAt(0).text == "synthetic-only")
+                fun expected(token: String) = Json.parseToJsonElement(
+                    """{"mcpServers":{"spofify":{"url":"$origin/mcp","headers":{"Authorization":"Bearer $token"}}}}""")
+                if (hosted) {
+                    assertTrue(Json.parseToJsonElement(copied(config, true)) == expected("synthetic-only"))
+                    assertTrue(copied(endpoint) == "$origin/mcp")
+                    assertTrue(copied(copy, true) == "synthetic-only")
+                }
                 done.performClick()
                 compose.onNodeWithText("Copy token").assertDoesNotExist()
+                compose.onNodeWithText("Copy configuration").assertDoesNotExist()
+                compose.onNodeWithContentDescription("MCP token").assertDoesNotExist()
                 compose.onNodeWithText("Never expires").assertIsDisplayed()
                 compose.onNodeWithText("Never used").assertIsDisplayed()
+                val listEndpoint = compose.onNodeWithText("Copy endpoint").assertHasClickAction()
+                val template = compose.onNodeWithText("Copy template").assertHasClickAction()
                 save("api-token-list")
+                if (hosted) {
+                    assertTrue(copied(listEndpoint) == "$origin/mcp")
+                    assertTrue(Json.parseToJsonElement(copied(template)) == expected("<token>"))
+                }
                 compose.onNodeWithContentDescription("Revoke Music assistant").performClick()
                 save("api-token-revoke")
                 compose.onNodeWithText("Cancel").performClick()
@@ -146,7 +192,9 @@ class ApiTokensScreenTest {
                 compose.onNodeWithText("Cancel").assertDoesNotExist()
                 compose.onNodeWithText("Living room").assertDoesNotExist()
                 compose.onNodeWithText("Create token").assertDoesNotExist()
-                compose.onNodeWithText("Connect to manage API tokens.").assertIsDisplayed()
+                compose.onNodeWithText("Connect to manage MCP tokens.").assertIsDisplayed()
+                compose.onNodeWithText("Copy endpoint").assertDoesNotExist()
+                compose.onNodeWithText("Copy template").assertDoesNotExist()
                 assertEquals(8, server.requestCount)
                 save("api-token-offline")
             } finally { scope.cancel() }

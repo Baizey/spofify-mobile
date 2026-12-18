@@ -12,12 +12,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.OnlineGrant
 import dev.spofify.mobile.core.auth.SessionRepository
+import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.ApiTokenClient
 import dev.spofify.mobile.core.personal.IssuedToken
@@ -29,6 +32,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -37,7 +41,7 @@ internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionReposit
     val current by sessions.onlineGrant.collectAsState()
     val grant = current?.takeIf { it.identity == identity }
     if (grant == null) {
-        SettingsPage("API tokens") { TokenCaption("Connect to manage API tokens.") }
+        SettingsPage("MCP tokens") { TokenCaption("Connect to manage MCP tokens.") }
     } else key(grant) {
         // Forget all data, dialogs and work on navigation, sign-out or grant retirement.
         OnlineTokens(sessions, grant)
@@ -47,6 +51,7 @@ internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionReposit
 @Composable
 private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
     val client = remember { ApiTokenClient(sessions, grant) }
+    val setup = remember { McpSetup(ServerOrigin.parse(grant.identity.origin)) }
     val scope = rememberCoroutineScope()
     val formatter = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
         .withZone(ZoneId.systemDefault()) }
@@ -80,7 +85,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
             throw cancelled
         } catch (_: Exception) {
             sessions.publishIfCurrent(grant) {
-                error = listOfNotNull(error, "Couldn’t load API tokens.").joinToString(" ")
+                error = listOfNotNull(error, "Couldn’t load MCP tokens.").joinToString(" ")
             }
         } finally {
             sessions.publishIfCurrent(grant) { busy = false }
@@ -111,7 +116,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         }
     }
 
-    SettingsPage("API tokens") {
+    SettingsPage("MCP tokens") {
         error?.let {
             Text(it, Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -120,7 +125,9 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         tokens?.let { items ->
             Button({ creating = true }, Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 enabled = !busy, shape = SpofifySurfaces.control) { Text("Create token") }
-            if (items.isEmpty()) TokenCaption("No API tokens")
+            McpCopyActions(setup, current = { sessions.onlineGrant.value === grant })
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (items.isEmpty()) TokenCaption("No MCP tokens")
             items.forEach { token -> TokenRow(token, details[token.id], ::date, !busy) { revoking = token } }
         }
     }
@@ -144,7 +151,11 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         }
     }
     issued?.let { result ->
-        TokenSecretDialog(result.secret, current = { sessions.onlineGrant.value === grant }) { issued = null }
+        val done = { issued = null }
+        Dialog(onDismissRequest = done,
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, dismissOnClickOutside = false)) {
+            TokenCreatedPanel(setup, result, current = { issued === result && sessions.onlineGrant.value === grant }, done = done)
+        }
     }
 }
 
@@ -175,7 +186,7 @@ private fun TokenCaption(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-internal fun sensitiveTokenClip(secret: String) = ClipData.newPlainText("API token", secret).apply {
+internal fun sensitiveTokenClip(secret: String) = ClipData.newPlainText("MCP token", secret).apply {
     description.extras = PersistableBundle().apply {
         // ClipDescription.EXTRA_IS_SENSITIVE, including on versions before API 33.
         putBoolean("android.content.extra.IS_SENSITIVE", true)
@@ -183,29 +194,60 @@ internal fun sensitiveTokenClip(secret: String) = ClipData.newPlainText("API tok
 }
 
 @Composable
-private fun TokenSecretDialog(secret: String, current: () -> Boolean, done: () -> Unit) {
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    var copied by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = done,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, dismissOnClickOutside = false),
-        shape = SpofifySurfaces.panel, title = { Text("Token created") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Copy this token now. It won’t be shown again.")
-                Text(secret, Modifier.clearAndSetSemantics { password(); contentDescription = "API token" },
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                if (failed) Text("Clipboard unavailable.", color = MaterialTheme.colorScheme.error)
+internal fun TokenCreatedPanel(setup: McpSetup, issued: IssuedToken, current: () -> Boolean, done: () -> Unit) {
+    Surface(shape = SpofifySurfaces.panel) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text("Token created", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("The configuration includes your token. It won’t be shown again.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(issued.secret, Modifier.clearAndSetSemantics { password(); contentDescription = "MCP token" },
+                    style = MaterialTheme.typography.bodyMedium)
+                McpCopyActions(setup, issued, current)
             }
-        },
-        dismissButton = {
-            TextButton(enabled = !copied && !failed, onClick = {
-                if (!current()) return@TextButton
-                try {
-                    checkNotNull(clipboard).setPrimaryClip(sensitiveTokenClip(secret))
-                    copied = true
-                } catch (_: RuntimeException) { failed = true }
-            }) { Text(if (copied) "Copied" else "Copy token") }
-        },
-        confirmButton = { TextButton(done) { Text("Done") } })
+            TextButton(done, Modifier.align(Alignment.End)) { Text("Done") }
+        }
+    }
+}
+
+@Composable
+private fun McpCopyActions(setup: McpSetup, issued: IssuedToken? = null, current: () -> Boolean) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    var copied by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied != null) {
+            delay(2_000)
+            copied = null
+        }
+    }
+    fun copy(label: String, clip: () -> ClipData) {
+        if (!current()) return
+        try {
+            checkNotNull(clipboard).setPrimaryClip(clip())
+            copied = label
+        } catch (_: RuntimeException) { failed = true }
+    }
+    @Composable fun Label(action: String) {
+        Text(if (copied == action) "Copied" else action, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            textAlign = TextAlign.Center)
+    }
+    Column {
+        if (issued != null) {
+            val action = "Copy configuration"
+            Button({ copy(action) { sensitiveTokenClip(setup.configuration(issued)) } },
+                Modifier.fillMaxWidth(), enabled = !failed && copied != action, shape = SpofifySurfaces.control) { Label(action) }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val endpoint = "Copy endpoint"
+            TextButton({ copy(endpoint) { ClipData.newPlainText("MCP endpoint", setup.endpoint) } },
+                Modifier.weight(1f), enabled = !failed && copied != endpoint) { Label(endpoint) }
+            val other = if (issued == null) "Copy template" else "Copy token"
+            TextButton({ copy(other) {
+                if (issued == null) ClipData.newPlainText("MCP template", setup.template()) else sensitiveTokenClip(issued.secret)
+            } }, Modifier.weight(1f), enabled = !failed && copied != other) { Label(other) }
+        }
+        if (failed) Text("Clipboard unavailable.", color = MaterialTheme.colorScheme.error)
+    }
 }
