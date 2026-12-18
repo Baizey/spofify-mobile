@@ -282,33 +282,42 @@ class BackgroundPlaybackAdmissionTest {
         fun present() = tasks.appTasks.any { it.taskInfo?.taskId == id }
         assertTrue(present())
         start = position()
-        // Bring this task to the front so Overview selects it even after Home and sleep.
-        shell("am start -W --activity-single-top -n ${app.packageName}/.MainActivity")
-        await("original task resumed", diagnostics) { activity.hasWindowFocus() }
-        shell("input keyevent KEYCODE_APP_SWITCH")
         val ui = instrumentation.uiAutomation
-        ui.waitForIdle(750, 5_000)
-        fun overview() = requireNotNull(ui.rootInActiveWindow)
-        // The fresh Pixel Launcher intercepts the first gesture with its Select tutorial.
-        if (overview().findAccessibilityNodeInfosByText("Select text and images").isNotEmpty()) {
-            shell("input tap 50 150")
-            ui.waitForIdle(500, 5_000)
+        fun overview(): AccessibilityNodeInfo {
+            // Start Overview from this task so its card is centered.
+            shell("am start -W --activity-single-top -n ${app.packageName}/.MainActivity")
+            await("original task resumed", diagnostics) { activity.hasWindowFocus() }
+            shell("input keyevent KEYCODE_APP_SWITCH")
+            ui.waitForIdle(1_000, 5_000)
+            return requireNotNull(ui.rootInActiveWindow)
         }
-        val root = overview()
+        var root = overview()
+        // The fresh Pixel Launcher consumes the first gesture with a Select tutorial.
+        // Re-enter Overview because dismissing the bubble can also return Home.
+        if (root.findAccessibilityNodeInfosByText("Select text and images").isNotEmpty()) {
+            shell("input keyevent KEYCODE_HOME")
+            ui.waitForIdle(750, 5_000)
+            root = overview()
+        }
+        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList {
+            add(node)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { addAll(nodes(it)) }
+        }
+        val visible = nodes(root)
         val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
-        val card = root.findAccessibilityNodeInfosByText("spofify")
-            .flatMap { generateSequence(it) { node -> node.parent }.toList() }
-            .firstOrNull { dismiss in it.actionList }
+        val card = visible.firstOrNull { dismiss in it.actionList &&
+            it.contentDescription.toString().contains("spofify", ignoreCase = true) }
         if (card != null) {
             assertTrue("launcher accepted dismissal", card.performAction(dismiss.id))
         } else {
-            // Some launcher builds expose the screenshot without an accessibility action.
             val bounds = android.graphics.Rect()
             root.getBoundsInScreen(bounds)
             val x = bounds.centerX()
             shell("input swipe $x ${bounds.centerY()} $x 10 250")
         }
-        await("task absent after dismissal by ${root.packageName} (card=${card != null})", diagnostics) { !present() }
+        await("task absent after dismissal (card=${card != null})", {
+            diagnostics() + visible.map { it.viewIdResourceName?.substringAfterLast('/') }.distinct()
+        }) { !present() }
         await("removed activity destroyed", diagnostics) { activity.isDestroyed }
         assertTrue("no rewind", position() >= start)
         advanced(position(), online = true, allowedStalls = recoveryStalls)
