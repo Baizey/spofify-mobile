@@ -7,12 +7,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.media.session.MediaSessionManager
+import android.net.ConnectivityManager
 import android.os.IBinder
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.media3.common.Player
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.spofify.mobile.MainActivity
@@ -55,13 +58,15 @@ class BackgroundPlaybackAdmissionTest {
 
     @Test fun serviceProtectsRealBufferingBeforeTheActivityStops() {
         assumeTrue(Build.VERSION.SDK_INT >= 35)
+        val hosted = InstrumentationRegistry.getArguments().getString("hostedTransitions") == "true"
+        if (hosted) require(Build.HARDWARE.startsWith("ranchu") || Build.HARDWARE == "goldfish")
         // The same fixture can be built against the unchanged app to observe the old ordering.
         val expectEarly = InstrumentationRegistry.getArguments().getString("expectEarlyMediaForeground", "true").toBooleanStrict()
-        val origin = Fixture()
+        val origin = Fixture(resumeVisit = hosted)
         MockWebServer().use { server ->
             server.dispatcher = origin
             server.start(InetAddress.getByName("127.0.0.1"), 0)
-            val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
+            val activity = instrumentation.startActivitySync(Intent.makeMainActivity(ComponentName(app, MainActivity::class.java))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             val stopped = CountDownLatch(1)
             val observer = object : Application.ActivityLifecycleCallbacks {
@@ -92,7 +97,7 @@ class BackgroundPlaybackAdmissionTest {
                     assertTrue(requireNotNull(app.playback.current?.target?.value).playTrack(PlaybackTrackReference(TRACK)))
                 }
                 if (!origin.audioRequested.await(5, SECONDS)) fail("Actual WAV open did not arrive (${main(diagnostics)})")
-                if (expectEarly) await("media foreground while source is held", diagnostics, ::isMediaForeground)
+                if (expectEarly) await("media foreground while source is held", diagnostics, condition = ::isMediaForeground)
                 assertHeldSource()
                 // Input is on the isolated hosted emulator via instrumentation, never a host device.
                 shell("input keyevent KEYCODE_HOME")
@@ -105,10 +110,16 @@ class BackgroundPlaybackAdmissionTest {
                         val player = app.playback.current?.audio?.player ?: return@await false
                         player.isPlaying && player.currentPosition >= 250 && isMediaForeground()
                     }
+                    val session = main { requireNotNull(app.playback.current?.mediaSession) }
                     val power = app.getSystemService(PowerManager::class.java)
                     try {
                         shell("input keyevent KEYCODE_SLEEP")
                         await("screen off", diagnostics) { !power.isInteractive }
+                        if (hosted) {
+                            shell("dumpsys battery unplug")
+                            shell("dumpsys deviceidle force-idle deep")
+                            await("framework deep idle", diagnostics) { power.isDeviceIdleMode }
+                        }
                         val refreshes = origin.refreshes.get()
                         val reads = origin.audioReads()
                         val before = main {
@@ -119,13 +130,14 @@ class BackgroundPlaybackAdmissionTest {
                                 requireNotNull(snapshot.state.occurrence).eventId,
                                 requireNotNull(phone.audio.facts().binding), phone.audio.player.currentPosition)
                         }
-                        // No polling or wake input during the window. Screen off is not a claim of Doze.
+                        // No polling or wake input during the window.
                         val darkSince = SystemClock.elapsedRealtime()
                         SystemClock.sleep(DARK_PLAYBACK_MS)
                         val darkMs = SystemClock.elapsedRealtime() - darkSince
                         main {
                             val phone = requireNotNull(app.playback.current)
                             val view = requireNotNull(phone.view)
+                            if (hosted) assertTrue("still in deep idle", power.isDeviceIdleMode)
                             assertFalse("display must still be off", power.isInteractive)
                             assertTrue("screen dark beyond the 10s owner lease", darkMs >= DARK_PLAYBACK_MS)
                             assertTrue("real Media3 and its foreground service are active", phone.audio.player.isPlaying && isMediaForeground())
@@ -145,10 +157,18 @@ class BackgroundPlaybackAdmissionTest {
                             putInt("screen_dark_refreshes", origin.refreshes.get() - refreshes)
                         })
                     } finally {
+                        if (hosted) {
+                            shell("dumpsys deviceidle unforce")
+                            shell("dumpsys battery reset")
+                        }
                         shell("input keyevent KEYCODE_WAKEUP")
                         shell("wm dismiss-keyguard")
                     }
-                    checkTaskRemoval(origin, diagnostics)
+                    if (hosted) {
+                        await("awake after deep idle", diagnostics) { power.isInteractive && !power.isDeviceIdleMode }
+                        checkTransitions(activity, origin, diagnostics)
+                        main { assertSame(session, app.playback.current?.mediaSession) }
+                    } else checkTaskRemoval(origin, diagnostics)
                 }
                 instrumentation.sendStatus(2, Bundle().apply {
                     putString("background_playback_admission", if (expectEarly) "held-fgs-and-advanced" else "baseline-held-no-fgs")
@@ -164,6 +184,157 @@ class BackgroundPlaybackAdmissionTest {
                 if (signedIn) await("fixture account retired") { app.playback.current == null && !isMediaForeground() }
             }
         }
+    }
+
+    // Only the disposable API 35 phone runs this path. Its sole network is cellular.
+    private fun checkTransitions(activity: Activity, origin: Fixture, diagnostics: () -> String) {
+        val network = app.getSystemService(ConnectivityManager::class.java)
+        val before = main { requireNotNull(app.playback.current?.view) }
+        val binding = main { requireNotNull(app.playback.current?.audio?.facts()?.binding) }
+        val token = activeToken()
+        val player = main { requireNotNull(app.playback.current).audio.player }
+        // HTTP range requests can resume independently of the installed Media3 item.
+        // recheckSourceMode installs a fresh HTTP reader at the current position on return.
+        // Allow one bounded rebuffer there, but no Pause, lost progress or second start.
+        val listener = object : Player.Listener {
+            var paused = false
+            var maxJump = 0L
+            var stalls = 0
+            var stallMs = 0L
+            private var stoppedAt = 0L
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) paused = true
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) {
+                    stalls++
+                    stoppedAt = SystemClock.elapsedRealtime()
+                } else if (stoppedAt != 0L) {
+                    stallMs += SystemClock.elapsedRealtime() - stoppedAt
+                    stoppedAt = 0L
+                }
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                maxJump = maxOf(maxJump, kotlin.math.abs(newPosition.positionMs - oldPosition.positionMs))
+            }
+        }
+        main { player.addListener(listener) }
+        fun position() = main { requireNotNull(app.playback.current).audio.player.currentPosition }
+        fun advanced(start: Long, online: Boolean, allowedStalls: Int = 0) {
+            SystemClock.sleep(2_500)
+            main {
+                val phone = requireNotNull(app.playback.current)
+                val view = requireNotNull(phone.view)
+                assertFalse("unexpected pause", listener.paused)
+                assertTrue("position jumped by ${listener.maxJump} ms", listener.maxJump <= 250)
+                assertTrue("stalls=${listener.stalls} duration=${listener.stallMs} ms",
+                    listener.stalls <= allowedStalls && listener.stallMs <= 700)
+                assertSame(player, phone.audio.player)
+                assertTrue(player.isPlaying && isMediaForeground())
+                assertTrue("audio advanced", phone.audio.player.currentPosition >= start + 1_800)
+                assertEquals(binding, phone.audio.facts().binding)
+                assertTrue(view.localOutput && !view.superseded && view.playback?.error.isNullOrEmpty())
+                assertEquals(before.snapshot?.state?.occurrence?.eventId, view.snapshot?.state?.occurrence?.eventId)
+                assertEquals(before.snapshot?.outputVersion, view.snapshot?.outputVersion)
+                assertEquals(!online, view.offline)
+                if (online) {
+                    assertEquals(PlaybackConnectionState.READY, view.connection)
+                    assertFalse(view.isolatedOutput)
+                    assertEquals(before.deviceId, view.snapshot?.selectedDeviceId)
+                    assertEquals(view.connectionId, view.snapshot?.selectedConnectionId)
+                    assertNotEquals(before.connectionId, view.connectionId)
+                }
+            }
+            assertEquals(token, activeToken())
+            assertEquals(if (online) 2 else 1, origin.bindings())
+            assertEquals(1, origin.play.get())
+        }
+
+        assertNotNull(network.activeNetwork)
+        var start = position()
+        // Loopback survives radio loss. Reject new tickets, leaving Android's network
+        // callback responsible for retiring the existing connection.
+        origin.blockConnect = true
+        try {
+            shell("svc data disable")
+            await("default network and account socket gone", diagnostics) {
+                network.activeNetwork == null && app.playback.current?.view?.offline == true && origin.bound.get() == null
+            }
+            advanced(position(), online = false)
+            assertTrue(position() > start)
+            start = position()
+        } finally {
+            shell("svc data enable")
+            await("restored cellular network", diagnostics, timeoutMs = 20_000) { network.activeNetwork != null }
+            origin.blockConnect = false
+        }
+        val refreshes = origin.refreshes.get()
+        await("network and owner rebound", diagnostics, timeoutMs = 20_000) {
+            network.activeNetwork != null && app.playback.current?.view?.connection == PlaybackConnectionState.READY &&
+                origin.refreshes.get() > refreshes
+        }
+        assertTrue("no rewind", position() >= start)
+        advanced(position(), online = true, allowedStalls = 1)
+        val recoveryStalls = main { listener.stalls }
+
+        val tasks = app.getSystemService(ActivityManager::class.java)
+        val id = main { activity.taskId }
+        fun present() = tasks.appTasks.any { it.taskInfo?.taskId == id }
+        assertTrue(present())
+        start = position()
+        val ui = instrumentation.uiAutomation
+        fun overview(): AccessibilityNodeInfo {
+            // Start Overview from this task so its card is centered.
+            shell("am start -W --activity-single-top -n ${app.packageName}/.MainActivity")
+            await("original task resumed", diagnostics) { activity.hasWindowFocus() }
+            shell("input keyevent KEYCODE_APP_SWITCH")
+            ui.waitForIdle(1_000, 5_000)
+            return requireNotNull(ui.rootInActiveWindow)
+        }
+        var root = overview()
+        // The fresh Pixel Launcher consumes the first gesture with a Select tutorial.
+        // Re-enter Overview because dismissing the bubble can also return Home.
+        if (root.findAccessibilityNodeInfosByText("Select text and images").isNotEmpty()) {
+            shell("input keyevent KEYCODE_HOME")
+            ui.waitForIdle(750, 5_000)
+            root = overview()
+        }
+        // The disposable Pixel launcher exposes task cards by resource ID. Their
+        // accessibility descriptions need not contain the application label.
+        val cards = root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/task")
+        val card = requireNotNull(cards.firstOrNull { it.isVisibleToUser }) { "No visible Overview task" }
+        val dismiss = AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS
+        val accepted = card.performAction(dismiss.id)
+        if (!accepted) {
+            val bounds = android.graphics.Rect()
+            card.getBoundsInScreen(bounds)
+            val x = bounds.centerX()
+            shell("input swipe $x ${bounds.centerY()} $x 10 250")
+        }
+        await("task absent after dismissal (cards=${cards.size}, action=$accepted)", diagnostics) { !present() }
+        await("removed activity destroyed", diagnostics) { activity.isDestroyed }
+        assertTrue("no rewind", position() >= start)
+        advanced(position(), online = true, allowedStalls = recoveryStalls)
+        main { player.removeListener(listener) }
+        origin.pause()
+        await("removed task releases idle service and socket", diagnostics) {
+            app.playback.current?.view?.connection == PlaybackConnectionState.DISCONNECTED &&
+                !isMediaForeground() && origin.bound.get() == null
+        }
+        instrumentation.sendStatus(2, Bundle().apply {
+            putLong("recovery_stall_ms", listener.stallMs)
+            putLong("max_position_jump_ms", listener.maxJump)
+            putString("hosted_transitions", "deep-idle-network-rebind-recents-single-session")
+        })
+    }
+
+    private fun activeToken(): android.media.session.MediaSession.Token {
+        val ui = instrumentation.uiAutomation
+        ui.adoptShellPermissionIdentity("android.permission.MEDIA_CONTENT_CONTROL")
+        try {
+            return app.getSystemService(MediaSessionManager::class.java).getActiveSessions(null)
+                .single { it.packageName == app.packageName }.sessionToken
+        } finally { ui.dropShellPermissionIdentity() }
     }
 
     /** Deliver the service callback explicitly, without relying on a particular launcher gesture. */
@@ -295,8 +466,8 @@ class BackgroundPlaybackAdmissionTest {
         return "auth=$auth binding=${binding?.connection ?: "absent"} local=${binding?.localOutput} ${fixture.counts()}"
     }
 
-    private fun await(label: String, describe: () -> String = { "no details" }, condition: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 5_000
+    private fun await(label: String, describe: () -> String = { "no details" }, timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
         do {
             if (main(condition)) return
             SystemClock.sleep(20)
@@ -304,7 +475,7 @@ class BackgroundPlaybackAdmissionTest {
         fail("Timed out waiting for $label (${main(describe)})")
     }
 
-    private class Fixture : Dispatcher() {
+    private class Fixture(private val resumeVisit: Boolean = false) : Dispatcher() {
         // Report only allowlisted route counts and frame phases: no raw paths, headers, IDs, or payloads.
         private enum class Route(val path: String?) {
             LOGIN("/api/auth/login"), SESSION("/api/auth/session"), LOGOUT("/api/auth/logout"),
@@ -313,8 +484,9 @@ class BackgroundPlaybackAdmissionTest {
         private val requests = AtomicIntegerArray(Route.entries.size)
         private val hello = AtomicInteger()
         private val snapshots = AtomicInteger()
-        private val play = AtomicInteger()
-        private val bound = AtomicReference<WebSocket>()
+        val play = AtomicInteger()
+        @Volatile var blockConnect = false
+        val bound = AtomicReference<WebSocket>()
         val refreshes = AtomicInteger()
         val playingReports = AtomicInteger()
         @Volatile var optedIn = false
@@ -355,7 +527,7 @@ class BackgroundPlaybackAdmissionTest {
                 Route.LOGIN -> json(SESSION).setHeader("Set-Cookie", COOKIE)
                 Route.SESSION -> json(SESSION)
                 Route.LOGOUT -> MockResponse().setResponseCode(204)
-                Route.CONNECT -> json("""{"ticket":"synthetic"}""")
+                Route.CONNECT -> if (blockConnect) MockResponse().setResponseCode(503) else json("""{"ticket":"synthetic"}""")
                 Route.SOCKET -> {
                     optedIn = request.getHeader("Spofify-Playback-Start") == "1"
                     playbackSocket()
@@ -370,16 +542,23 @@ class BackgroundPlaybackAdmissionTest {
         }
 
         private fun playbackSocket() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                bound.compareAndSet(webSocket, null)
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                bound.compareAndSet(webSocket, null)
+            }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 when (frame.getValue("type").jsonPrimitive.content) {
                     "hello" -> {
-                        hello.incrementAndGet()
+                        val number = hello.incrementAndGet()
+                        val resuming = resumeVisit && number > 1 && play.get() > 0
                         val id = frame.getValue("deviceId")
-                        val snapshot = """{"type":"snapshot","sessionId":"room","connectionId":"fixture","revision":1,
+                        val snapshot = """{"type":"snapshot","sessionId":"room","connectionId":"fixture-$number","revision":${if (resuming) 2 else 1},
                             "owner":{"generation":1,"deviceId":$id},"devices":[{"deviceId":$id,"name":"Phone","canPlay":true}],
-                            "player":{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false},
+                            "player":${if (resuming) PLAYING else EMPTY},
                             "serverTimeMs":${System.currentTimeMillis()}}"""
                         bound.set(webSocket)
                         if (webSocket.send(snapshot)) snapshots.incrementAndGet()
@@ -416,11 +595,15 @@ class BackgroundPlaybackAdmissionTest {
         // Received auth cookies need an absolute expiry (as in OkHttpAuthApiTest).
         const val COOKIE = "spofify_session=synthetic; Path=/; HttpOnly; Max-Age=3600; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
         const val SESSION = """{"accountId":"background-fixture","username":"synthetic","role":"user","csrfToken":"synthetic"}"""
-        const val PLAY_DELTA = """{"queue":{"kind":"replace","rows":[{"id":"background-wave","name":"Synthetic WAV","artists":[],"albumId":"fixture","albumName":"Fixture","duration":20,"key":1,"order":1,"intent":"low"}]},"cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
+        const val EMPTY = """{"queue":[],"cursor":{"key":0,"positionMs":0,"desiredPlaying":false},"repeat":"off","shuffle":false}"""
+        const val ROWS = """[{"id":"background-wave","name":"Synthetic WAV","artists":[],"albumId":"fixture","albumName":"Fixture","duration":90,"key":1,"order":1,"intent":"low"}]"""
+        const val CURSOR = """{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}"""
+        const val PLAYING = """{"queue":$ROWS,"cursor":$CURSOR,"repeat":"off","shuffle":false}"""
+        const val PLAY_DELTA = """{"queue":{"kind":"replace","rows":$ROWS},"cursor":$CURSOR}"""
         private val playlist = PlaybackContext("playlist", "fixture-playlist", "Fixture")
         val PLAYLIST_CONTEXT = Json.encodeToString(PlaybackContext.serializer(), playlist)
         private val selected = PlaybackTrack(TRACK, "Canonical second occurrence", emptyList(), "Fixture", "fixture",
-            20.0, 1, 2, "low", entryId = "second", playbackContext = playlist)
+            90.0, 1, 2, "low", entryId = "second", playbackContext = playlist)
         private val playlistRows = listOf(selected, selected.copy(name = "Canonical first occurrence", key = 2, order = 1,
             entryId = "first")).joinToString(",") { Json.encodeToString(PlaybackTrack.serializer(), it) }
         val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":2,"rows":[$playlistRows]},
@@ -428,7 +611,7 @@ class BackgroundPlaybackAdmissionTest {
 
         fun syntheticWav(): ByteArray {
             val rate = 16_000
-            val bytes = 20 * rate * 2
+            val bytes = 90 * rate * 2
             return ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN).apply {
                 put("RIFF".toByteArray()); putInt(bytes + 36); put("WAVEfmt ".toByteArray()); putInt(16)
                 putShort(1); putShort(1); putInt(rate); putInt(2 * rate); putShort(2); putShort(16)

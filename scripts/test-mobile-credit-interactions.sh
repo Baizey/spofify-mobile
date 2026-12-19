@@ -194,6 +194,17 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/background-play
 fi
 
 if [[ "$expect_early" == true ]]; then
+    # Keep the ordinary screen-off and direct callback controls above.
+    "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
+    "$adb" -s "$serial" shell svc data enable
+    "$adb" -s "$serial" shell svc wifi disable
+    hosted="$outputs/background-os-instrumentation.txt"
+    "$adb" -s "$serial" shell am instrument -w -r -e hostedTransitions true \
+        -e class "$background_test#serviceProtectsRealBufferingBeforeTheActivityStops" "$runner" | tee "$hosted"
+    "$adb" -s "$serial" shell svc wifi enable
+    grep -Eq '^OK \(1 test\)' "$hosted"
+    grep -q '^INSTRUMENTATION_STATUS: hosted_transitions=deep-idle-network-rebind-recents-single-session' "$hosted"
+
     "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success
     status=0
     "$adb" -s "$serial" shell am instrument -w -r \
