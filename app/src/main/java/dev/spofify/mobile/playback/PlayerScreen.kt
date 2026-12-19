@@ -134,7 +134,7 @@ internal fun FullPlayer(
 ) {
     val playback = controller.observeState()
     val contentModel: TrackContentViewModel = viewModel(key = "track-content-${System.identityHashCode(contentApi)}",
-        factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, local = localContent) } })
+        factory = viewModelFactory { initializer { TrackContentViewModel(contentApi, accountMusic?.catalog) } })
     val selection = playback.project { it.trackSelection() }.value
     if (selection == null) {
         LaunchedEffect(contentModel) { contentModel.select(null, "") }
@@ -144,30 +144,31 @@ internal fun FullPlayer(
     val binding = selection.binding
     val recording by playback.project { it.displayRecording }
     val downloadOnly by playback.project { it.requiresDownloadedRecording }
+    val duration by playback.project { it.waveformDuration }
     val inventory = accountMusic?.retainedExtras?.collectAsStateWithLifecycle()?.value.orEmpty()
     val retained = inventory[track.id]
     val nearby = if (downloadOnly && accountMusic != null) {
         nearbyDownload(playback, accountMusic, contentApi, inventory, track.id)
     } else null
-    val canReadRetained = recording != null && retained?.contentRecording == recording && (!downloadOnly || retained?.offline == true)
+    val retainedRecording = retained?.contentRecording?.takeIf {
+        (!downloadOnly || retained.offline) && (recording == null || it == recording)
+    }
     val allowLive = if (accountMusic == null) !localContent else playback.project { it.allowsLiveTrackContent }.value && !localContent
     // Offline reads are shared with the neighbour window, including on first open.
-    val hasContent = canReadRetained && (!downloadOnly || nearby != null)
-    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, hasContent, allowLive, expanded) {
+    val hasContent = retainedRecording != null && (!downloadOnly || nearby != null)
+    LaunchedEffect(contentModel, binding, track.id, recording, downloadOnly, retainedRecording, hasContent, allowLive, expanded, duration) {
         contentModel.select(track.id, binding, recording, allowLive,
             if (hasContent && accountMusic != null) suspend {
-                nearby ?: accountMusic.readRetainedContent(track.id, requireNotNull(recording), downloadOnly) { contentApi.isCurrent }
-            } else null, expanded = expanded)
+                nearby ?: accountMusic.readRetainedContent(track.id, requireNotNull(retainedRecording), downloadOnly) { contentApi.isCurrent }
+            } else null, expanded = expanded, retainedRecording = retainedRecording.takeIf { hasContent },
+            durationSeconds = duration)
     }
     if (!expanded) return
 
     val content = contentModel.state.collectAsStateWithLifecycle()
-    fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording &&
-        (if (recording != null) canReadRetained else allowLive)
+    fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording
     val currentContent = content.project { it.takeIf { value -> value.matchesCurrent() }
-        ?: TrackContentState(trackId = track.id, binding = binding, recording = recording,
-            retainedWaveformAbsent = contentApi.isCurrent && recording != null && retained != null &&
-                retained.recording == recording && retained.contentRecording == null && (!downloadOnly || retained.offline)) }
+        ?: TrackContentState(trackId = track.id, binding = binding, recording = recording) }
 
     var overlay by remember(controller, contentApi) {
         mutableStateOf(when (creditReturn?.placeFor(selection)) {
@@ -232,7 +233,7 @@ internal fun FullPlayer(
                                 style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
                         }
                         val seekContext = playback.project { it.gestureContext }.value
-                        val preview = if (contentApi.isCurrent && (recording == null || canReadRetained)) nearby?.waveform else null
+                        val preview = if (contentApi.isCurrent && (recording == null || retainedRecording == recording)) nearby?.waveform else null
                         PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
                             controller.seek(seekContext, seconds, source)
                         }
@@ -256,8 +257,7 @@ internal fun FullPlayer(
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
                 PlayerLyricsSheet(track, currentContent, playback, controller, {
-                    contentModel.liveLyrics()?.takeIf { it.matchesCurrent() &&
-                        (recording == null || accountMusic?.hasRetainedContent(track.id, requireNotNull(recording), downloadOnly) == true) }
+                    contentModel.liveLyrics()?.takeIf { it.matchesCurrent() }
                 },
                     creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
             }

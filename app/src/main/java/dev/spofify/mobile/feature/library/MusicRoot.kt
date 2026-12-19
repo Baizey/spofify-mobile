@@ -84,7 +84,9 @@ internal fun MusicRoot(
     val source by player.music.sources.collectAsStateWithLifecycle()
     val retained by player.music.retainedExtras.collectAsStateWithLifecycle()
     val loader = remember(player, source) {
-        artworkLoader(context.applicationContext, source.library, source.local) { id, recording, downloadOnly ->
+        artworkLoader(context.applicationContext, source.library, source.local,
+            offlineArtwork = { kind, id -> player.music.catalog.artwork(kind, id)?.takeIf { source.content.isCurrent } }
+        ) { id, recording, downloadOnly ->
             player.music.readRetainedContent(id, recording, downloadOnly = downloadOnly || source.local) { source.content.isCurrent }?.artwork
         }
     }

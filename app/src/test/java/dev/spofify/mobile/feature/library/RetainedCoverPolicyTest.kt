@@ -28,8 +28,8 @@ class RetainedCoverPolicyTest {
         assertEquals(cached.primary, cached.initialRequest(shown.copy(id = "another")))
 
         val installed = TrackCoverPreference.Installed(recording, false)
-        assertEquals(cached.primary, coverPlan(MusicKind.TRACK, id, auto, installed).initialRequest(shown))
-        assertNull(coverPlan(MusicKind.TRACK, id, null, installed).initialRequest(shown))
+        assertSame(shown, coverPlan(MusicKind.TRACK, id, auto, installed).initialRequest(shown))
+        assertEquals(shown, coverPlan(MusicKind.TRACK, id, null, installed).initialRequest(shown))
         val replacement = auto.copy(contentRecording = recording.copy(instance = "new"))
         assertEquals(replacement.contentRecording,
             coverPlan(MusicKind.TRACK, id, replacement, preference).initialRequest(cached.primary)?.recording)
@@ -47,7 +47,7 @@ class RetainedCoverPolicyTest {
             null // Released, corrupt or missing optional cover.
         }
         val exact = coverPlan(MusicKind.TRACK, id, auto, TrackCoverPreference.Installed(recording, false))
-        assertNull(exact.fallback)
+        assertEquals(CoverRequest(MusicKind.TRACK, id), exact.fallback)
         val request = requireNotNull(exact.primary)
         assertTrue(runCatching { request.bytes(catalogue, retained) }.exceptionOrNull() is IOException)
         assertEquals(0, catalogueReads)
@@ -59,7 +59,7 @@ class RetainedCoverPolicyTest {
         assertNull(fallback.recording)
         assertArrayEquals(byteArrayOf(1), fallback.bytes(catalogue, retained))
         assertEquals(1, catalogueReads)
-        assertEquals(CoverPlan(fallback), coverPlan(MusicKind.TRACK, id, auto, preference = null)) // General browse.
+        assertEquals(row, coverPlan(MusicKind.TRACK, id, auto, preference = null)) // General browse.
         assertNull(coverPlan(MusicKind.ALBUM, id, auto, TrackCoverPreference.Retained()).primary?.recording)
     }
 
@@ -70,10 +70,10 @@ class RetainedCoverPolicyTest {
         for (privateOutput in listOf(online.view.copy(isolatedOutput = true), online.view.copy(offline = true))) {
             val preference = PlayerPresentation(privateOutput).playingCover // Same selector used by mini and full player.
             assertTrue(preference.downloadOnly)
-            assertNull(coverPlan(MusicKind.TRACK, id, auto, preference).primary)
+            assertEquals(CoverRequest(MusicKind.TRACK, id, downloadOnly = true), coverPlan(MusicKind.TRACK, id, auto, preference).primary)
             val verified = requireNotNull(coverPlan(MusicKind.TRACK, id, auto.copy(offline = true), preference).primary)
             assertNotEquals(initial.memoryKey, verified.memoryKey) // A previous AUTO cache hit cannot bypass checked IO.
-            assertNull(coverPlan(MusicKind.TRACK, id, auto.copy(offline = true,
+            assertEquals(CoverRequest(MusicKind.TRACK, id, downloadOnly = true), coverPlan(MusicKind.TRACK, id, auto.copy(offline = true,
                 contentRecording = recording.copy(instance = "replacement")), preference).primary)
             assertArrayEquals(byteArrayOf(2), verified.bytes({ _, _ -> error("No catalogue fallback") }) { _, exact, downloadOnly ->
                 assertEquals(recording, exact)

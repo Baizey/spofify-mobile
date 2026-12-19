@@ -139,17 +139,16 @@ class SeekbarStyleTest {
                 assertTrue("$label must render differently", rendered.add(image.fingerprint()))
                 save("seekbar-$index-${screenWidth}dp.png", image)
             }
-            // Only a live request can show the level version of the chosen design.
+            // A missing waveform always has the ordinary seek control, without changing preferences.
             compose.runOnIdle { content.value = TrackContentState(trackId = track.id, loadingWaveform = true) }
-            val waiting = mutableSetOf<Int>()
             SeekbarStyle.entries.forEachIndexed { index, style ->
                 compose.runOnIdle { preferences.select(style) }
                 seek.assertContentDescriptionEquals("Playback position").assert(position)
                 assertEquals(bounds, seek.getUnclippedBoundsInRoot())
                 val image = seek.captureToImage().asAndroidBitmap()
-                assertEquals(style.label, style == SeekbarStyle.PLAIN, image.hasThumb(playedInk))
-                assertTrue("$style lost its form during download", waiting.add(image.fingerprint()))
-                if (style == SeekbarStyle.PLAIN) assertEquals(rendered.first(), image.fingerprint())
+                assertTrue(style.label, image.hasThumb(playedInk))
+                assertEquals(style.label, rendered.first(), image.fingerprint())
+                assertEquals(style, SeekbarPreferences(activity).style.value)
                 save("seekbar-loading-$index-${screenWidth}dp.png", image)
             }
             compose.runOnIdle {
@@ -157,8 +156,8 @@ class SeekbarStyleTest {
                 content.value = content.value.copy(recording = MusicRecording("digest", "instance"))
             }
             val local = seek.captureToImage().asAndroidBitmap()
-            assertFalse(local.hasThumb(playedInk))
-            assertFalse("A local read showed a download placeholder", local.fingerprint() in waiting)
+            assertTrue(local.hasThumb(playedInk))
+            assertEquals("Offline and online misses must match", rendered.first(), local.fingerprint())
             save("seekbar-local-${screenWidth}dp.png", local)
             compose.runOnIdle {
                 content.value = readyContent.copy(waveform = waveform.copy(durationSeconds = 120.0))

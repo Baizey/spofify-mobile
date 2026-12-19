@@ -45,7 +45,8 @@ class TrackContentViewModelTest {
         show(false)
         runCurrent()
         assertEquals(listOf("one"), api.waveReads)
-        assertTrue(api.lyricReads.isEmpty())
+        assertEquals(listOf("one"), api.lyricReads)
+        assertEquals(text("one"), model.state.value.lyrics)
         show(true)
         runCurrent()
         assertTrue(model.state.value.loadingWaveform)
@@ -238,7 +239,7 @@ class TrackContentViewModelTest {
         assertEquals("First", state.currentLine(500, 2000)?.text)
     }
 
-    @Test fun waveformSourceProductAndRecordingChangesDiscardRatherThanRebind() = runTest(dispatcher) {
+    @Test fun waveformSourceProductAndRecordingChangesKeepTheUsablePriorResult() = runTest(dispatcher) {
         for (change in listOf("wave-source", "wave-product", "lyric-recording")) {
             val api = Api()
             val model = model(api)
@@ -257,14 +258,13 @@ class TrackContentViewModelTest {
             advanceUntilIdle()
             val state = model.state.value
             if (change.startsWith("wave")) {
-                assertNull(state.waveform)
-                assertNull(state.waveformForDuration(2.0))
+                assertEquals(wave("one"), state.waveformForDuration(2.0))
                 assertEquals(TrackContentFailure.INVALID_RESPONSE, state.waveformFailure)
                 assertNotNull(state.lyrics)
             } else {
-                assertNull(state.lyrics)
-                assertNull(state.currentLine(500, 2000))
-                assertEquals(TrackContentFailure.INVALID_RESPONSE, state.lyricsFailure)
+                assertEquals(text("one"), state.lyrics)
+                assertEquals("First", state.currentLine(500, 2000)?.text)
+                assertNull(state.lyricsFailure)
                 assertNotNull(state.waveform)
             }
             // A genuinely new occurrence gets its own namespace pins, not the predecessor's cache.
@@ -364,8 +364,88 @@ class TrackContentViewModelTest {
                 plainText = "Updated local file", lines = emptyList()) }
             model.refresh()
             advanceUntilIdle()
-            assertEquals("Updated local file", model.state.value.lyrics?.plainText)
+            assertEquals(LyricsState.TIMED, model.state.value.lyrics?.state)
+            assertEquals("First", model.state.value.currentLine(500, 2000)?.text)
             assertNull(model.state.value.lyricsFailure)
+        }
+    }
+
+    private class Saved(val wave: TrackWaveform? = null, val lyrics: TrackLyrics? = null) : SavedTrackContent {
+        override suspend fun savedWaveform(id: String) = wave
+        override suspend fun savedLyrics(id: String) = lyrics
+    }
+
+    @Test fun cachedAudioWithoutExtrasGetsBothReadsAndTheDecoderHandoffDoesNotRestartThem() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val api = Api().apply { readLyrics = { gate.await(); text(it) } }
+        val model = model(api)
+        model.select("one", "phone", null, true, null, expanded = false)
+        runCurrent()
+        assertEquals(wave("one"), model.state.value.waveform)
+        assertTrue(model.state.value.loadingLyrics)
+        val recording = MusicRecording("sha", "pinned")
+        model.select("one", "phone", recording, true, null)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(recording, model.state.value.recording)
+        assertEquals(LyricEntry.AVAILABLE, lyricEntry(model.state.value))
+        assertEquals(listOf("one"), api.waveReads)
+        assertEquals(listOf("one"), api.lyricReads)
+    }
+
+    @Test fun localHitsAreIndependentAndOfflineNeverRequestsAnUpgrade() = runTest(dispatcher) {
+        for (hasWave in listOf(false, true)) for (hasLyrics in listOf(false, true)) for (online in listOf(false, true)) {
+            val api = Api()
+            val saved = Saved(wave("one").takeIf { hasWave }, text("one").takeIf { hasLyrics })
+            val model = TrackContentViewModel(api, saved).also { store.put("content", it) }
+            model.select("one", "visit", MusicRecording("sha", "pinned"), online, null)
+            advanceUntilIdle()
+            assertEquals(online && !hasWave, api.waveReads.isNotEmpty())
+            assertEquals(online && !hasLyrics, api.lyricReads.isNotEmpty())
+            assertEquals(online || hasWave, model.state.value.waveform != null)
+            assertEquals(online || hasLyrics, model.state.value.lyrics != null)
+            assertFalse(model.state.value.loading)
+        }
+    }
+
+    @Test fun decoderMismatchUpgradesOnlyTheWaveform() = runTest(dispatcher) {
+        val api = Api()
+        val saved = Saved(wave("one").copy(durationSeconds = 12.0), text("one"))
+        val model = TrackContentViewModel(api, saved).also { store.put("content", it) }
+        model.select("one", "visit")
+        advanceUntilIdle()
+        assertTrue(api.waveReads.isEmpty())
+        model.select("one", "visit", MusicRecording("sha", "pinned"), true, null, durationSeconds = 2.0)
+        advanceUntilIdle()
+        assertEquals(listOf("one"), api.waveReads)
+        assertTrue(api.lyricReads.isEmpty())
+        assertEquals(wave("one"), model.state.value.waveform)
+    }
+
+    @Test fun plainTextStaysReadableDuringAndAfterAnUnsuccessfulUpgrade() = runTest(dispatcher) {
+        val plain = text("one").copy(state = LyricsState.PLAIN, lines = emptyList(), plainText = "Saved")
+        for (outcome in listOf("error", "absent", "wrong recording", "upgrade")) {
+            val gate = CompletableDeferred<Unit>()
+            val api = Api().apply { readLyrics = {
+                gate.await()
+                when (outcome) {
+                    "error" -> error("unavailable")
+                    "absent" -> TrackLyrics(it, LyricsState.NOT_FOUND, "recording", "local")
+                    "wrong recording" -> text(it).copy(recordingVersion = "replacement")
+                    else -> text(it)
+                }
+            } }
+            val model = TrackContentViewModel(api, Saved(lyrics = plain)).also { store.put("content", it) }
+            model.select("one", "local", MusicRecording("digest", "auto"), true, { null })
+            runCurrent()
+            assertEquals(plain, model.state.value.lyrics)
+            assertEquals(LyricEntry.AVAILABLE, lyricEntry(model.state.value))
+            assertTrue(model.state.value.loadingLyrics)
+            assertEquals(wave("one"), model.state.value.waveform)
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(if (outcome == "upgrade") text("one") else plain, model.state.value.lyrics)
+            assertEquals(LyricEntry.AVAILABLE, lyricEntry(model.state.value))
         }
     }
 

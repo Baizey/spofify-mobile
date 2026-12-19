@@ -2,6 +2,9 @@ package dev.spofify.mobile.core.offline
 
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.content.LyricsState
+import dev.spofify.mobile.core.content.PlayerResource
+import dev.spofify.mobile.core.content.SavedTrackContent
+import dev.spofify.mobile.core.content.TrackContentDownload
 import dev.spofify.mobile.core.content.TrackContentApi
 import dev.spofify.mobile.core.content.TrackContentException
 import dev.spofify.mobile.core.content.TrackContentFailure
@@ -49,7 +52,7 @@ class LocalMusicCatalog internal constructor(
     private val availableTrackIds: suspend () -> Set<String>,
     private val clock: Clock,
     commit: (() -> Unit) -> Boolean = { it(); true },
-) : LibraryApi, SearchApi {
+) : LibraryApi, SearchApi, SavedTrackContent {
     constructor(root: File, identity: AccountIdentity, availableTrackIds: suspend () -> Set<String>) :
         this(root, identity, availableTrackIds, Clock.systemUTC())
 
@@ -133,7 +136,16 @@ class LocalMusicCatalog internal constructor(
     override suspend fun artwork(kind: MusicKind, id: String): ByteArray? =
         (artworkState(kind, id) as? LocalArtwork.Available)?.bytes
 
-    /** The current display resource does not authorize an offline text copy. Retain only a miss. */
+    // Atomic replacements let reads proceed independently of all writers and the catalogue index.
+    private val playerWrites = PlayerResource.entries.associateWith { Mutex() }
+    override suspend fun savedLyrics(id: String) = withContext(Dispatchers.IO) { storage.savedLyrics(id) }
+    override suspend fun savedWaveform(id: String) = withContext(Dispatchers.IO) { storage.savedWaveform(id) }
+
+    suspend fun rememberPlayer(download: TrackContentDownload, commit: (() -> Unit) -> Boolean) = withContext(Dispatchers.IO) {
+        playerWrites.getValue(download.resource).withLock { storage.savePlayer(download, commit) }
+    }
+
+    /** Negative observations are separate from usable player resources. */
     suspend fun rememberLyrics(observation: TrackLyrics) = local {
         val id = validMusicEntityId(observation.trackId)
         val current = tracks()
@@ -161,7 +173,9 @@ class LocalMusicCatalog internal constructor(
             override suspend fun waveform(trackId: String): TrackWaveform {
                 requireCurrent()
                 validMusicEntityId(trackId)
-                return TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, WAVEFORM_ALGORITHM)
+                val saved = if (trackId in availableTrackIds()) savedWaveform(trackId) else null
+                requireCurrent()
+                return saved ?: TrackWaveform(trackId, WaveformState.UNAVAILABLE, "", null, WAVEFORM_ALGORITHM)
             }
 
             override suspend fun lyrics(trackId: String): TrackLyrics {
@@ -170,7 +184,7 @@ class LocalMusicCatalog internal constructor(
                 val unavailable = TrackLyrics(trackId, LyricsState.UNAVAILABLE, "", "")
                 val result = withContext(Dispatchers.IO) {
                     if (trackId !in availableTrackIds()) return@withContext unavailable
-                    val sourced = localLyrics?.lyrics(trackId)
+                    val sourced = localLyrics?.lyrics(trackId) ?: savedLyrics(trackId)
                     if (sourced != null) {
                         if (sourced.trackId != trackId) throw TrackContentException(TrackContentFailure.INVALID_RESPONSE)
                         return@withContext if (trackId in availableTrackIds()) sourced else unavailable

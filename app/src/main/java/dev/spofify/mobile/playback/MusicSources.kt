@@ -7,6 +7,9 @@ import dev.spofify.mobile.core.offline.*
 import dev.spofify.mobile.core.search.*
 import dev.spofify.mobile.feature.library.LibraryReadOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.*
 
 /** One logical data generation, independent of navigation destinations and playback ticks. */
@@ -17,15 +20,18 @@ internal fun SessionRepository.catalogCommit(grant: OnlineGrant): (() -> Unit) -
     publishIfCurrent(grant, publish)
 }
 
-internal fun onlineMusicSources(sessions: SessionRepository, grant: OnlineGrant, catalog: LocalMusicCatalog, account: LivePersonal): MusicSources {
+internal fun onlineMusicSources(sessions: SessionRepository, grant: OnlineGrant, catalog: LocalMusicCatalog, account: LivePersonal,
+    scope: CoroutineScope): MusicSources {
     val id = grant.identity
     val library = LibraryClient(sessions, id)
     val search = SearchClient(sessions, id)
-    val content = TrackContentClient(sessions, id)
     val commit = sessions.catalogCommit(grant)
     suspend fun <T : Any> read(block: suspend () -> T) = sessions.withOnlineGrant(grant) { block() }
     suspend fun retain(block: suspend () -> Unit) {
         try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) { /* A cache write cannot fail an online read. */ }
+    }
+    val content = TrackContentClient(sessions, id) { download ->
+        scope.launch(Dispatchers.IO) { retain { catalog.rememberPlayer(download, commit) } }
     }
     suspend fun remember(items: List<MusicItem>) = retain {
         catalog.rememberTracks(items.filter { it.kind == MusicKind.TRACK }.map(LocalTrackMetadata::Library), commit)
@@ -35,8 +41,10 @@ internal fun onlineMusicSources(sessions: SessionRepository, grant: OnlineGrant,
         override suspend fun albumTracks(id: String, offset: Int) = read { library.albumTracks(id, offset).also { remember(it.items) } }
         override suspend fun detail(kind: MusicKind, id: String) = read { library.detail(kind, id).also { remember(listOf(it)) } }
         override suspend fun artwork(kind: MusicKind, id: String): ByteArray? = read {
-            // withOnlineGrant excludes null; wrap confirmed misses without turning failures into misses.
-            Result.success(library.artwork(kind, id).also { retain { catalog.rememberArtwork(kind, id, it, commit) } })
+            val saved = try { catalog.artwork(kind, id) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            Result.success(saved ?: library.artwork(kind, id)?.also { bytes ->
+                scope.launch(Dispatchers.IO) { retain { catalog.rememberArtwork(kind, id, bytes, commit) } }
+            })
         }.getOrThrow()
     }
     val ranked = object : SearchApi {
@@ -47,7 +55,7 @@ internal fun onlineMusicSources(sessions: SessionRepository, grant: OnlineGrant,
         override val active = sessions.onlineGrant.map { it === grant }
         override val isCurrent get() = sessions.onlineGrant.value === grant
         override suspend fun waveform(trackId: String) = read { content.waveform(trackId) }
-        override suspend fun lyrics(trackId: String) = read { content.lyrics(trackId) } // Display rights only, never persist text.
+        override suspend fun lyrics(trackId: String) = read { content.lyrics(trackId) }
     }
     return MusicSources(browse, ranked, account, track, false, LibraryReadOwner(sessions, grant))
 }

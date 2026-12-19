@@ -14,7 +14,7 @@ internal object TrackContentParser {
 
     fun waveform(bytes: ByteArray, requestedId: String): TrackWaveform = safely {
         val payload = setOf("frames", "sampleRate", "channels", "durationSeconds", "bins", "integratedLoudnessLufs")
-        val root = document(bytes, 16 * 1024, payload + setOf("version", "trackId", "state", "sourceGeneration",
+        val root = document(bytes, PlayerResource.WAVEFORM.maxBytes, payload + setOf("version", "trackId", "state", "sourceGeneration",
             "algorithmVersion", "productVersion"))
         require(root.long("version") == 1L && root.string("trackId") == validTrackId(requestedId))
         val state = enumValue<WaveformState>(root.string("state"))
@@ -44,16 +44,16 @@ internal object TrackContentParser {
     }
 
     fun lyrics(bytes: ByteArray, requestedId: String, offline: Boolean = false): TrackLyrics = safely {
-        val root = document(bytes, 260 * 1024, setOf("version", "trackId", "recordingVersion", "sourceGeneration",
+        val root = document(bytes, PlayerResource.LYRICS.maxBytes, setOf("version", "trackId", "recordingVersion", "sourceGeneration",
             "state", "plainText", "lines", "provenance", "attribution", "reason", "storedAt", "expiresAt",
             "nextAttemptAt", "offlineTransferAllowed"))
         require(root.long("version") == 1L && root.string("trackId") == validTrackId(requestedId))
         val transfer = root.getValue("offlineTransferAllowed") as? JsonPrimitive
-        require(transfer != null && !transfer.isString && transfer.content == offline.toString())
         val recording = opaque(root.string("recordingVersion"))
         val source = opaque(root.string("sourceGeneration"))
         val state = enumValue<LyricsState>(root.string("state"))
-        if (offline) require(state == LyricsState.PLAIN || state == LyricsState.TIMED)
+        val transferable = state == LyricsState.PLAIN || state == LyricsState.TIMED
+        require(transfer == JsonPrimitive(transferable) && (!offline || transferable))
         val plain = root.optionalString("plainText").orEmpty()
         text(plain, 64 * 1024)
         val plainLines = plain.split('\n')
@@ -94,7 +94,7 @@ internal object TrackContentParser {
         // to display a physical lyric file. Availability belongs to the server.
         if (stored != null && expires != null) require(timestamp(stored) <= timestamp(expires))
         TrackLyrics(requestedId, state, recording, source, plain, lines, provenance, attribution, reason,
-            stored, expires, next, offlineTransferAllowed = offline)
+            stored, expires, next, offlineTransferAllowed = transferable)
     }
 
     private fun document(bytes: ByteArray, limit: Int, fields: Set<String>): JsonObject {

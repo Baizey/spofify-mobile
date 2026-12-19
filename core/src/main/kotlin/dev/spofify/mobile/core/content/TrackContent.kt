@@ -84,7 +84,23 @@ const val MAX_LYRIC_DURATION_MS = 86_400_000L
 enum class TrackContentFailure { UNAVAILABLE, NOT_FOUND, INVALID_RESPONSE }
 class TrackContentException(val failure: TrackContentFailure) : Exception("Track content unavailable")
 
-/** One account/session incarnation, with no persistent or cross-account content cache. */
+/** A validated, independently downloadable player resource. */
+class TrackContentDownload internal constructor(
+    internal val trackId: String,
+    internal val resource: PlayerResource,
+    internal val bytes: ByteArray,
+)
+
+internal enum class PlayerResource(val path: String, val maxBytes: Int) {
+    WAVEFORM("waveform", 16 * 1024), LYRICS("lyrics", 260 * 1024),
+}
+
+interface SavedTrackContent {
+    suspend fun savedWaveform(id: String): TrackWaveform?
+    suspend fun savedLyrics(id: String): TrackLyrics?
+}
+
+/** One account/session incarnation. */
 interface TrackContentApi {
     val active: Flow<Boolean>
     val isCurrent: Boolean

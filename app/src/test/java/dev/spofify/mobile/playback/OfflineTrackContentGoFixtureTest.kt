@@ -69,7 +69,17 @@ class OfflineTrackContentGoFixtureTest {
                         val key = SongKey(owner, id)
                         val api = OfflineClient(online, identity)
                         val original = api.prepareMedia(id)
-                        assertFalse(TrackContentClient(online, identity).lyrics(id).offlineTransferAllowed)
+                        val downloads = mutableListOf<TrackContentDownload>()
+                        val client = TrackContentClient(online, identity) { downloads.add(it) }
+                        val liveLyrics = client.lyrics(id)
+                        assertTrue(liveLyrics.offlineTransferAllowed)
+                        val liveWave = client.waveform(id)
+                        val metadata = folder.newFolder("player-metadata")
+                        val catalog = LocalMusicCatalog(metadata, identity) { emptySet() }
+                        for (download in downloads) catalog.rememberPlayer(download) { it(); true }
+                        val restoredMetadata = LocalMusicCatalog(metadata, identity) { emptySet() }
+                        assertEquals(liveLyrics, restoredMetadata.savedLyrics(id))
+                        assertEquals(liveWave, restoredMetadata.savedWaveform(id))
                         val path = folder.newFolder("music-store")
                         val store = MusicBlobStore(path)
                         var prepares = 0

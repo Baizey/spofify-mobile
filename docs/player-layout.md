@@ -41,11 +41,9 @@ Blend seven parts mean with one part maximum and round half up once. A brief
 transient stays visible without making every slice as tall as its loudest bin.
 This changes only the drawing, not the playback clock, seek range, or focus.
 
-Use Plain for this visit when the current product is definitively unavailable,
-including a known duration mismatch, a missing track, or an exact installed
-recording with no saved waveform. Keep the chosen style in settings. A queued
-or running job, pending read, transient transport failure, or unknown duration
-is not absence. Zero levels are measured silence, not a missing product.
+Use Plain whenever no matching waveform is ready, including during loading or a failed check.
+Switch to the preferred style when a usable product arrives. Keep the chosen style in settings.
+Zero levels are measured silence, not a missing product.
 A matching downloaded preview still paints during preparation without taking
 over the decoder clock or seek authority.
 
@@ -84,8 +82,9 @@ Mobile renders the lyric text without a format or source label in the sheet.
 Attribution remains response metadata and does not gate file-backed lyrics. The player
 opens the sheet only for available plain or timed lyrics. Otherwise it shows
 **Lyrics unavailable** as non-interactive text once the read returns. The sheet
-has no Refresh action. Reopening the player reads the lyrics again; there is no
-automatic polling or acquisition.
+has no Refresh action. The mini player starts the same independent reads as the full player.
+A saved timed lyric needs no request. Plain text stays visible while checking for timing.
+There is no automatic polling or acquisition.
 
 The full sheet uses JetBrains Mono and reserves one fixed start-side lane for
 its timed seek rail. The rail runs between the first and last eligible cue

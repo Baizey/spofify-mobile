@@ -1,6 +1,7 @@
 package dev.spofify.mobile.core.offline
 
 import dev.spofify.mobile.core.auth.AccountIdentity
+import dev.spofify.mobile.core.content.*
 import dev.spofify.mobile.core.library.MusicKind
 import java.io.File
 import java.io.FileInputStream
@@ -38,12 +39,40 @@ internal class LocalCatalogStorage(root: File, identity: AccountIdentity, privat
         val target = artworkFile(kind, id)
         val gate = authorized ?: commit
         atomicWrite(target, if (bytes == null) byteArrayOf(MISSING) else byteArrayOf(PRESENT) + bytes, gate)
-        val entries = artwork.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".art") }
+        trim(target, MAX_ARTWORK_TOTAL_BYTES, MAX_ARTWORK_ENTRIES, gate)
+    }
+
+    private fun playerFile(resource: PlayerResource, id: String) =
+        File(File(directory, resource.path), "${key(id)}.json")
+
+    fun savedLyrics(id: String): TrackLyrics? = readPlayer(PlayerResource.LYRICS, id) {
+        TrackContentParser.lyrics(it, id, offline = true)
+    }
+
+    fun savedWaveform(id: String): TrackWaveform? = readPlayer(PlayerResource.WAVEFORM, id) {
+        TrackContentParser.waveform(it, id).takeIf { wave -> wave.state == WaveformState.READY }
+    }
+
+    private fun <T> readPlayer(resource: PlayerResource, id: String, parse: (ByteArray) -> T?): T? = try {
+        read(playerFile(resource, id), resource.maxBytes)?.let(parse)
+    } catch (_: TrackContentException) { null }
+
+    fun savePlayer(download: TrackContentDownload, gate: (() -> Unit) -> Boolean) {
+        val id = download.trackId
+        val resource = download.resource
+        val target = playerFile(resource, id)
+        if (resource == PlayerResource.LYRICS && savedLyrics(id)?.state == LyricsState.TIMED) return
+        atomicWrite(target, download.bytes, gate)
+        trim(target, MAX_PLAYER_BYTES, MAX_PLAYER_ENTRIES, gate)
+    }
+
+    private fun trim(target: File, maxBytes: Long, maxEntries: Int, gate: (() -> Unit) -> Boolean) {
+        val entries = target.parentFile?.listFiles().orEmpty().filter { it.isFile && it.extension == target.extension }
         var size = entries.sumOf(File::length)
         var count = entries.size
         // Oldest observation first; keep the just-written entry even when the clock moves backwards.
         for (file in entries.filterNot { it == target }.sortedWith(compareBy(File::lastModified, File::getName))) {
-            if (size <= MAX_ARTWORK_TOTAL_BYTES && count <= MAX_ARTWORK_ENTRIES) break
+            if (size <= maxBytes && count <= maxEntries) break
             val length = file.length()
             var deleted = false
             if (!gate { deleted = Files.deleteIfExists(file.toPath()) }) break
@@ -106,6 +135,8 @@ internal class LocalCatalogStorage(root: File, identity: AccountIdentity, privat
         private const val MAX_ARTWORK_BYTES = 1024 * 1024
         private const val MAX_ARTWORK_TOTAL_BYTES = 32 * 1024 * 1024L
         private const val MAX_ARTWORK_ENTRIES = 512
+        private const val MAX_PLAYER_BYTES = 32 * 1024 * 1024L
+        private const val MAX_PLAYER_ENTRIES = 2048
         private const val MISSING: Byte = 0
         private const val PRESENT: Byte = 1
 

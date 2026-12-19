@@ -45,8 +45,9 @@ internal class MusicStorage(app: Application, private val scope: CoroutineScope)
 internal fun PlaybackView.readyForMusicCache(facts: AudioFacts, authorized: Boolean): Boolean {
     val binding = facts.binding ?: return false
     val snap = snapshot ?: return false
+    // Media3 keeps loading ahead during audible playback. Yield to actual buffering, not that read.
     return authorized && onlineLocalOutput() && desiredPlaying &&
-        facts.isPlaying && !facts.isLoading && !facts.isBuffering && binding.trackId == current?.id &&
+        facts.isPlaying && !facts.isBuffering && binding.trackId == current?.id &&
         binding.eventId == snap.state.occurrence?.eventId
 }
 
@@ -119,7 +120,7 @@ internal class AutomaticMusicCache(app: Application, private val sessions: Sessi
                         launch(Dispatchers.IO) {
                             val store = storage.initialized.await() ?: return@launch
                             prefetchMusic(plan, owner, store, { sessions.onlineGrant.value === grant }, SystemClock::elapsedRealtime,
-                                api::prepareBundle) { media -> sessions.versionedAudio(identity, media) }
+                                api::prepareMedia) { media -> sessions.versionedAudio(identity, media) }
                         }
                         network(app).collect { network ->
                             link.value = network?.takeIf { it.hasInternet }?.let { CacheNetwork(it.handle, it.metered) }
