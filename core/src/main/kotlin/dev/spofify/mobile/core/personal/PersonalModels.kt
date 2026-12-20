@@ -86,14 +86,15 @@ data class PersonalPlaylistSummary(
     val evaluationState: PersonalEvaluationState? = null,
     val evaluationErrorCode: String? = null,
     val artworkRevision: Long = 0,
+    val durationMs: Long = 0,
 ) {
-    init { require(artworkRevision >= 0) }
+    init { require(artworkRevision >= 0 && durationMs >= 0) }
 
     val invalidRecipe: Boolean get() = evaluationErrorCode == "INVALID_RECIPE"
 
-    /** Neither the row token nor the rule definition depends on the artwork. */
+    /** Neither the row token nor the rule definition depends on display-only summary hints. */
     internal fun sameContentAs(other: PersonalPlaylistSummary?) =
-        other != null && (this == other || copy(artworkRevision = other.artworkRevision) == other)
+        other != null && (this == other || copy(artworkRevision = other.artworkRevision, durationMs = other.durationMs) == other)
 
     internal fun withLatestArtwork(other: PersonalPlaylistSummary?) =
         if (other == null || artworkRevision >= other.artworkRevision) this else copy(artworkRevision = other.artworkRevision)
