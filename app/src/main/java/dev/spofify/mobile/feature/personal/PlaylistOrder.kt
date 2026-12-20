@@ -224,7 +224,10 @@ internal fun Modifier.orderGestures(order: PlaylistOrder?, list: LazyListState, 
                     if (!pointer.pressed) break
                 }
             }
-        } finally { order.cancel() }
+        } finally {
+            // A remeasured header can restart pointer input during a keyboard or TalkBack lift.
+            if (order.pointer != null) order.cancel()
+        }
     }
 }
 

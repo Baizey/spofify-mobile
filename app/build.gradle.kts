@@ -85,6 +85,7 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test)
     androidTestImplementation(libs.android.test.runner)
+    androidTestImplementation(libs.android.test.espresso)
     androidTestImplementation(libs.mockwebserver)
     debugImplementation(libs.compose.ui.test.manifest)
 }

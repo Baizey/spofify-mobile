@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import coil3.ImageLoader
@@ -76,8 +79,12 @@ class PlaylistMixTest {
             PersonalCountState.EXACT, size, size, PersonalPlaylistCapabilities(!rule, !rule, rule, true, true, true, !rule),
             1, "", "", evaluationState = PersonalEvaluationState.READY.takeIf { rule }, durationMs = minutes * 60_000)
 
-    private fun render(fixture: OfflineHistoryPlayback? = null, preferences: PlaylistSortPreferences? = null) {
+    private fun render(fixture: OfflineHistoryPlayback? = null, preferences: PlaylistSortPreferences? = null, keyboard: Boolean = false) {
         compose.setContent {
+            if (keyboard) {
+                val input = LocalInputModeManager.current
+                SideEffect { input.requestInputMode(InputMode.Keyboard) }
+            }
             SpofifyTheme {
                 val loader = remember { ImageLoader.Builder(compose.activity).build() }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
@@ -235,17 +242,18 @@ class PlaylistMixTest {
     }
 
     @Test fun keyboardAndAccessibilityLiftAimCancelAndPlaceWithoutAMoveSheet() {
-        render()
+        render(keyboard = true)
         sort("Name", "Custom order")
         text("Edit order").performClick()
-        text("After Hours").requestFocus().performKeyInput { pressKey(Key.Spacebar) }
+        fun lift() = text("After Hours").requestFocus().assertIsFocused().performKeyInput { pressKey(Key.Spacebar) }
+        lift()
         text("Cancel").assertIsDisplayed()
         compose.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
         text("Into Focus").assertIsDisplayed()
         capture("keyboard")
         compose.onRoot().performKeyInput { pressKey(Key.Escape) }
         compose.runOnIdle { assertTrue(commands.isEmpty()) }
-        text("After Hours").requestFocus().performKeyInput { pressKey(Key.Spacebar) }
+        lift()
         compose.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
         compose.onRoot().performKeyInput { pressKey(Key.Enter) }
         text("Undo").performClick()
