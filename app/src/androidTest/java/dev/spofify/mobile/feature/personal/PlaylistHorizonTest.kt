@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
@@ -32,6 +35,7 @@ class PlaylistHorizonTest {
         "Glass Coast", "Flicker", "Twilight", "Silver lines", "Wake up", "Cove", "Spiral", "Compass", "Deep blue",
         "Azure", "Shape of Things", "Out of Frame", "Night Ferry", "Echo", "Refraction", "Slow Motion")
     private var backs = 0
+    private val viewport = mutableStateOf(Dp.Infinity)
 
     private fun render(count: Int, scale: Float = 1f, test: (OfflineHistoryPlayback) -> Unit) {
         val id = "row-14"
@@ -67,7 +71,7 @@ class PlaylistHorizonTest {
                         LocalDensity provides Density(LocalDensity.current.density, scale)) {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             Column {
-                                Box(Modifier.weight(1f)) {
+                                Box(Modifier.weight(1f, fill = false).heightIn(max = viewport.value)) {
                                     PlaylistDetailScreen(source, id, loader, fixture.playback, null, { backs++ }, {},
                                         offline = true, verifiedDownloads = ids)
                                 }
@@ -136,6 +140,24 @@ class PlaylistHorizonTest {
         }
         icon("Back").performClick()
         compose.runOnIdle { assertEquals(1, backs) }
+    }
+
+    @Test fun shortViewportCanCloseControlsAndRestoresScrollObservation() = render(songs.size) {
+        val more = icon("More actions for Night Drive")
+        more.assertIsDisplayed()
+        compose.runOnIdle { viewport.value = 160.dp }
+        more.assertDoesNotExist()
+        compose.onNodeWithText("Night Drive").performClick()
+        more.assertIsDisplayed()
+        icon("Collapse playlist controls").performClick()
+        icon("Filter songs").assertIsDisplayed()
+        compose.onNodeWithText("Slow Motion").assertIsDisplayed()
+        compose.runOnIdle { viewport.value = Dp.Infinity }
+        more.assertIsDisplayed()
+        list().performScrollToIndex(5)
+        more.assertDoesNotExist()
+        list().performScrollToIndex(0)
+        more.assertIsDisplayed()
     }
 
     @Test fun shortPlaylistKeepsControlsAtLargeText() = render(2, 1.55f) {

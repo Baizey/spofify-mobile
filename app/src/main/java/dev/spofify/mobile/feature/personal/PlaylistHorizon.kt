@@ -41,13 +41,16 @@ private data class HorizonTransport(val current: Boolean, val pause: Boolean, va
  * expanding by hand must not immediately collapse again, nor should a filter reset the banner. */
 @Composable
 private fun rememberFolded(list: LazyListState, constrained: Boolean): MutableState<Boolean> {
-    val folded = rememberSaveable(constrained) { mutableStateOf(constrained) }
+    // The IME or split screen can temporarily leave less space than the expanded controls.
+    // Restore the regular presentation when that inset goes away.
+    val regular = rememberSaveable { mutableStateOf(false) }
+    val folded = if (constrained) remember { mutableStateOf(true) } else regular
     val threshold = with(LocalDensity.current) { 9.dp.roundToPx() }
-    LaunchedEffect(list, threshold) {
+    LaunchedEffect(list, threshold, folded) {
         snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.drop(1).collect { (row, offset) ->
             when {
                 row > 0 || offset > threshold -> folded.value = true
-                offset == 0 && list.canScrollForward -> folded.value = false
+                !constrained && offset == 0 && list.canScrollForward -> folded.value = false
             }
         }
     }
@@ -66,7 +69,8 @@ internal fun PlaylistHorizon(
         val current = summary != null && it.currentPlaylistId() == summary.id
         HorizonTransport(current, current && it.wantsPause, it.queue?.shuffle == true, it.ready)
     }?.value
-    var folded by rememberFolded(list, constrained = height < 300.dp)
+    val constrained = height < 300.dp
+    var folded by rememberFolded(list, constrained)
     val colors = MaterialTheme.colorScheme
     val gutter = MusicRowGeometry.EDGE_GUTTER.dp
     val button = Modifier.size(48.dp).padding(2.dp).background(Color.Black.copy(alpha = .46f), CircleShape)
@@ -93,6 +97,9 @@ internal fun PlaylistHorizon(
                         SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(20.dp), Color.White)
                     }
                 } else {
+                    if (constrained) IconButton({ folded = true }, button) {
+                        SpofifyIcon(SpofifyGlyph.Up, "Collapse playlist controls", tint = Color.White)
+                    }
                     Spacer(Modifier.weight(1f))
                     if (save != null) IconToggleButton(save.checked, save.change, button, enabled = save.enabled) {
                         if (status != null) PlaylistOfflineIndicator(status, compact = true)
