@@ -34,6 +34,7 @@ import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalTrack
+import dev.spofify.mobile.core.personal.validFolderName
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicItemHeading
@@ -78,13 +79,13 @@ internal fun PersonalSongFilter(value: String, onChange: (String) -> Unit) {
 
 @Composable
 internal fun PersonalConfirmSheet(title: String, consequence: String, confirm: String, enabled: Boolean = true,
-    onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    onDismiss: () -> Unit, unavailable: String = "Playlist editing unavailable.", onConfirm: () -> Unit) {
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(title)
             Text(consequence, Modifier.padding(bottom = 20.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (!enabled) PersonalStatus(false, "Playlist editing unavailable.")
+            if (!enabled) PersonalStatus(false, unavailable)
             PersonalSheetButtons(confirm, enabled, onDismiss, onConfirm)
         }
     }
@@ -99,7 +100,7 @@ private fun PersonalSheetButtons(label: String, enabled: Boolean, onDismiss: () 
     }
 }
 
-/** FINAL name sheet edits Name only; PATCH still carries the unchanged server description. */
+/** The shared name sheet preserves an existing playlist's description. */
 @Composable
 internal fun PlaylistNameSheet(
     title: String,
@@ -107,21 +108,26 @@ internal fun PlaylistNameSheet(
     initialDescription: String = "",
     enabled: Boolean,
     onDismiss: () -> Unit,
+    folder: Boolean = false,
     onSave: (String, String) -> Boolean,
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
     var refused by remember(name, enabled) { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
+    val subject = if (folder) "Folder" else "Playlist"
+    val value = if (folder) name.trim() else name
+    val limit = if (folder) 60 else 100
     val problem = when {
-        name.codePointCount(0, name.length) > 100 -> "Use 100 characters or fewer."
+        value.codePointCount(0, value.length) > limit -> "Use $limit characters or fewer."
         name.any(Char::isISOControl) -> "Remove line breaks and control characters."
+        folder && value.isNotBlank() && !validFolderName(value) -> "Invalid folder name."
         else -> null
     }
     val valid = enabled && name.isNotBlank() && problem == null
     fun submit() {
         if (!valid) return
-        if (onSave(name, initialDescription)) onDismiss() else refused = true
+        if (onSave(value, initialDescription)) onDismiss() else refused = true
     }
     val colors = MaterialTheme.colorScheme
     val amount by animateFloatAsState(if (focused) 1f else 0f, tween(240), label = "name illumination")
@@ -136,15 +142,15 @@ internal fun PlaylistNameSheet(
                 .focusRequester(requester).onFocusChanged { focused = it.isFocused }
                 .spofifyField(focused, focusColor = colors.tertiary,
                     illumination = Brush.verticalGradient(0f to Color.Transparent, .2f to Color.Transparent, 1f to glow))
-                .padding(horizontal = 20.dp, vertical = 14.dp).semantics { contentDescription = "Playlist name" },
+                .padding(horizontal = 20.dp, vertical = 14.dp).semantics { contentDescription = "$subject name" },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface), singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 cursorBrush = SolidColor(colors.tertiary))
             val message = when {
                 problem != null -> problem
-                !enabled -> "Playlist editing unavailable."
-                refused -> "Playlist couldn’t be sent."
+                !enabled -> "$subject editing unavailable."
+                refused -> "$subject couldn’t be sent."
                 else -> null
             }
             if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)

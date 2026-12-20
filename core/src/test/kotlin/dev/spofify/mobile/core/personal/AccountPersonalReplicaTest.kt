@@ -173,6 +173,75 @@ class AccountPersonalReplicaTest {
         assertTrue(PersonalCacheFile(root.root, identity.copy(accountId = "different")).read().recent.isEmpty())
     }
 
+    @Test fun layoutAndPlayedAtAreIndependentAccountViewsAcrossDeltasOfflineReopenAndSnapshotReplacement() {
+        val r = replica()
+        val other = summary.copy(id = "other", artworkRevision = 3)
+        val folder = PlaylistLayoutRow("f:" + "a".repeat(32), 0, "Mixes")
+        val layout = PlaylistLayout(1, listOf(folder, PlaylistLayoutRow("p:p", 1)))
+        val times = mapOf("p" to at.toEpochMilli(), "other" to at.toEpochMilli() - 1)
+        val snapshot = PersonalSnapshot(listOf(summary, other), emptyList(), layout, times)
+        r.receiveSnapshot(snapshot)
+        val version = r.version("p")
+        assertTrue(r.replaceDetail(version, summary, listOf(one, two)))
+        val accepted = r.snapshots.value
+        val projected = r.view.value.details
+        val moved = requireNotNull(layout.arranged(snapshot.playlists).move("p:other", folder.key)).copy(revision = 2)
+        assertNull(r.receiveChange(PersonalChange(layout = moved)))
+        assertEquals(times, r.view.value.playlistPlayedAt)
+        assertNull(r.receiveChange(PersonalChange(playlistPlayedAt = emptyMap())))
+        assertTrue(r.view.value.playlistPlayedAt.isEmpty())
+        assertEquals(moved, r.view.value.layout)
+        val replacement = mapOf("other" to at.toEpochMilli())
+        assertNull(r.receiveChange(PersonalChange(playlistPlayedAt = replacement)))
+        assertNull(r.receiveChange(PersonalChange(layout = layout))) // An older echo cannot undo the move.
+        assertEquals(version, r.version("p"))
+        assertSame(accepted.details, r.snapshots.value.details)
+        assertSame(projected, r.view.value.details)
+        assertSame(accepted.playlists, r.snapshots.value.playlists)
+        r.disconnected()
+        assertEquals(moved, r.view.value.layout)
+        assertEquals(replacement, r.view.value.playlistPlayedAt)
+        val file = PersonalCacheFile(root.root, identity)
+        file.write(r.snapshots.value)
+        val reopened = replica(file.read())
+        assertEquals(moved, reopened.view.value.layout)
+        assertEquals(replacement, reopened.view.value.playlistPlayedAt)
+        assertEquals(3L, reopened.view.value.playlists.single { it.id == "other" }.artworkRevision)
+        assertFalse(reopened.view.value.connected)
+        assertEquals(PersonalCacheSnapshot(), PersonalCacheFile(root.root, identity.copy(accountId = "other")).read())
+        reopened.receiveSnapshot(PersonalSnapshot(snapshot.playlists, emptyList()))
+        assertEquals(PlaylistLayout(), reopened.view.value.layout)
+        assertTrue(reopened.view.value.playlistPlayedAt.isEmpty())
+        assertEquals(accepted.details, reopened.snapshots.value.details)
+    }
+
+    @Test fun missingOrUnconfirmedIdsNeverBecomeLayoutMembersAndMalformedChangesCannotPartiallyDelete() {
+        val r = replica()
+        val folder = PlaylistLayoutRow("f:" + "b".repeat(32), 0, "Folder")
+        val layout = PlaylistLayout(4, listOf(folder, PlaylistLayoutRow("p:p", 1), PlaylistLayoutRow("p:unknown", 0)))
+        val times = mapOf("p" to 11L, "unknown" to 12L)
+        r.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList(), layout, times))
+        assertEquals(layout.rows.take(2), r.view.value.layout.rows)
+        assertEquals(mapOf("p" to 11L), r.view.value.playlistPlayedAt)
+        val accepted = r.snapshots.value
+        val bad = layout.copy(rows = layout.rows + folder)
+        assertThrows(IllegalArgumentException::class.java) {
+            r.receiveChange(PersonalChange(deleted = "p", layout = bad, playlistPlayedAt = emptyMap()))
+        }
+        assertThrows(IllegalArgumentException::class.java) { r.receiveSnapshot(PersonalSnapshot(emptyList(), emptyList(), bad)) }
+        assertThrows(IllegalArgumentException::class.java) { r.receiveChange(PersonalChange(layout = layout.copy(revision = 0))) }
+        assertEquals(accepted, r.snapshots.value)
+        assertTrue(r.confirmsPlaylist("p"))
+        r.receiveMissing("p", r.version("p"))
+        assertEquals(PlaylistLayout(4, listOf(folder)), r.view.value.layout)
+        assertTrue(r.view.value.playlistPlayedAt.isEmpty())
+        val another = replica(accepted)
+        another.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList(), layout, times))
+        another.receiveChange(PersonalChange(deleted = "p", layout = layout.copy(revision = 5), playlistPlayedAt = times))
+        assertEquals(PlaylistLayout(5, listOf(folder)), another.view.value.layout)
+        assertTrue(another.view.value.playlistPlayedAt.isEmpty())
+    }
+
     @Test fun artworkBelongsToTheAccountSummaryEvenWhenPinnedRowsAreOlder() {
         assertThrows(IllegalArgumentException::class.java) { summary.copy(artworkRevision = -1) }
         val newer = summary.copy(revision = 2, artworkRevision = 3)

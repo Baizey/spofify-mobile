@@ -27,6 +27,11 @@ enum class SpofifyGlyph(
     History("M3 12a9 9 0 0 1 18 0a9 9 0 0 1-18 0zM12 6v6l4 2"),
     Search("M3.5 10a6.5 6.5 0 0 1 13 0a6.5 6.5 0 0 1-13 0zM15 15l5.5 5.5"),
     Playlists("M4 5h16M4 11h16M4 17h10"),
+    Folder("M3 5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"),
+    Right("m9 6 6 6-6 6"),
+    Sort("M4 6h11M4 12h8M4 18h5M18 5v14l-3-3m3 3 3-3"),
+    Rules("M4 7h3m5 0h8M4 17h8m5 0h3M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0"),
+    Saved("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6"),
     PlaylistAdd("M3 5h15M3 11h10M3 17h6M17 12v8M13 16h8"),
     Settings(
         "M9 12a3 3 0 0 1 6 0a3 3 0 0 1-6 0z" +

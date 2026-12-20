@@ -517,6 +517,90 @@ class AccountPersonalSourceTest {
         }
     }
 
+    @Test fun layoutWritesRequireLiveMembershipAndExpectedRevisionAndNeverReplayOnConflictOrReconnect() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val layout = PlaylistLayout(rows = listOf(PlaylistLayoutRow("p:p", 0)))
+        val edit = PersonalIntent("setPlaylistLayout", layout = layout)
+        f.open()
+        assertFalse(f.source.command(edit))
+        f.update(healthy)
+        assertFalse(f.source.command(edit.copy(layout = null)))
+        assertFalse(f.source.command(edit.copy(layout = layout.copy(rows = layout.rows + layout.rows))))
+        assertFalse(f.source.command(edit.copy(layout = layout.copy(rows = listOf(PlaylistLayoutRow("p:foreign", 0))))))
+        assertTrue(f.source.command(edit))
+        assertEquals(Json.parseToJsonElement("""{"type":"setPlaylistLayout","layout":{"revision":0,"rows":[{"key":"p:p","depth":0}]}}"""),
+            f.socket.commands().single())
+        assertEquals(PlaylistLayout(), f.source.replica.view.value.layout)
+        assertEquals(PlaylistLayout(), f.saved.read().layout)
+        val winner = PlaylistLayout(1, listOf(PlaylistLayoutRow("f:" + "b".repeat(32), 0, "Other")))
+        val snapshot = PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), emptyList(), winner))
+        f.update(snapshot) // A concurrent writer won the CAS. Keep their order, do not replay ours.
+        assertTrue(f.source.replica.view.value.connected)
+        assertEquals(winner, f.saved.read().layout)
+        assertFalse(f.source.command(edit))
+        assertTrue(f.source.command(edit.copy(layout = PlaylistLayout(1))))
+        assertEquals(Json.parseToJsonElement("""{"revision":1,"rows":[]}"""), f.socket.commands().last()["layout"])
+        f.socket.close()
+        runCurrent()
+        assertFalse(f.source.command(edit.copy(layout = PlaylistLayout(1))))
+        assertEquals(winner, f.source.replica.view.value.layout)
+        assertEquals(2, f.socket.commands().size)
+        f.socket = TestSocket()
+        f.open()
+        f.update(snapshot)
+        advanceTimeBy(30_000)
+        assertTrue(f.socket.commands().isEmpty())
+        assertEquals(0, f.socket.syncs())
+    }
+
+    @Test fun oversizeLayoutDoesNotSendOrWithdrawPlaybackAndPersonalAuthority() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val lists = List(100) { summary.copy(id = it.toString().padStart(512, 'p')) }
+        val rows = List(100) { PlaylistLayoutRow("f:" + it.toString().padStart(32, '0'), 0, "🎵".repeat(60)) }
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(lists, emptyList())))
+        val layout = PlaylistLayout(rows = rows).arranged(lists)
+        assertTrue(layout.isValid())
+        assertFalse(f.source.command(PersonalIntent("setPlaylistLayout", layout = layout)))
+        assertTrue(f.socket.commands().isEmpty())
+        assertTrue(f.socket.isOpen)
+        assertTrue(f.source.replica.view.value.connected)
+        assertTrue(f.source.command(PersonalIntent("setPlaylistLayout", layout = PlaylistLayout(rows = rows))))
+    }
+
+    @Test fun layoutAndPlayedAtDeltasKeepPendingTransferAndArtworkWithoutResync() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val list = summary.copy(trackCount = 2, availableCount = 2, artworkRevision = 3)
+        val row = PersonalManualEntry("first", 0, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val first = PlaylistPart(list, token = "a".repeat(64), offset = 0, rows = listOf(row), more = true)
+        val last = first.copy(offset = 1, rows = listOf(row.copy(id = "last", position = 1)), more = false)
+        f.open()
+        val snapshot = PersonalSnapshot(listOf(list), emptyList())
+        f.update(PersonalUpdate(snapshot = snapshot))
+        val version = f.source.replica.version(list.id)
+        f.source.watch(list.id).use {
+            f.update(PersonalUpdate(part = first))
+            val layout = PlaylistLayout(1, listOf(PlaylistLayoutRow("p:p", 0)))
+            val times = mapOf(list.id to at.toEpochMilli())
+            f.update(PersonalUpdate(change = PersonalChange(playlistPlayedAt = times)))
+            f.update(PersonalUpdate(change = PersonalChange(layout = layout)))
+            f.update(PersonalUpdate(part = last))
+            assertEquals(version, f.source.replica.version(list.id))
+            val saved = f.saved.read()
+            assertEquals(layout, saved.layout)
+            assertEquals(times, saved.playlistPlayedAt)
+            assertEquals(list, saved.playlists.single())
+            assertEquals(first.rows + last.rows, saved.details.getValue(list.id).rows)
+            f.update(PersonalUpdate(change = PersonalChange(playlistPlayedAt = emptyMap())))
+            assertTrue(f.saved.read().playlistPlayedAt.isEmpty())
+            f.update(PersonalUpdate(change = PersonalChange(playlistPlayedAt = times)))
+            f.update(PersonalUpdate(snapshot = snapshot.copy(layout = layout))) // Omitted on a full snapshot means empty.
+            assertTrue(f.source.replica.view.value.playlistPlayedAt.isEmpty())
+            assertEquals(0, f.socket.syncs())
+            assertEquals(listOf(null, JsonPrimitive(first.token)), f.socket.commands().map { it["known"] })
+        }
+    }
+
     @Test fun artworkChangesDuringTransferKeepTheTokenAndNeverRollBackNewerArtOrReloadRows() = runTest {
         val f = Fixture(this, temporary.root, stale = false)
         f.open()

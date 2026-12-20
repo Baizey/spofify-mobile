@@ -26,7 +26,7 @@ import org.junit.Test
 class RuleFiltersTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun manualAndRuleRowsShowOnlyTheSongCount() {
+    @Test fun panoramaRowsAlignNamesAndKeepSavedAndRuleMarkersBesideCounts() {
         val manual = PersonalPlaylistSummary("manual", "Spofify", "", PersonalPlaylistKind.MANUAL,
             PersonalCountState.EXACT, 8, 8, PersonalPlaylistCapabilities(false, false, false, true, false, false, false),
             1, "", "")
@@ -47,7 +47,13 @@ class RuleFiltersTest {
         fun left(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left
         val edge = left("Spofify")
-        for (text in listOf("8 songs", "All", "1163 songs")) assertEquals(edge, left(text), 1f)
+        assertEquals(edge, left("All"), 1f)
+        assertTrue(left("8 songs") > edge)
+        assertTrue(left("1163 songs") > left("8 songs"))
+        compose.onAllNodesWithContentDescription("Saved for offline").assertCountEquals(2)
+        compose.onNodeWithContentDescription("Rule playlist").assertIsDisplayed()
+        fun center(name: String) = compose.onNodeWithContentDescription("Play $name").fetchSemanticsNode().boundsInRoot.center.x
+        assertEquals(center("Spofify"), center("All"), 1f)
         val rows = compose.onNodeWithTag("playlist-rows").captureToImage().asAndroidBitmap()
         File(compose.activity.cacheDir, "playlist-counts.png").outputStream().use {
             assertTrue(rows.compress(Bitmap.CompressFormat.PNG, 100, it))

@@ -57,14 +57,14 @@ class LibrarySyncNoticeTest {
                             PlaylistsScreen(source, null, null, loader, onRules = {}) {}
                             val account by source.replica.view.collectAsState()
                             MusicNotices(account.syncIssue, null, action, { action = null },
-                                bottomAnchoredList = true)
+                                bottomAnchoredList = true, playlistLibrary = true)
                         }
                         MusicNavigationBar(MusicTab.PLAYLISTS) {}
                     }
                 }
             }
         }
-        val create = compose.onNodeWithContentDescription("Create playlist").assertIsEnabled()
+        val create = compose.onNodeWithContentDescription("New playlist or folder").assertIsEnabled()
         val dismiss = compose.onNodeWithContentDescription("Dismiss")
         val row = compose.onNodeWithText("Night drive", useUnmergedTree = true)
         val original = row.assertIsDisplayed().fetchSemanticsNode().boundsInRoot

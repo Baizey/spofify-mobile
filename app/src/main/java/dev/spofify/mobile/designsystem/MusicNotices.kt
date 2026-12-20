@@ -27,6 +27,7 @@ internal fun BoxScope.MusicNotices(
     action: String?,
     clearAction: () -> Unit,
     bottomAnchoredList: Boolean,
+    playlistLibrary: Boolean = false,
 ) {
     val host = remember { SnackbarHostState() }
     var announced by rememberSaveable { mutableStateOf<PersonalSyncIssue?>(null) }
@@ -58,7 +59,11 @@ internal fun BoxScope.MusicNotices(
         }
     }
     // Leave room for the header, including the read-only status after recovery has stopped.
-    val top = if (syncIssue == PersonalSyncIssue.UNAVAILABLE) 120.dp else 64.dp
+    val top = when {
+        playlistLibrary -> if (syncIssue == PersonalSyncIssue.UNAVAILABLE) 172.dp else 128.dp
+        syncIssue == PersonalSyncIssue.UNAVAILABLE -> 120.dp
+        else -> 64.dp
+    }
     val position = if (bottomAnchoredList) Modifier.align(Alignment.TopCenter).padding(top = top)
         else Modifier.align(Alignment.BottomCenter)
     SnackbarHost(host, position.padding(horizontal = 20.dp, vertical = 8.dp)) { data ->
