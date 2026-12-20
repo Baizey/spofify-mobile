@@ -153,7 +153,6 @@ internal fun PlaylistSummaryRow(
                                 shadow = Shadow(Color.Black, Offset(0f, 1f), 4f)))
                     }
                 }
-                PlaylistLogo(summary, loader, Modifier.padding(end = 6.dp).size(if (compact) 36.dp else 44.dp))
                 if (!editing) {
                     CardAction(source, enabled = onPlay != null && !loading, onClick = { onPlay?.invoke() }) {
                         val button = if (active) Modifier.background(colors.primary, CircleShape)
