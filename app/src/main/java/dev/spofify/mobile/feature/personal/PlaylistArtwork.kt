@@ -3,6 +3,7 @@ package dev.spofify.mobile.feature.personal
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.Painter
@@ -52,25 +53,15 @@ internal fun playlistScenery(id: String): Int {
 }
 
 @Composable
-internal fun PlaylistPanorama(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier) {
+internal fun PlaylistPanorama(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier,
+    alignment: Alignment = Alignment.Center) {
     val banner = playlistPainter(summary, PlaylistArtworkSlot.BANNER, loader)
         ?: painterResource(remember(summary.id) { playlistScenery(summary.id) })
-    Image(banner, null, modifier, contentScale = ContentScale.Crop)
+    Image(banner, null, modifier, alignment = alignment, contentScale = ContentScale.Crop)
 }
 
 @Composable
 internal fun PlaylistLogo(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier) {
     val cover = playlistPainter(summary, PlaylistArtworkSlot.COVER, loader) ?: return
     Image(cover, null, modifier.clip(SpofifySurfaces.artwork), contentScale = ContentScale.Crop)
-}
-
-@Composable
-internal fun PlaylistBanner(summary: PersonalPlaylistSummary, loader: ImageLoader) {
-    val slot = PlaylistArtworkSlot.BANNER
-    val painter = playlistPainter(summary, slot, loader) ?: return // Keep the text header alone for a missing banner.
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Leave the heading, filter and rows usable with a short landscape or keyboard viewport.
-        val height = minOf(maxWidth * slot.height / slot.width, maxHeight * .2f, 144.dp)
-        Image(painter, null, Modifier.fillMaxWidth().height(height), contentScale = ContentScale.Crop)
-    }
 }

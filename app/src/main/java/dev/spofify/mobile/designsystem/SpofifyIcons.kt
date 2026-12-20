@@ -52,6 +52,7 @@ enum class SpofifyGlyph(
     Album("M3 12a9 9 0 0 1 18 0a9 9 0 0 1-18 0zM9.5 12a2.5 2.5 0 0 1 5 0a2.5 2.5 0 0 1-5 0zM6 12a6 6 0 0 1 6-6"),
     Artist("M8.5 8a3.5 3.5 0 0 1 7 0a3.5 3.5 0 0 1-7 0zM4 20c0-4 4-6 8-6s8 2 8 6"),
     Down("m6 9 6 6 6-6"),
+    Download("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"),
     Downloaded("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v9m-4-4 4 4 4-4"),
     DownloadPending("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2"),
     DownloadFailed("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v6m0 3h.01"),

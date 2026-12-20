@@ -23,6 +23,7 @@ internal data class PlaylistDetailState(
     val canEditRules: Boolean = false,
     val canRemoveEntries: Boolean = false,
     val audioConfirmed: Boolean = false,
+    val duration: String? = null,
 ) {
     // A row can lose playback authority during a refresh without losing its recording.
     fun availability(row: PlaylistSong, offline: Boolean, downloaded: Boolean?): String? = when {
@@ -72,6 +73,7 @@ internal class PlaylistDetailViewModel(private val source: LivePersonal, private
                         occurrenceId = row.id.takeIf { derived })
                 }
                 mutable.value = mutable.value.copy(summary = summary, rows = rows, loaded = detail != null, deleted = false,
+                    duration = playlistDuration(summary, detail),
                     audioConfirmed = snapshot.playbackOnline && shared && current && id !in snapshot.failedDetails,
                     canSaveOnline = shared,
                     canRemoveEntries = summary.capabilities.editEntries && current,
