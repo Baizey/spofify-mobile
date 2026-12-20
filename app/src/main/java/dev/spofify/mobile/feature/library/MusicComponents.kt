@@ -43,6 +43,7 @@ import dev.spofify.mobile.R
 import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.cache.StoredSong
+import dev.spofify.mobile.core.personal.PlaylistArtworkRequest
 import dev.spofify.mobile.playback.currentTrackCue
 import java.io.IOException
 import okio.Buffer
@@ -83,8 +84,16 @@ internal fun coverPlan(kind: MusicKind, id: String, song: StoredSong?, preferenc
 /** A loader belongs to one account graph. No cookie headers or disk cache in presentation. */
 internal fun artworkLoader(context: android.content.Context, api: LibraryApi, local: Boolean = false,
     offlineArtwork: suspend (MusicKind, String) -> ByteArray? = { _, _ -> null },
+    playlistArtwork: suspend (PlaylistArtworkRequest) -> ByteArray? = { null },
     retained: suspend (String, MusicRecording, Boolean) -> ByteArray? = { _, _, _ -> null }): ImageLoader =
     ImageLoader.Builder(context).diskCache(null).components {
+        add(object : Fetcher.Factory<PlaylistArtworkRequest> {
+            override fun create(data: PlaylistArtworkRequest, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
+                val bytes = playlistArtwork(data) ?: throw IOException("Playlist artwork unavailable")
+                SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), "image/png",
+                    if (local) DataSource.DISK else DataSource.NETWORK)
+            }
+        })
         add(object : Fetcher.Factory<CoverRequest> {
             override fun create(data: CoverRequest, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
                 val bytes = data.bytes(if (data.downloadOnly) offlineArtwork else api::artwork, retained)

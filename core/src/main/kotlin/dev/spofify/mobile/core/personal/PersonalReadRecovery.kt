@@ -53,6 +53,7 @@ class PersonalReadRecovery(private val monotonicMs: () -> Long = { System.nanoTi
                         is AuthFailure -> failure.retryAfterMs
                         is HistoryCalendarHttpFailure -> failure.retryAfterMs
                         is RecentHistoryUnavailable -> failure.retryAfterMs
+                        is PlaylistArtworkUnavailable -> failure.retryAfterMs
                         is RulePlaylistFailure -> failure.retryAfterMs
                         else -> null
                     } ?: 0L

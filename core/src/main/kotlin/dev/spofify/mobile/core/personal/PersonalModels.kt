@@ -85,8 +85,18 @@ data class PersonalPlaylistSummary(
     val updatedAt: String,
     val evaluationState: PersonalEvaluationState? = null,
     val evaluationErrorCode: String? = null,
+    val artworkRevision: Long = 0,
 ) {
+    init { require(artworkRevision >= 0) }
+
     val invalidRecipe: Boolean get() = evaluationErrorCode == "INVALID_RECIPE"
+
+    /** Neither the row token nor the rule definition depends on the artwork. */
+    internal fun sameContentAs(other: PersonalPlaylistSummary?) =
+        other != null && (this == other || copy(artworkRevision = other.artworkRevision) == other)
+
+    internal fun withLatestArtwork(other: PersonalPlaylistSummary?) =
+        if (other == null || artworkRevision >= other.artworkRevision) this else copy(artworkRevision = other.artworkRevision)
 }
 
 /** id is the server's entry identity; position is a stored slot, never a page index. */

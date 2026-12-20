@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
@@ -33,10 +34,12 @@ class RuleFiltersTest {
             trackCount = 1163, availableCount = 1163)
         compose.setContent {
             SpofifyTheme {
+                val loader = remember { ImageLoader.Builder(compose.activity).build() }
+                DisposableEffect(loader) { onDispose { loader.shutdown() } }
                 Surface(Modifier.testTag("playlist-rows"), color = MaterialTheme.colorScheme.background) {
                     Column {
-                        PlaylistSummaryRow(manual, PlaylistOfflineStatus.Saved, onMore = {}) {}
-                        PlaylistSummaryRow(derived, PlaylistOfflineStatus.Saved, onMore = {}) {}
+                        PlaylistSummaryRow(manual, loader, PlaylistOfflineStatus.Saved, onMore = {}) {}
+                        PlaylistSummaryRow(derived, loader, PlaylistOfflineStatus.Saved, onMore = {}) {}
                     }
                 }
             }

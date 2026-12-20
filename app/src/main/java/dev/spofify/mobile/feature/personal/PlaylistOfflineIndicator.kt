@@ -19,7 +19,7 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
 
-/** The list keeps the old cover footprint; detail uses the same status without a tile. */
+/** List tiles and cover badges keep the same progress and accessibility labels. */
 @Composable
 internal fun PlaylistOfflineIndicator(status: PlaylistOfflineStatus?, modifier: Modifier = Modifier, tile: Boolean = false) {
     val colors = MaterialTheme.colorScheme

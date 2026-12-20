@@ -7,6 +7,7 @@ class PlaylistTransfer(val id: String, val version: Long) {
     private val occurrences = HashSet<String>()
     private var head: PlaylistPart? = null
     private var resets = 0
+    val summary get() = checkNotNull(head).summary
 
     fun command() = PersonalIntent("syncPlaylist", playlistId = id, known = head?.token,
         offset = rows.size.takeIf { it > 0 })
@@ -24,7 +25,7 @@ class PlaylistTransfer(val id: String, val version: Long) {
             occurrences.clear()
         } else {
             require(previous != null && part.offset == rows.size && part.token == previous.token &&
-                part.summary == previous.summary && part.definition == previous.definition)
+                part.summary.sameContentAs(previous.summary) && part.definition == previous.definition)
         }
         val expected = part.summary.trackCount
         val end = rows.size.toLong() + part.rows.size
@@ -39,7 +40,7 @@ class PlaylistTransfer(val id: String, val version: Long) {
             require(validPlaylistRow(row) && occurrences.add(row.id) && row.position > position)
             position = row.position
         }
-        head = part.copy(rows = emptyList())
+        head = part.copy(rows = emptyList(), summary = part.summary.withLatestArtwork(previous?.summary))
         rows.addAll(part.rows)
         return if (part.more) null else rows.toList()
     }

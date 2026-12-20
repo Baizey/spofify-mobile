@@ -15,14 +15,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 
+internal fun personalCacheKey(value: String) = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
+    .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+internal val AccountIdentity.personalCacheKey get() = personalCacheKey("${origin.length}:$origin$accountId")
+
 /** Single account-owned writer; persistence is independent of the socket and audio stores. */
 @OptIn(ExperimentalSerializationApi::class)
 class PersonalCacheFile(root: File, identity: AccountIdentity) {
-    private val key = "${identity.origin.length}:${identity.origin}${identity.accountId}".let { scope ->
-        MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
-    }
     private val directory = File(root, "personal-v2")
-    private val file = File(directory, "$key.json")
+    private val file = File(directory, "${identity.personalCacheKey}.json")
 
     fun read(): PersonalCacheSnapshot = runCatching {
         file.inputStream().buffered().use { Json.decodeFromStream<PersonalCacheSnapshot>(it) }.also { data ->

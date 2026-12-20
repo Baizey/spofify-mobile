@@ -173,6 +173,52 @@ class AccountPersonalReplicaTest {
         assertTrue(PersonalCacheFile(root.root, identity.copy(accountId = "different")).read().recent.isEmpty())
     }
 
+    @Test fun artworkBelongsToTheAccountSummaryEvenWhenPinnedRowsAreOlder() {
+        assertThrows(IllegalArgumentException::class.java) { summary.copy(artworkRevision = -1) }
+        val newer = summary.copy(revision = 2, artworkRevision = 3)
+        val r = replica()
+        r.receiveSnapshot(PersonalSnapshot(listOf(newer), emptyList()))
+        r.replaceDetail(r.version("p"), newer, listOf(two.copy(position = 1), one))
+        val before = r.snapshots.value.details
+        val changed = newer.copy(artworkRevision = 4)
+        assertNull(r.receiveChange(PersonalChange(playlist = changed)))
+        assertSame(before, r.snapshots.value.details)
+        r.receiveSnapshot(PersonalSnapshot(listOf(newer), emptyList())) // Older art must not win a race with account sync.
+        r.receiveChange(PersonalChange(playlist = newer))
+        assertEquals(changed, r.snapshots.value.playlists.single())
+        val file = PersonalCacheFile(root.root, identity)
+        file.write(r.snapshots.value)
+        val reopened = replica(file.read())
+        reopened.offlineMembership(listOf(summary to ReplicaPlaylist(1, listOf(one, two))))
+        val offline = reopened.view.value
+        assertEquals(4L, offline.playlists.single().artworkRevision)
+        assertEquals(1L, offline.playlists.single().revision)
+        assertEquals(listOf(one.id, two.id), offline.details.getValue("p").rows.map { it.id })
+        assertEquals(before, reopened.snapshots.value.details)
+    }
+
+    @Test fun artworkDoesNotMaskOtherSameRevisionUpdatesOrInvalidTransferParts() {
+        val changed = summary.copy(artworkRevision = 2)
+        for (delta in listOf(PersonalChange(playlist = changed, rowsInvalid = true),
+            PersonalChange(playlist = changed, entries = EntryChange(removed = one.id)),
+            PersonalChange(playlist = changed.copy(availableCount = 1)))) {
+            val r = replica()
+            r.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList()))
+            val version = r.version("p")
+            r.replaceDetail(version, summary, listOf(one, two))
+            assertEquals("p", r.receiveChange(delta))
+            assertTrue(r.detailStale("p"))
+            assertFalse(r.replaceDetail(version, summary, listOf(one, two)))
+        }
+        val first = PlaylistPart(changed, token = "a".repeat(64), offset = 0, rows = listOf(one), more = true)
+        val transfer = PlaylistTransfer("p", 1)
+        assertNull(transfer.accept(first))
+        val last = first.copy(summary = summary, offset = 1, rows = listOf(two), more = false)
+        assertThrows(IllegalArgumentException::class.java) { transfer.accept(last.copy(summary = summary.copy(name = "Changed"))) }
+        assertEquals(listOf(one, two), transfer.accept(last))
+        assertEquals(2L, transfer.summary.artworkRevision)
+    }
+
     @Test fun manualMoveKeepsOccurrenceOrderAndStoredSlotsAndFencesOlderReads() {
         val r = replica()
         r.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList()))
