@@ -11,8 +11,15 @@ unset ADB_SERVER_SOCKET ANDROID_SERIAL
 adb="$ANDROID_HOME/platform-tools/adb"
 serial=emulator-5564
 emu_pid=''
+stop_avd() {
+    if [[ -n "$emu_pid" ]]; then
+        kill "$emu_pid" 2>/dev/null || true
+        wait "$emu_pid" 2>/dev/null || true
+        emu_pid=''
+    fi
+}
 cleanup() {
-    if [[ -n "$emu_pid" ]]; then kill "$emu_pid" 2>/dev/null || true; wait "$emu_pid" 2>/dev/null || true; fi
+    stop_avd
     "$adb" kill-server || true
     rm -rf -- "$state"
 }
@@ -21,29 +28,31 @@ trap cleanup EXIT
 image='system-images;android-35;google_apis;x86_64'
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'emulator' 'platform-tools' "$image"
 mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
-printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name mobile-credit --package "$image" --device pixel_6
 sudo chmod a+rw /dev/kvm
 "$adb" start-server
-# SwiftShader on Emulator 37.3.10 segfaults during Compose captures on the hosted runner.
-"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu lavapipe \
-    -no-window -no-audio -no-snapshot -no-boot-anim > "$state/emulator.log" 2>&1 &
-emu_pid=$!
-for ((i = 0; i < 90; i++)); do
-    if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then break; fi
-    if ! kill -0 "$emu_pid" 2>/dev/null; then break; fi
-    sleep 2
-done
-if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) != 1 ]]; then
-    tail -100 "$state/emulator.log" >&2
-    exit 1
-fi
+start_avd() {
+    local avd=$1 gpu=$2 i
+    printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package "$image" --device pixel_6
+    "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port 5564 -accel on -gpu "$gpu" \
+        -no-window -no-audio -no-snapshot -no-boot-anim > "$state/emulator.log" 2>&1 &
+    emu_pid=$!
+    for ((i = 0; i < 90; i++)); do
+        if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) == 1 ]]; then break; fi
+        if ! kill -0 "$emu_pid" 2>/dev/null; then break; fi
+        sleep 2
+    done
+    if [[ $(timeout 3 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true) != 1 ]]; then
+        tail -100 "$state/emulator.log" >&2
+        exit 1
+    fi
+    "$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
+    "$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+}
 
 outputs="$RUNNER_TEMP/mobile-credit-render"
 mkdir -p "$outputs"
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk \
     | grep '^package:' > "$outputs/settings-version-debug-apk.txt"
-"$adb" -s "$serial" install -t app/build/outputs/apk/debug/app-debug.apk
-"$adb" -s "$serial" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Invoke the already-built APKs directly so the debug package remains available for screenshot extraction.
 runner=dev.spofify.mobile.test/androidx.test.runner.AndroidJUnitRunner
 background_test=dev.spofify.mobile.playback.BackgroundPlaybackAdmissionTest
@@ -64,7 +73,9 @@ check_device() {
     fi
 }
 
-# Isolate playback, IME transitions and full-screen captures from the larger browse suite.
+# Emulator 37.3.10 crashes on Horizon captures under SwiftShader. Use a disposable
+# Lavapipe AVD here; keep the existing renderer for timing-sensitive player tests.
+start_avd mobile-horizon lavapipe
 status=0
 timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
     | tee "$outputs/horizon-instrumentation.txt" || status=$?
@@ -74,6 +85,14 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instru
     exit 1
 fi
 
+for state_name in expanded compact large; do
+    name="playlist-horizon-$state_name.png"
+    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+    test -s "$outputs/$name"
+done
+stop_avd
+
+start_avd mobile-credit swiftshader_indirect
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
     -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test,$horizon_test" "$runner" \
@@ -83,7 +102,7 @@ renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-row
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
-    playlist-covers.png playlist-banner.png playlist-horizon-expanded.png playlist-horizon-compact.png playlist-horizon-large.png
+    playlist-covers.png playlist-banner.png
     library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
     playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
     settings-version-normal.png settings-version-large-text.png
