@@ -1,17 +1,13 @@
 package dev.spofify.mobile.feature.personal
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import dev.spofify.mobile.R
 import coil3.ImageLoader
 import coil3.compose.AsyncImagePainter
@@ -20,21 +16,18 @@ import coil3.request.ImageRequest
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
 import dev.spofify.mobile.core.personal.PlaylistArtworkRequest
 import dev.spofify.mobile.core.personal.PlaylistArtworkSlot
-import dev.spofify.mobile.designsystem.SpofifySurfaces
-import dev.spofify.mobile.feature.library.MusicRowGeometry
 import java.security.MessageDigest
 
 /** The account loader owns decoded images. Never retain a painter from a different revision or account. */
 @Composable
-private fun playlistPainter(summary: PersonalPlaylistSummary, slot: PlaylistArtworkSlot, loader: ImageLoader): Painter? {
+private fun bannerPainter(summary: PersonalPlaylistSummary, loader: ImageLoader): Painter? {
     if (summary.artworkRevision == 0L) return null
-    val data = PlaylistArtworkRequest(summary.id, summary.artworkRevision, slot)
+    val data = PlaylistArtworkRequest(summary.id, summary.artworkRevision, PlaylistArtworkSlot.BANNER)
     return key(loader, data) {
         val context = LocalContext.current
-        val thumbnail = with(LocalDensity.current) { MusicRowGeometry.ARTWORK_SLOT.dp.roundToPx() }
-        val request = remember(context, thumbnail) {
-            ImageRequest.Builder(context).data(data).memoryCacheKey("playlist:${data.playlistId}:${data.revision}:${slot.path}")
-                .apply { if (slot == PlaylistArtworkSlot.COVER) size(thumbnail, thumbnail) }.build()
+        val request = remember(context, data) {
+            ImageRequest.Builder(context).data(data)
+                .memoryCacheKey("playlist:${data.playlistId}:${data.revision}:${data.slot.path}").build()
         }
         val painter = rememberAsyncImagePainter(request, loader)
         val state by painter.state.collectAsState()
@@ -55,13 +48,7 @@ internal fun playlistScenery(id: String): Int {
 @Composable
 internal fun PlaylistPanorama(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier,
     alignment: Alignment = Alignment.Center) {
-    val banner = playlistPainter(summary, PlaylistArtworkSlot.BANNER, loader)
+    val banner = bannerPainter(summary, loader)
         ?: painterResource(remember(summary.id) { playlistScenery(summary.id) })
     Image(banner, null, modifier, alignment = alignment, contentScale = ContentScale.Crop)
-}
-
-@Composable
-internal fun PlaylistLogo(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier) {
-    val cover = playlistPainter(summary, PlaylistArtworkSlot.COVER, loader) ?: return
-    Image(cover, null, modifier.clip(SpofifySurfaces.artwork), contentScale = ContentScale.Crop)
 }

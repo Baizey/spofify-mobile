@@ -7,7 +7,7 @@ The first playlist is nearest the player. Tap the picture or title for the full 
 - **Name** uses natural ordering (Mix 2 before Mix 10). **Recently played** uses the last actual play, not a visit, queue action or edit. A folder uses its most recently played descendant. Ties use Name.
 - **Custom order** shows the shared arrangement. Playlists not yet arranged follow at the root. The selected sort is a private device preference per server and account. Neither changing sort nor filtering writes to the account.
 - **Saved** shows completed playlist downloads; **Rules** shows rule playlists. Search matches names. Matching descendants keep their folders visible. Opening a folder starts a fresh view. Back restores the previous search, filter and scroll position.
-- The panorama uses the account's custom banner, or a bundled scene chosen by playlist ID, with a custom cover beside the controls when present. Both artwork slots use the existing private, revision-scoped [offline cache](android-offline-v2.md). The duration is shown only for a nonempty exact count and a known total. A complete matching set of cached songs can supply it without a network read.
+- The overview uses only the account's custom banner or a bundled scene chosen by playlist ID. Banners use the private, revision-scoped [offline cache](android-offline-v2.md). The duration is shown only for a nonempty exact count and a known total. A complete matching set of cached songs can supply it without a network read.
 
 ## Playlist detail
 

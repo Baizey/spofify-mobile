@@ -51,7 +51,7 @@ class PlaylistArtworkRenderingTest {
         }
     }
 
-    @Test fun reconnectFillsVisibleArtworkWithoutMovingRowsAndEachSlotFallsBackIndependently() {
+    @Test fun overviewLoadsOnlyBannersAndReconnectingKeepsRowsInPlace() {
         val summary = PersonalPlaylistSummary("sea", "Over the water", "", PersonalPlaylistKind.MANUAL, PersonalCountState.EXACT,
             8, 8, PersonalPlaylistCapabilities(false, false, false, true, false, false, false), 1, "", "", artworkRevision = 1)
         val rows = List(8) { index ->
@@ -80,11 +80,18 @@ class PlaylistArtworkRenderingTest {
         }
         val images = PlaylistArtworkSlot.entries.associateWith(::image)
         val misses = ConcurrentHashMap.newKeySet<PlaylistArtworkRequest>()
+        val requests = ConcurrentHashMap.newKeySet<PlaylistArtworkRequest>()
         val offline = artworkLoader(compose.activity, library, local = true, playlistArtwork = { misses.add(it); null })
         val online = artworkLoader(compose.activity, library, playlistArtwork = { request ->
-            val expected = if (request.playlistId == summary.id || request.playlistId == "list-0")
-                PlaylistArtworkSlot.BANNER else PlaylistArtworkSlot.COVER
-            images[request.slot]?.takeIf { request.slot == expected && request.playlistId != "absent" && request.revision == 1L }
+            requests.add(request)
+            // Both slots, banner only, cover only, or neither.
+            val available = when (request.playlistId) {
+                "list-0" -> true
+                summary.id -> request.slot == PlaylistArtworkSlot.BANNER
+                "absent" -> false
+                else -> request.slot == PlaylistArtworkSlot.COVER
+            }
+            images[request.slot]?.takeIf { available && request.revision == 1L }
         })
         var loader by mutableStateOf(offline)
         var detail by mutableStateOf(false)
@@ -110,27 +117,29 @@ class PlaylistArtworkRenderingTest {
                 check(screen().compress(Bitmap.CompressFormat.PNG, 100, it))
             }
             fun bounds(title: String) = compose.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            compose.waitUntil(10_000) { misses.size == titles.size * PlaylistArtworkSlot.entries.size }
+            compose.waitUntil(10_000) { misses.size >= titles.size }
+            assertEquals(setOf(PlaylistArtworkSlot.BANNER), misses.map { it.slot }.toSet())
             val before = titles.map(::bounds)
             val play = titles.map { compose.onNodeWithContentDescription("Play $it").fetchSemanticsNode().boundsInRoot }
-            // Sample the lower banner away from text/controls, and a sky pixel inside each custom logo.
+            // Sample the lower banner away from text and controls.
             fun banner(bitmap: Bitmap, index: Int) = bitmap.getPixel(bitmap.width / 2,
                 (play[index].center.y + play[index].height * .78f).toInt())
             val fallback = screen()
             compose.runOnIdle { loader = online }
             compose.waitUntil(10_000) {
-                val bitmap = screen()
-                banner(bitmap, 0) != banner(fallback, 0) && play.drop(1).dropLast(1).all {
-                    bitmap.getPixel((it.left - it.width * .58f).toInt(), (it.center.y - it.height * .3f).toInt()) == sky
-                }
+                requests.size >= titles.size && banner(screen(), 0) != banner(fallback, 0)
             }
-            assertEquals(banner(fallback, titles.lastIndex), banner(screen(), titles.lastIndex))
+            assertEquals(misses, requests)
+            val connected = screen()
+            for (index in 1..titles.lastIndex) {
+                assertEquals(banner(fallback, index), banner(connected, index))
+            }
             assertEquals(before, titles.map(::bounds))
             compose.onAllNodesWithContentDescription("Saved for offline").assertCountEquals(2)
             compose.onNodeWithContentDescription("Saving for offline: 3 of 8 songs verified").assertIsDisplayed()
             compose.onNodeWithContentDescription("Couldn’t save for offline").assertIsDisplayed()
             compose.onNodeWithContentDescription("Offline download pending").assertIsDisplayed()
-            capture("playlist-covers")
+            capture("playlist-overview")
             compose.runOnIdle { loader = offline; detail = true }
             fun skyPixel() = screen().run { getPixel(width / 2, height / 20) }
             val scenic = skyPixel()
