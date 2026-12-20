@@ -191,8 +191,12 @@ class AccountPersonalGoFixtureTest {
                     source.replica.view.first { it.connected }
                     stamp.addAndGet(300_001)
                     withContext(looper) { source.refreshAccount(); source.refreshAccount() }
-                    source.replica.snapshots.first { it.listsAt == stamp.get() && it.recentAt == stamp.get() }
-                    assertEquals(detail, source.replica.snapshots.value.details)
+                    // Account sync also refreshes each stale watch. Don't race the individual detail replies.
+                    val refreshed = source.replica.snapshots.first { snapshot ->
+                        snapshot.listsAt == stamp.get() && snapshot.recentAt == stamp.get() &&
+                            detail.keys.all { snapshot.details[it]?.refreshedAt == stamp.get() }
+                    }
+                    assertEquals(detail.mapValues { it.value.copy(refreshedAt = stamp.get()) }, refreshed.details)
                     val row = detail.getValue(manual).rows[1]
                     val store = MusicBlobStore(blobDir, freeBytes = { Long.MAX_VALUE })
                     val media = OfflineClient(sessions, identity)

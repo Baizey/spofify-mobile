@@ -237,7 +237,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             PlaylistProjection.STORED -> old?.copy(invalidated = true) ?: ReplicaPlaylist(summary.revision, rows)
             PlaylistProjection.UNMATERIALIZED -> old?.copy(invalidated = true)
         }
-        publish(data.copy(playlists = replace(data.playlists, summary), details =
+        // A live artwork change can overtake a scoped read without retiring its rows.
+        publish(data.copy(playlists = replace(data.playlists, summary.withLatestArtwork(prior)), details =
             if (summary.invalidRecipe) data.details - id else if (detail != null) data.details + (id to detail) else data.details))
         return true
     }
@@ -294,14 +295,14 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val removed = data.playlists.filterNot { it.id in ids }.mapTo(hashSetOf()) { it.id }
         val prior = data.playlists.associateBy { it.id }
         require(snap.playlists.none { it.revision < (prior[it.id]?.revision ?: 0) || it.id in data.deletedPlaylists })
-        val invalidated = snap.playlists.filter { it != prior[it.id] }.mapTo(hashSetOf()) { it.id } + removed
+        val invalidated = snap.playlists.filterNot { it.sameContentAs(prior[it.id]) }.mapTo(hashSetOf()) { it.id } + removed
         invalidated.forEach(::changed)
         confirmed = ids.keys
         connected = true
         syncIssue = null
         val now = clock.millis()
         publish(mergeServerHistory(data, snap.recent).copy(
-            playlists = snap.playlists,
+            playlists = snap.playlists.map { it.withLatestArtwork(prior[it.id]) },
             listsAt = now, recentAt = now, listsComplete = true,
             deletedPlaylists = data.deletedPlaylists + removed,
             details = data.details.filterKeys { it !in removed && ids[it]?.invalidRecipe != true }.mapValues { (id, detail) ->
@@ -346,10 +347,12 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         delta.deleted?.let { next = delete(next, it) }
         delta.playlist?.let { summary ->
             val id = summary.id
-            if (id in next.deletedPlaylists || next.playlists.any { it.id == id && it.revision > summary.revision }) return@let
+            val prior = next.playlists.firstOrNull { it.id == id }
+            if (id in next.deletedPlaylists || prior != null && prior.revision > summary.revision) return@let
             confirmed += id
+            next = next.copy(playlists = replace(next.playlists, summary.withLatestArtwork(prior)))
+            if (delta.entries == null && !delta.rowsInvalid && summary.sameContentAs(prior)) return@let
             changed(id)
-            next = next.copy(playlists = replace(next.playlists, summary))
             if (summary.invalidRecipe) {
                 next = next.copy(details = next.details - id)
                 return@let
@@ -383,7 +386,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
             if (id in revalidatable) detail // Only recorded audio is a candidate for live revalidation.
             else detail.copy(rows = detail.rows.map { it.copy(track = it.track.visible(online && id in shared)) })
         }
-        val lists = (data.playlists.map { saved[it.id]?.first ?: it } +
+        // A pin owns its membership, not its artwork. The latter follows account sync even offline.
+        val lists = (data.playlists.map { saved[it.id]?.first?.copy(artworkRevision = it.artworkRevision) ?: it } +
             saved.values.map { it.first }.filter { summary -> data.playlists.none { it.id == summary.id } }).map { summary ->
             val play = if (online) summary.id in shared else summary.capabilities.play
             val capabilities = if (summary.id !in saved && confirmsPlaylist(summary.id)) summary.capabilities.copy(

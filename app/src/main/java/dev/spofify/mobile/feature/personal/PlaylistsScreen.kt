@@ -21,6 +21,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
@@ -38,6 +39,7 @@ internal fun PlaylistsScreen(
     api: LivePersonal,
     playback: AppPlayback?,
     music: AccountMusic?,
+    loader: ImageLoader,
     onRules: (String?) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
@@ -77,10 +79,10 @@ internal fun PlaylistsScreen(
                 contentPadding = PaddingValues(top = 20.dp, bottom = 8.dp)) {
                 // Ascending state is used directly. reverseLayout puts A at the bottom, Z at the top.
                 items(state.items, key = { it.id }) { summary ->
-                    PlaylistSummaryRow(summary,
+                    PlaylistSummaryRow(summary, loader,
                         offlineStatus = offlineStatuses[summary.id],
                         onQueue = if (ready && summary.capabilities.play && summary.trackCount?.let { it > 0 } == true) ({ queue(summary) }) else null,
-                        onMore = { more = summary }, gestureBinding = playback to personalGestureBinding(summary, null, player)) { onOpenPlaylist(summary.id) }
+                        onMore = { more = summary }, gestureBinding = playback to personalGestureBinding(summary.copy(artworkRevision = 0), null, player)) { onOpenPlaylist(summary.id) }
                 }
             }
         }
@@ -110,6 +112,7 @@ internal fun PlaylistsScreen(
 @Composable
 internal fun PlaylistSummaryRow(
     summary: PersonalPlaylistSummary,
+    loader: ImageLoader,
     offlineStatus: PlaylistOfflineStatus? = null,
     enabled: Boolean = true,
     onQueue: (() -> Unit)? = null,
@@ -123,7 +126,7 @@ internal fun PlaylistSummaryRow(
         Column(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
             Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
                 .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
-                PlaylistOfflineIndicator(offlineStatus, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), tile = true)
+                PlaylistCover(summary, loader, offlineStatus)
                 Spacer(Modifier.width(geometry.identityGap.dp))
                 Column(Modifier.weight(1f)) {
                     Text(summary.name, maxLines = 1, overflow = TextOverflow.Ellipsis,

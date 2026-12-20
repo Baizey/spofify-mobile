@@ -441,6 +441,12 @@ class AccountPersonalSourceTest {
             assertFalse(f.source.saveRules(draft, list.name, "", list.id, list.revision))
             f.update(PersonalUpdate(part = PlaylistPart(list, definition, "a".repeat(64), 0, emptyList(), false)))
             assertEquals(draft, f.source.replica.view.value.definitions[list.id])
+            val art = list.copy(artworkRevision = 1)
+            val commands = f.socket.commands().size
+            f.update(PersonalUpdate(change = PersonalChange(playlist = art)))
+            assertEquals(commands, f.socket.commands().size)
+            assertEquals(draft, f.source.replica.view.value.definitions[list.id])
+            assertTrue(f.source.replica.canPlaySharedPlaylist(list.id))
             val edited = draft.copy(sort = "title")
             assertFalse(f.source.saveRules(edited, list.name, "", list.id, list.revision - 1))
             assertTrue(f.source.saveRules(edited, list.name, "", list.id, list.revision))
@@ -508,6 +514,39 @@ class AccountPersonalSourceTest {
             assertEquals(listOf(replacement), accepted.rows)
             assertEquals(at.plusSeconds(1).toEpochMilli(), accepted.refreshedAt)
             assertTrue(accepted.hasContinuity)
+        }
+    }
+
+    @Test fun artworkChangesDuringTransferKeepTheTokenAndNeverRollBackNewerArtOrReloadRows() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        f.open()
+        val initial = summary.copy(trackCount = 3, availableCount = 3, artworkRevision = 1)
+        val row = PersonalManualEntry("one", 3, PersonalTrack("track", "track", "Song", true, PersonalCoverage(1, 1, 1)))
+        val rows = listOf(row, row.copy(id = "two", position = 4), row.copy(id = "three", position = 5))
+        val token = "a".repeat(64)
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(initial), emptyList())))
+        val replica = f.source.replica
+        val version = replica.version(initial.id)
+        f.source.watch(initial.id).use {
+            for (index in rows.indices) {
+                val part = initial.copy(artworkRevision = index + 1L)
+                if (index == 2) f.update(PersonalUpdate(change = PersonalChange(playlist = initial.copy(artworkRevision = 4))))
+                f.update(PersonalUpdate(part = PlaylistPart(part, token = token, offset = index,
+                    rows = listOf(rows[index]), more = index < rows.lastIndex)))
+            }
+            assertEquals(listOf(null, JsonPrimitive(token), JsonPrimitive(token)), f.socket.commands().map { it["known"] })
+            val saved = f.saved.read()
+            assertEquals(4L, saved.playlists.single().artworkRevision)
+            assertEquals(rows, saved.details.getValue(initial.id).rows)
+            f.update(PersonalUpdate(change = PersonalChange(playlist = initial.copy(artworkRevision = 5))))
+            f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(initial.copy(artworkRevision = 6)), emptyList())))
+            assertEquals(6L, f.saved.read().playlists.single().artworkRevision)
+            assertEquals(version, replica.version(initial.id))
+            assertEquals(saved.details, f.saved.read().details)
+            assertEquals(3, f.socket.commands().size)
+            f.update(PersonalUpdate(change = PersonalChange(playlist = initial.copy(artworkRevision = 7), rowsInvalid = true)))
+            assertEquals(4, f.socket.commands().size)
+            assertTrue(replica.detailStale(initial.id))
         }
     }
 

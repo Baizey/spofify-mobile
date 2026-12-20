@@ -52,7 +52,9 @@ class LibrarySyncNoticeTest {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column {
                         Box(Modifier.weight(1f)) {
-                            PlaylistsScreen(source, null, null, onRules = {}) {}
+                            val loader = remember { ImageLoader.Builder(compose.activity).build() }
+                            DisposableEffect(loader) { onDispose { loader.shutdown() } }
+                            PlaylistsScreen(source, null, null, loader, onRules = {}) {}
                             val account by source.replica.view.collectAsState()
                             MusicNotices(account.syncIssue, null, action, { action = null },
                                 bottomAnchoredList = true)

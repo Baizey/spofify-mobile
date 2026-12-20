@@ -101,7 +101,8 @@ internal fun PlaylistDetailScreen(
 
     val visibleRows = state.visibleRows
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+        if (summary != null) PlaylistBanner(summary, loader)
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(summary?.name ?: "Playlist", style = MaterialTheme.typography.titleLarge.copy(

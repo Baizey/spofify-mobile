@@ -58,6 +58,7 @@ internal class AccountPersonalSource(
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
+    val artwork = PlaylistArtworkCache(root, identity, sessions, replica)
     private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, recentRead)
     override val recent = recentHistory.view
     override val rules = RulePlaylistClient(sessions, identity)
@@ -90,6 +91,7 @@ internal class AccountPersonalSource(
             replica.restore(saved)
             while (beforeRestore.isNotEmpty()) beforeRestore.removeFirst().invoke()
             var last = saved
+            withContext(io) { artwork.prune() }
             replica.snapshots.collect { snapshot ->
                 if (snapshot == last) return@collect
                 withContext(io) {
@@ -106,6 +108,7 @@ internal class AccountPersonalSource(
                             }
                         }
                         if (published) {
+                            if (last.playlists != snapshot.playlists) artwork.prune()
                             last = snapshot
                             if (sessions.isCurrent(identity)) persisted.value = snapshot
                         }
@@ -281,7 +284,7 @@ internal class AccountPersonalSource(
             return
         }
         if (rows != null) {
-            val accepted = replica.replaceDetail(transfer.version, part.summary, rows, part.definition)
+            val accepted = replica.replaceDetail(transfer.version, transfer.summary, rows, part.definition)
             if (!accepted || replica.needsRuleDefinition(id)) replica.detailFailed(id)
             // An unchanged non-ready result is not permission to loop on screen re-entry.
             else if (replica.detailStale(id)) failedUntil[id] = monotonicMs() + READ_COOLDOWN_MS

@@ -84,7 +84,9 @@ internal fun MusicRoot(
     val source by player.music.sources.collectAsStateWithLifecycle()
     val retained by player.music.retainedExtras.collectAsStateWithLifecycle()
     val loader = remember(player, source) {
+        val grant = source.readOwner?.grant
         artworkLoader(context.applicationContext, source.library, source.local,
+            playlistArtwork = { player.music.personal.artwork.load(it, grant) },
             offlineArtwork = { kind, id -> player.music.catalog.artwork(kind, id)?.takeIf { source.content.isCurrent } }
         ) { id, recording, downloadOnly ->
             player.music.readRetainedContent(id, recording, downloadOnly = downloadOnly || source.local) { source.content.isCurrent }?.artwork
@@ -186,7 +188,7 @@ internal fun MusicRoot(
                     quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
             }
             composable("playlists") {
-                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music,
+                PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music, currentLoader,
                     onRules = { id -> navigation.navigate(if (id == null) "new-rules" else "rules/${Uri.encode(id)}") }) { id ->
                     navigation.navigate("playlist/${Uri.encode(id)}")
                 }
