@@ -50,10 +50,31 @@ lyrics_test=dev.spofify.mobile.playback.LyricsTimelineTest
 picker_test=dev.spofify.mobile.playback.DevicePickerTest
 seekbar_test=dev.spofify.mobile.playback.SeekbarStyleTest
 skip_test=dev.spofify.mobile.playback.OfflineSkipTest
+horizon_test=dev.spofify.mobile.feature.personal.PlaylistHorizonTest
+
+# A disconnected emulator otherwise leaves the next adb call waiting until job timeout.
+check_device() {
+    if ! timeout 5 "$adb" -s "$serial" get-state 2>/dev/null | grep -qx device; then
+        tail -100 "$state/emulator.log" >&2
+        exit 1
+    fi
+}
+
+# Isolate playback, IME transitions and full-screen captures from the larger browse suite.
+status=0
+timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
+    | tee "$outputs/horizon-instrumentation.txt" || status=$?
+check_device
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instrumentation.txt"; then
+    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/horizon-logcat.txt"
+    exit 1
+fi
+
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
-    -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test" "$runner" \
+    -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test,$horizon_test" "$runner" \
     | tee "$outputs/instrumentation.txt" || status=$?
+check_device
 renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
