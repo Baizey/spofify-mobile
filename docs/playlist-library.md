@@ -9,6 +9,12 @@ The first playlist is nearest the player. Tap the picture or title for the full 
 - **Saved** shows completed playlist downloads; **Rules** shows rule playlists. Search matches names. Matching descendants keep their folders visible. Opening a folder starts a fresh view. Back restores the previous search, filter and scroll position.
 - The panorama uses the account's custom banner, or a bundled scene chosen by playlist ID, with a custom cover beside the controls when present. Both artwork slots use the existing private, revision-scoped [offline cache](android-offline-v2.md). The duration is shown only for a nonempty exact count and a known total. A complete matching set of cached songs can supply it without a network read.
 
+## Playlist detail
+
+The banner collapses as you scroll away from the player. The song filter stays visible. Tap the compact title to restore the controls in place, or scroll back to the bottom. Clearing the filter restores the previous position. Neither scrolling nor filtering changes playback or queue order.
+
+The banner uses the same artwork and download state as the overview. Play starts the playlist or pauses/resumes its current occurrence. Shuffle controls the active queue. Song rows show known durations, with the current recording highlighted across all its occurrences. Swipe right to queue a song.
+
 ## Organize
 
 Use **+** for a playlist or folder. Manual and rule playlists start in Playlists. Folders start at the current level. **⋯** on a folder includes **New subfolder**, **Rename folder** and **Dissolve folder**. Dissolving promotes its contents one level without deleting any music.
@@ -21,4 +27,4 @@ Layout edits require a live account connection. The app displays only the confir
 
 ## Verification
 
-`PlaylistLibraryTest` exercises sibling projections, artwork seeds, duration, placement, conflicts and undo. Run `PlaylistMixTest`, `PlaylistArtworkRenderingTest`, `RuleFiltersTest` and `LibrarySyncNoticeTest` on a representative Android display to check the native interactions, rendering and offline transitions with synthetic data.
+`PlaylistLibraryTest` exercises sibling projections, artwork seeds, duration, placement, conflicts and undo. Run `PlaylistMixTest`, `PlaylistHorizonTest`, `PlaylistArtworkRenderingTest`, `RuleFiltersTest` and `LibrarySyncNoticeTest` on a representative Android display to check the native interactions, rendering and offline transitions with synthetic data.

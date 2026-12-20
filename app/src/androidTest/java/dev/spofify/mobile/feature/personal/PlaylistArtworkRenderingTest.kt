@@ -131,16 +131,24 @@ class PlaylistArtworkRenderingTest {
             compose.onNodeWithContentDescription("Couldn’t save for offline").assertIsDisplayed()
             compose.onNodeWithContentDescription("Offline download pending").assertIsDisplayed()
             capture("playlist-covers")
-            compose.runOnIdle { detail = true }
-            compose.waitUntil(10_000) { screen().run { getPixel(width * 3 / 4, height / 20) == sky } }
+            compose.runOnIdle { loader = offline; detail = true }
+            fun skyPixel() = screen().run { getPixel(width / 2, height / 20) }
+            val scenic = skyPixel()
             val withBanner = bounds(summary.name)
+            val lastSong = bounds("Song 8")
+            compose.runOnIdle { loader = online }
+            compose.waitUntil(10_000) { skyPixel() != scenic }
+            assertEquals(withBanner, bounds(summary.name))
+            assertEquals(lastSong, bounds("Song 8"))
             fun moreCenter(name: String) = compose.onNodeWithContentDescription("More actions for $name")
                 .fetchSemanticsNode().boundsInRoot.center.x
             assertEquals(moreCenter("Song 8"), moreCenter(summary.name), 1f)
             compose.onNodeWithText("Song 8").assertIsDisplayed()
             capture("playlist-banner")
             compose.runOnIdle { source.replica.receiveChange(PersonalChange(playlist = summary.copy(artworkRevision = 2))) }
-            compose.waitUntil(10_000) { bounds(summary.name).top < withBanner.top }
+            compose.waitUntil(10_000) { skyPixel() == scenic }
+            assertEquals(withBanner, bounds(summary.name))
+            assertEquals(lastSong, bounds("Song 8"))
             compose.onNodeWithText("Song 8").assertIsDisplayed()
         } finally { offline.shutdown(); online.shutdown() }
     }

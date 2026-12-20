@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import dev.spofify.mobile.feature.library.MusicQueryField
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +37,7 @@ import dev.spofify.mobile.core.personal.validFolderName
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicItemHeading
+import dev.spofify.mobile.feature.library.MusicQueryField
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
@@ -56,9 +56,10 @@ internal fun PersonalSongRow(
     onQueue: (() -> Unit)? = null,
     gestureBinding: Any = track,
     availability: String?,
+    showTiming: Boolean = false,
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = availability, cover = TrackCoverPreference.Retained(), onOpen = onPlay)
+        availability = availability, cover = TrackCoverPreference.Retained(), showTiming = showTiming, onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */
@@ -72,7 +73,7 @@ internal fun PersonalStatus(loading: Boolean, error: String?) {
 
 @Composable
 internal fun PersonalSongFilter(value: String, onChange: (String) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp)) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         MusicQueryField(value, onChange, label = "Filter songs", filter = true)
     }
 }

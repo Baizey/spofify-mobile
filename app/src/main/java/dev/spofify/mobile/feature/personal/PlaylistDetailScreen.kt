@@ -4,16 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -28,9 +23,6 @@ import dev.spofify.mobile.feature.library.observeRows
 import dev.spofify.mobile.feature.library.forRows
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
-import dev.spofify.mobile.feature.library.MusicRowGeometry
-import dev.spofify.mobile.designsystem.SpofifyGlyph
-import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.LocalActionNotice
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,43 +92,42 @@ internal fun PlaylistDetailScreen(
     BackHandler(onBack = onBack)
 
     val visibleRows = state.visibleRows
-    Column(Modifier.fillMaxSize()) {
-        if (summary != null) PlaylistBanner(summary, loader)
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(summary?.name ?: "Playlist", style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                summary?.let { Text(playlistCount(it), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    // Filtering has its own anchor. Clearing the query reveals the exact prior occurrence.
+    val songs = rememberLazyListState()
+    val list = if (state.filter.isBlank()) songs else rememberLazyListState()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val viewportHeight = maxHeight
+        Column(Modifier.fillMaxSize()) {
+            PlaylistHorizon(state, list, viewportHeight, loader, playback, playable,
+                playlistSaveControl(state, music), offlineStatus, onBack,
+                onPlay = {
+                    if (playback != null && playback.presentation.currentPlaylistId() == id) playback.toggle()
+                    else context?.let { send { playback?.playCollection(it) } }
+                }, onMore = { menu = true })
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                PersonalStatus(!state.loaded && state.message == null && !state.deleted, state.message)
             }
-            if (offlineStatus != null) PlaylistOfflineIndicator(offlineStatus, Modifier.widthIn(max = 96.dp))
-            IconButton({ menu = true }, Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
-                SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary?.name ?: "playlist"}", Modifier.size(24.dp))
+            if (state.rows.isNotEmpty() || state.filter.isNotBlank()) {
+                PersonalSongFilter(state.filter, model::filter)
             }
-        }
-        Box(Modifier.padding(horizontal = 20.dp)) {
-            PersonalStatus(!state.loaded && state.message == null && !state.deleted, state.message)
-        }
-        if (state.rows.isNotEmpty() || state.filter.isNotBlank()) PersonalSongFilter(state.filter, model::filter)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            val emptyMessage = when {
-                state.noMatches -> "No matches"
-                state.showEmpty -> "No songs yet"
-                else -> null
-            }
-            if (emptyMessage != null) Text(emptyMessage, Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            // Index 0 is at the visual bottom. Reverse the lazy indices, not the playlist order.
-            LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
-                items(visibleRows.asReversed(), key = { it.identity }) { row ->
-                    val saved = verifiedDownloads?.contains(row.track.id)
-                    PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
-                        availability = state.availability(row, offline, saved),
-                        onQueue = if (canQueueVisibleRow(state, row, player, music?.let { saved == true }))
-                            ({ queueRow(row) }) else null,
-                        gestureBinding = playback to personalGestureBinding(row, context, player))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val emptyMessage = when {
+                    state.noMatches -> "No matches"
+                    state.showEmpty -> "No songs yet"
+                    else -> null
+                }
+                if (emptyMessage != null) Text(emptyMessage, Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Index 0 is at the visual bottom. Reverse the lazy indices, not the playlist order.
+                LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
+                    items(visibleRows.asReversed(), key = { it.identity }) { row ->
+                        val saved = verifiedDownloads?.contains(row.track.id)
+                        PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
+                            availability = state.availability(row, offline, saved), showTiming = true,
+                            onQueue = if (canQueueVisibleRow(state, row, player, music?.let { saved == true }))
+                                ({ queueRow(row) }) else null,
+                            gestureBinding = playback to personalGestureBinding(row, context, player))
+                    }
                 }
             }
         }

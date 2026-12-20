@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.spofify.mobile.designsystem.CurrentTrackMarker
@@ -171,6 +172,7 @@ internal fun MusicRow(
     cover: TrackCoverPreference? = null,
     gutter: Int = MusicRowGeometry.EDGE_GUTTER,
     quickAction: (@Composable () -> Unit)? = null,
+    showTiming: Boolean = false,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
@@ -183,10 +185,11 @@ internal fun MusicRow(
     val cue = currentTrackCue(item.kind, item.id)
     val excluded = geometry.swipeEndExclusion(hasMore) + if (quickAction != null) MusicRowGeometry.ACTION_SLOT else 0
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue, excludeEnd = excluded.dp) {
-        Surface(color = containerColor) {
+        val highlight = showTiming && cue != TrackRowCue.NONE
+        Surface(color = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = .11f).compositeOver(containerColor) else containerColor) {
             // Title and credits share one row target; trailing controls handle their own taps.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min = if (showTiming) 66.dp else MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (trackNumber != null) {
@@ -198,7 +201,7 @@ internal fun MusicRow(
                         Spacer(Modifier.width(MusicRowGeometry.NUMBER_GAP.dp))
                     }
                     MusicArtwork(item.kind, item.id, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), cover = cover,
-                        cue = if (trackNumber == null) cue else TrackRowCue.NONE)
+                        cue = if (trackNumber == null && (!showTiming || availability != null)) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.name.ifBlank { "Unknown title" }, maxLines = if (stackAvailability) 2 else 1,
@@ -218,6 +221,11 @@ internal fun MusicRow(
                         availabilityNote?.let {
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    if (showTiming && availability == null) {
+                        if (highlight) CurrentTrackMarker(cue, Modifier.padding(horizontal = 10.dp))
+                        else if (item.durationMs > 0) Text(duration(item.durationMs), Modifier.padding(start = 8.dp),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!stackAvailability) availability?.let {
                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,

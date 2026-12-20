@@ -24,6 +24,21 @@ import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.playback.AccountMusic
 
+internal data class PlaylistSaveControl(val checked: Boolean, val enabled: Boolean, val change: (Boolean) -> Unit)
+
+/** The detail toolbar and both collection menus must agree on pending writes and offline removal. */
+@Composable
+internal fun playlistSaveControl(state: PlaylistDetailState, music: AccountMusic?): PlaylistSaveControl? {
+    val id = state.summary?.id ?: return null
+    val offline = music?.offlinePlaylists ?: return null
+    val wanted by offline.wanted.collectAsStateWithLifecycle()
+    val pending by offline.pending.collectAsStateWithLifecycle()
+    val connected by music.canManageDownloads.collectAsStateWithLifecycle()
+    val checked = id in wanted.orEmpty()
+    val enabled = wanted != null && id !in pending && (checked || connected && state.canSaveOnline)
+    return PlaylistSaveControl(checked, enabled) { music.setPlaylistOffline(id, it) }
+}
+
 /** Shared playlist menu for the list and detail screens. */
 @Composable
 internal fun PlaylistCollectionSheet(
@@ -38,11 +53,7 @@ internal fun PlaylistCollectionSheet(
     onDismiss: () -> Unit,
 ) {
     val summary = state.summary
-    val offline = music?.offlinePlaylists
-    val wanted = offline?.wanted?.collectAsStateWithLifecycle()?.value
-    val pending = offline?.pending?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val checked = summary?.id in wanted.orEmpty()
-    val connected = music?.canManageDownloads?.collectAsStateWithLifecycle()?.value == true
+    val save = playlistSaveControl(state, music)
     SpofifySheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             item("heading") {
@@ -55,15 +66,14 @@ internal fun PlaylistCollectionSheet(
             }
             if (summary != null) {
                 item("library") { SheetGroup("Library") }
-                if (offline != null) item("save-offline") {
-                    val enabled = wanted != null && summary.id !in pending && (checked || connected && state.canSaveOnline)
+                if (save != null) item("save-offline") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp)
-                        .toggleable(checked, enabled = enabled, role = Role.Switch) { music.setPlaylistOffline(summary.id, it) }
+                        .toggleable(save.checked, enabled = save.enabled, role = Role.Switch, onValueChange = save.change)
                         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(22.dp))
                         Text("Save for offline", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        SpofifySwitchIndicator(checked, enabled)
+                        SpofifySwitchIndicator(save.checked, save.enabled)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
