@@ -74,6 +74,9 @@ class PlaylistLayoutTest {
         assertEquals(arranged, arranged.arranged(playlists))
         assertEquals(listOf(a, b, c), arranged.arranged(emptyList()).rows)
         assertEquals(7, library.rows.size)
+        val mixed = listOf(summary("z", "Zulu"), summary("a", "alpha"), summary("b", "Alpha"),
+            summary("music", "🎵"), summary("other", "\ue000"))
+        assertEquals(listOf("a", "b", "z", "music", "other"), PlaylistLayout().arranged(mixed).rows.map { it.playlistId })
     }
 
     @Test fun moveReparentsWholeSubtreesRelativeToSiblingBoundariesAndDissolvePromotesInPlace() {

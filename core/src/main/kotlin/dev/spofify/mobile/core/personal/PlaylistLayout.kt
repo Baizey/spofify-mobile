@@ -55,7 +55,9 @@ data class PlaylistLayout(
     fun arranged(playlists: List<PersonalPlaylistSummary>): PlaylistLayout {
         val missing = playlists.associateByTo(mutableMapOf()) { it.id }
         val arranged = rows.filterTo(mutableListOf()) { it.isFolder || missing.remove(it.playlistId) != null }
-        missing.values.sortedWith(compareBy({ it.name }, { it.id })).mapTo(arranged) { PlaylistLayoutRow("p:${it.id}", 0) }
+        // Match the desktop custom tail, independent of the device locale and the Name projection.
+        missing.values.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+            .mapTo(arranged) { PlaylistLayoutRow("p:${it.id}", 0) }
         return copy(rows = arranged)
     }
 
