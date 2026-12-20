@@ -24,7 +24,8 @@ mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
 printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name mobile-credit --package "$image" --device pixel_6
 sudo chmod a+rw /dev/kvm
 "$adb" start-server
-"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu swiftshader -feature -Vulkan \
+# SwiftShader on Emulator 37.3.10 segfaults during Compose captures on the hosted runner.
+"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu lavapipe \
     -no-window -no-audio -no-snapshot -no-boot-anim > "$state/emulator.log" 2>&1 &
 emu_pid=$!
 for ((i = 0; i < 90; i++)); do
