@@ -61,7 +61,7 @@ private fun rememberFolded(list: LazyListState, constrained: Boolean): MutableSt
 internal fun PlaylistHorizon(
     state: PlaylistDetailState, list: LazyListState, height: Dp, loader: ImageLoader,
     playback: AppPlayback?, playable: Boolean, save: PlaylistSaveControl?, status: PlaylistOfflineStatus?,
-    onBack: () -> Unit, onPlay: () -> Unit, onMore: () -> Unit,
+    onPlay: () -> Unit, onMore: () -> Unit,
 ) {
     val summary = state.summary
     val title = summary?.name ?: "Playlist"
@@ -86,11 +86,10 @@ internal fun PlaylistHorizon(
             Row(Modifier.fillMaxWidth().background(if (folded) Color.Black.copy(alpha = .46f) else Color.Transparent)
                 .padding(horizontal = gutter, vertical = inset),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onBack, button) { SpofifyIcon(SpofifyGlyph.Back, "Back", tint = Color.White) }
                 if (folded) {
                     Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                        .clickable(onClickLabel = "Expand playlist controls", role = Role.Button) { folded = false }
-                        .padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .clickable(onClickLabel = "Expand playlist controls", role = Role.Button) { folded = false },
+                        verticalAlignment = Alignment.CenterVertically) {
                         Text(title, Modifier.weight(1f).semantics { heading() }, color = Color.White,
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)

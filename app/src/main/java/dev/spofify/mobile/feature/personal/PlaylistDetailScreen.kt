@@ -99,7 +99,7 @@ internal fun PlaylistDetailScreen(
         val viewportHeight = maxHeight
         Column(Modifier.fillMaxSize()) {
             PlaylistHorizon(state, list, viewportHeight, loader, playback, playable,
-                playlistSaveControl(state, music), offlineStatus, onBack,
+                playlistSaveControl(state, music), offlineStatus,
                 onPlay = {
                     if (playback != null && playback.presentation.currentPlaylistId() == id) playback.toggle()
                     else context?.let { send { playback?.playCollection(it) } }

@@ -99,6 +99,12 @@ class PlaylistHorizonTest {
     private fun icon(label: String) = compose.onNodeWithContentDescription(label)
     private fun list() = compose.onNode(hasScrollToIndexAction())
 
+    private fun assertSystemBack() {
+        icon("Back").assertDoesNotExist()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { assertEquals(1, backs) }
+    }
+
     @Test fun collapseAndFilterPreserveOccurrenceAndListeningPosition() = render(songs.size) { fixture ->
         val filter = icon("Filter songs")
         val more = icon("More actions for Night Drive")
@@ -112,6 +118,7 @@ class PlaylistHorizonTest {
         compose.onNodeWithText("23 songs · 1h 13m").assertIsDisplayed()
         compose.onNodeWithText("Night Ferry").performClick()
         icon("Pause Night Drive").assertIsDisplayed()
+        val titleStart = title.fetchSemanticsNode().boundsInRoot.left
         capture("expanded")
         val before = filter.fetchSemanticsNode().boundsInRoot.top
         list().performScrollToIndex(6)
@@ -119,6 +126,8 @@ class PlaylistHorizonTest {
         icon("Shuffle").assertDoesNotExist()
         assertTrue(filter.fetchSemanticsNode().boundsInRoot.top < before)
         val y = bottom()
+        assertEquals(titleStart, title.fetchSemanticsNode().boundsInRoot.left, 1f)
+        icon("Back").assertDoesNotExist()
         capture("compact")
         filter.performTextInput("refraction")
         filter.performImeAction()
@@ -138,8 +147,7 @@ class PlaylistHorizonTest {
             assertEquals("r22", fixture.resolved.last().first.entryId)
             assertEquals("r19", fixture.playback.presentation.queue?.current?.entryId)
         }
-        icon("Back").performClick()
-        compose.runOnIdle { assertEquals(1, backs) }
+        assertSystemBack()
     }
 
     @Test fun shortViewportCanCloseControlsAndRestoresScrollObservation() = render(songs.size) {
@@ -156,6 +164,7 @@ class PlaylistHorizonTest {
         more.assertIsDisplayed()
         list().performScrollToIndex(5)
         more.assertDoesNotExist()
+        assertSystemBack()
         list().performScrollToIndex(0)
         more.assertIsDisplayed()
     }
