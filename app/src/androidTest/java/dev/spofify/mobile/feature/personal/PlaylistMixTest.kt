@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import coil3.ImageLoader
@@ -225,7 +226,10 @@ class PlaylistMixTest {
         text("Folder created").assertIsDisplayed()
         icon("Dismiss").performClick()
         text("A trip").assertIsDisplayed()
-        icon("More actions for A trip").performClick()
+        // The name sheet requests the IME. Its system window can still cover the bottom
+        // row after Compose settles. Exercise the accessible button here, then tap Focus below.
+        icon("More actions for A trip").assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
         text("Rename folder").performClick()
         icon("Folder name").performTextReplacement("A walk")
         text("Save").performClick()
