@@ -24,7 +24,7 @@ mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
 printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name mobile-credit --package "$image" --device pixel_6
 sudo chmod a+rw /dev/kvm
 "$adb" start-server
-"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu swiftshader_indirect \
+"$ANDROID_HOME/emulator/emulator" -avd mobile-credit -port 5564 -accel on -gpu swiftshader -feature -Vulkan \
     -no-window -no-audio -no-snapshot -no-boot-anim > "$state/emulator.log" 2>&1 &
 emu_pid=$!
 for ((i = 0; i < 90; i++)); do
@@ -55,7 +55,10 @@ horizon_test=dev.spofify.mobile.feature.personal.PlaylistHorizonTest
 # A disconnected emulator otherwise leaves the next adb call waiting until job timeout.
 check_device() {
     if ! timeout 5 "$adb" -s "$serial" get-state 2>/dev/null | grep -qx device; then
-        tail -100 "$state/emulator.log" >&2
+        echo "Hosted emulator disconnected" >&2
+        ps -p "$emu_pid" -o pid,stat,rss,etime,comm >&2 || true
+        free -h >&2
+        grep -Ei 'fatal|error|warning|panic|crash' "$state/emulator.log" | tail -30 >&2 || true
         exit 1
     fi
 }
