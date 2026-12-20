@@ -301,6 +301,14 @@ internal class AccountPersonalSource(
     }
 
     override fun command(intent: PersonalIntent): Boolean {
+        if (intent.type == "setPlaylistLayout") {
+            val layout = intent.layout ?: return false
+            if (layout.revision != replica.view.value.layout.revision || !layout.isValid() ||
+                layout.rows.any { it.playlistId?.let(replica::confirmsPlaylist) == false }) return false
+            // Send once, with the caller's expected revision. Only a personal update can publish the edit.
+            return send(PersonalIntent(intent.type, layout = layout))
+        }
+        if (intent.layout != null) return false
         intent.playlistId?.let { id ->
             if (!replica.confirmsPlaylist(id) || intent.type == "copyPlaylist" && !replica.canPlaySharedPlaylist(id)) return false
         }
@@ -310,9 +318,12 @@ internal class AccountPersonalSource(
     private fun send(intent: PersonalIntent): Boolean {
         val owner = connectionGrant ?: return false
         if (!replica.view.value.connected) return false
+        val command = codec.encodeToJsonElement(intent) as JsonObject
+        // Reject oversize orders locally: writing an oversized frame would close the playback socket.
+        if (intent.layout != null && command.toString().encodeToByteArray().size > MAX_LAYOUT_COMMAND_BYTES) return false
         var sent = false
         sessions.publishIfCurrent(owner) {
-            sent = channel?.sendPersonal(codec.encodeToJsonElement(intent) as JsonObject) == true
+            sent = channel?.sendPersonal(command) == true
             if (!sent) recover()
         }
         return sent
@@ -426,5 +437,6 @@ internal class AccountPersonalSource(
     }
 }
 
+private val MAX_LAYOUT_COMMAND_BYTES = 64 * 1024 - """{"type":"personal","command":}""".length
 private const val READ_COOLDOWN_MS = 30_000L
 private const val READ_TIMEOUT_MS = 20_000L // Server personal jobs have a 15-second deadline.

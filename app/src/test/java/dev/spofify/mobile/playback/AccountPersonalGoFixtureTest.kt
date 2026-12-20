@@ -36,6 +36,80 @@ import org.junit.rules.TemporaryFolder
 class AccountPersonalGoFixtureTest {
     @get:Rule val folder = TemporaryFolder()
 
+    private class FixtureAudio : AudioExecutor {
+        override val observations = emptyFlow<AudioObservation>()
+        private var facts = AudioFacts()
+        override fun facts() = facts
+        override fun pause() { facts = facts.copy(isPlaying = false) }
+        override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = error("Use guarded execute")
+        override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
+            desiredPlaying: Boolean, isAuthorized: () -> Boolean): AudioResult {
+            if (!isAuthorized()) return AudioResult.REJECTED
+            facts = AudioFacts(binding, elapsed, duration = track?.duration ?: 0.0, isPlaying = desiredPlaying)
+            return AudioResult.OK
+        }
+    }
+
+    /** Both clients run on the same serialized test looper, but use distinct real sockets and caches. */
+    private suspend fun verifyLayoutAndPlaylistPlayback(sessions: SessionRepository, grant: OnlineGrant, scope: CoroutineScope,
+        source: AccountPersonalSource, channel: AccountChannel, reference: PlaybackTrackReference, context: PlaybackContext): PlaylistLayout {
+        val peer = AccountPersonalSource(folder.newFolder("peer"), grant.identity, sessions, scope,
+            monotonicMs = { System.nanoTime() / 1_000_000 })
+        val socket = AccountChannel(sessions.playbackTransport(grant.identity), FixtureAudio(), scope)
+        peer.attach(socket)
+        val layoutChange = CompletableDeferred<JsonObject>()
+        val playedChange = CompletableDeferred<JsonObject>()
+        val listener = socket.onPersonal { update, _ ->
+            val change = update?.get("change")?.jsonObject ?: return@onPersonal
+            if ("layout" in change) layoutChange.complete(change)
+            if ("playlistPlayedAt" in change) playedChange.complete(change)
+        }
+        socket.connect("Peer", "fixture-peer", grant)
+        try {
+            val initial = peer.replica.view.first { it.connected }
+            assertEquals(PlaylistLayout(), initial.layout)
+            assertTrue(initial.playlistPlayedAt.isEmpty())
+            val folderRow = PlaylistLayoutRow("f:" + "a".repeat(32), 0, "Sunday 🎵")
+            val proposal = PlaylistLayout(rows = listOf(folderRow, PlaylistLayoutRow("p:${context.id}", 1)))
+            val confirmed = proposal.copy(revision = 1)
+            val conflict = CompletableDeferred<JsonObject>()
+            channel.onPersonal { update, _ -> update?.get("snapshot")?.let { conflict.complete(it.jsonObject) } }.use {
+                // The second command leaves before the first echo, hence races on revision zero.
+                assertTrue(source.command(PersonalIntent("setPlaylistLayout", layout = proposal)))
+                assertTrue(source.command(PersonalIntent("setPlaylistLayout", layout = PlaylistLayout())))
+                assertEquals(confirmed, Json.decodeFromJsonElement<PlaylistLayout>(conflict.await().getValue("layout")))
+            }
+            assertTrue(source.replica.view.value.connected)
+            assertEquals(confirmed, source.replica.view.value.layout)
+            assertEquals(setOf("layout"), layoutChange.await().keys)
+            val broadcast = peer.replica.view.first { it.layout.revision > 0 }
+            assertEquals(confirmed, broadcast.layout)
+            assertTrue(broadcast.playlistPlayedAt.isEmpty())
+            assertTrue(channel.playTrack(reference, context))
+            channel.state.first { it.localOutput && it.isPlaying && it.current?.let { row ->
+                row.entryId == reference.entryId && isPublishedQueueKey(row.key)
+            } == true }
+            val played = source.replica.view.first { context.id in it.playlistPlayedAt }.playlistPlayedAt
+            assertEquals(setOf(context.id), played.keys)
+            assertTrue(played.getValue(context.id) > 1_000_000_000_000L)
+            assertEquals(setOf("playlistPlayedAt"), playedChange.await().keys)
+            assertEquals(played, peer.replica.view.first { it.playlistPlayedAt.isNotEmpty() }.playlistPlayedAt)
+            socket.connect("Peer", "fixture-peer", grant)
+            assertFalse(peer.replica.view.value.connected)
+            assertFalse(peer.command(PersonalIntent("setPlaylistLayout", layout = confirmed)))
+            val reconnected = peer.replica.view.first { it.connected }
+            assertEquals(confirmed, reconnected.layout)
+            assertEquals(played, reconnected.playlistPlayedAt)
+            assertTrue(peer.command(PersonalIntent("clearHistory")))
+            assertEquals(confirmed, source.replica.view.first { it.playlistPlayedAt.isEmpty() }.layout)
+            return confirmed
+        } finally {
+            listener.close()
+            peer.attach(null)
+            socket.close()
+        }
+    }
+
     @Test(timeout = 90_000)
     fun productionClientsPreserveSavedOccurrencesAcrossFailedRefreshAndOfflineReopen() = runBlocking {
         val executable = System.getenv("SPOFIFY_GO_FIXTURE_BIN")
@@ -109,14 +183,7 @@ class AccountPersonalGoFixtureTest {
                         AccountPersonalSource(cacheDir, identity, sessions, scope, replica = AccountPersonalReplica(clock),
                             monotonicMs = { System.nanoTime() / 1_000_000 }, wantedOfflinePlaylists = { wanted })
                     }
-                    val audio = object : AudioExecutor {
-                        override val observations = emptyFlow<AudioObservation>()
-                        override fun facts() = AudioFacts()
-                        override fun pause() = Unit
-                        override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = AudioResult.OK
-                        override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
-                            desiredPlaying: Boolean, isAuthorized: () -> Boolean) = AudioResult.OK
-                    }
+                    val audio = FixtureAudio()
                     val channel = withContext(looper) {
                         AccountChannel(sessions.playbackTransport(identity), audio, scope,
                             canPlaySharedPlaylist = source.replica::canPlaySharedPlaylist,
@@ -142,16 +209,19 @@ class AccountPersonalGoFixtureTest {
                     }
                     val completeRows = detail.getValue(complete).rows
                     assertEquals(completeIds, completeRows.map { it.track.id })
+                    val duration = initial.playlists.single { it.id == complete }.durationMs
+                    assertTrue(duration > 0)
+                    assertEquals(completeRows.sumOf { it.track.durationMs }, duration)
                     assertEquals(listOf(expectedCredit), completeRows.last().track.artists)
                     val chosen = completeRows[1]
                     val reference = PlaybackTrackReference(chosen.track.id, entryId = chosen.id)
                     val context = PlaybackContext("playlist", complete, name = "Synthetic Complete Duplicates")
-                    withContext(looper) {
+                    val confirmedLayout = withContext(looper) {
                         assertTrue(source.replica.canPlaySharedPlaylist(complete))
                         assertTrue(source.replica.canPlaySharedPlaylist(derived))
-                        assertTrue(channel.playTrack(reference, context))
+                        verifyLayoutAndPlaylistPlayback(sessions, grant, scope, source, channel, reference, context)
                     }
-                    channel.state.first { it.current?.let { row -> row.entryId == chosen.id && isPublishedQueueKey(row.key) } == true }
+                    assertEquals(detail, source.replica.snapshots.value.details)
 
                     // Model the available playback socket preceding its personal snapshot. Cached
                     // membership (including duplicate IDs) already exists, but live personal edits
@@ -388,6 +458,8 @@ class AccountPersonalGoFixtureTest {
                     }
                     val reopened = reopenedSource.replica.view.value
                     assertFalse(reopened.connected)
+                    assertEquals(confirmedLayout, reopened.layout)
+                    assertTrue(reopened.playlistPlayedAt.getValue(complete) > 0)
                     assertEquals(completeRows.map { it.id }, reopened.details.getValue(complete).rows.map { it.id })
                     val selection = requireNotNull(reopenedSource.resolveCachedPlaylist(context, reference, completeIds.toSet()))
                     assertEquals(1, selection.selectedIndex)

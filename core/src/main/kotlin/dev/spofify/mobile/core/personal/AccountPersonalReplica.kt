@@ -19,6 +19,7 @@ data class PersonalIntent(
     val known: String? = null,
     val offset: Int? = null,
     val definition: RuleDefinition? = null,
+    val layout: PlaylistLayout? = null,
 )
 
 @Serializable
@@ -51,12 +52,19 @@ data class PlaylistPart(
 )
 
 @Serializable
-data class PersonalSnapshot(val playlists: List<PersonalPlaylistSummary>, val recent: List<PersonalHistoryEntry>)
+data class PersonalSnapshot(
+    val playlists: List<PersonalPlaylistSummary>,
+    val recent: List<PersonalHistoryEntry>,
+    val layout: PlaylistLayout? = null,
+    val playlistPlayedAt: Map<String, Long> = emptyMap(),
+)
 
 @Serializable
 data class PersonalChange(
     val playlist: PersonalPlaylistSummary? = null, val deleted: String? = null,
     val entries: EntryChange? = null, val recent: RecentChange? = null, val rowsInvalid: Boolean = false,
+    val layout: PlaylistLayout? = null,
+    val playlistPlayedAt: Map<String, Long>? = null,
 )
 
 @Serializable
@@ -95,6 +103,8 @@ data class PersonalCacheSnapshot(
     val deletedPlaylists: Set<String> = emptySet(),
     val recentV1: RecentHistorySnapshot? = null,
     val historyReset: Long = 0,
+    val layout: PlaylistLayout = PlaylistLayout(),
+    val playlistPlayedAt: Map<String, Long> = emptyMap(),
 )
 
 enum class PersonalSyncIssue { RETRYING, UNAVAILABLE }
@@ -116,6 +126,8 @@ data class PersonalReplicaView(
     val definitions: Map<String, RuleDefinition> = emptyMap(),
     /** Whether the row projection could use remote audio, independent of account sync. */
     val playbackOnline: Boolean = false,
+    val layout: PlaylistLayout = PlaylistLayout(),
+    val playlistPlayedAt: Map<String, Long> = emptyMap(),
 ) {
     val personalUnavailable get() = syncIssue != null
 }
@@ -153,7 +165,13 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         definitions.remove(id)
     }
 
-    fun restore(data: PersonalCacheSnapshot) { check(!ready); ready = true; publish(data) }
+    fun restore(data: PersonalCacheSnapshot) {
+        check(!ready)
+        ready = true
+        val ids = data.playlists.mapTo(hashSetOf()) { it.id }
+        publish(data.copy(layout = if (data.layout.validConfirmation()) data.layout.restrictTo(ids) else PlaylistLayout(),
+            playlistPlayedAt = data.playlistPlayedAt.filterKeys { it in ids }))
+    }
 
     fun availability(online: Boolean, ids: Set<String>) {
         this.online = online
@@ -288,6 +306,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
 
     fun receiveSnapshot(snap: PersonalSnapshot) {
         require(validRecent(snap.recent))
+        val layout = snap.layout ?: PlaylistLayout()
+        require(layout.validConfirmation())
         val ids = snap.playlists.associateBy { it.id }
         require(ids.size == snap.playlists.size && ids.size <= PLAYLIST_QUOTA && snap.playlists.all(::validPlaylistSummary))
         val data = durable.value
@@ -303,6 +323,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         val now = clock.millis()
         publish(mergeServerHistory(data, snap.recent).copy(
             playlists = snap.playlists.map { it.withLatestArtwork(prior[it.id]) },
+            layout = layout.restrictTo(confirmed),
+            playlistPlayedAt = snap.playlistPlayedAt.filterKeys { it in confirmed },
             listsAt = now, recentAt = now, listsComplete = true,
             deletedPlaylists = data.deletedPlaylists + removed,
             details = data.details.filterKeys { it !in removed && ids[it]?.invalidRecipe != true }.mapValues { (id, detail) ->
@@ -320,13 +342,15 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         confirmed -= id
         changed(id)
         return data.copy(playlists = data.playlists.filterNot { it.id == id }, details = data.details - id,
-            deletedPlaylists = data.deletedPlaylists + id)
+            deletedPlaylists = data.deletedPlaylists + id, layout = data.layout.restrictTo(confirmed),
+            playlistPlayedAt = data.playlistPlayedAt - id)
     }
 
     /** Returns the playlist to repair when a confirmed edit cannot update its rows exactly. */
     fun receiveChange(delta: PersonalChange): String? {
         if (!connected) return null
         require(delta.playlist == null || validPlaylistSummary(delta.playlist))
+        require(delta.layout == null || delta.layout.validConfirmation())
         var next = durable.value
         var repair: String? = null
         delta.recent?.let { edit ->
@@ -370,12 +394,22 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
                 repair = id
             }
         }
-        publish(next)
+        // These are independent account projections, not edits to a playlist or its row transfer.
+        delta.layout?.let { layout ->
+            if (layout.revision >= next.layout.revision) next = next.copy(layout = layout.restrictTo(confirmed))
+        }
+        delta.playlistPlayedAt?.let { times -> next = next.copy(playlistPlayedAt = times.filterKeys { it in confirmed }) }
+        publish(next, orderOnly = delta.playlist == null && delta.deleted == null && delta.recent == null)
         return repair
     }
 
-    private fun publish(data: PersonalCacheSnapshot) {
+    private fun publish(data: PersonalCacheSnapshot, orderOnly: Boolean = false) {
         durable.value = data
+        if (orderOnly) {
+            // A play or reorder does not need to re-project every saved track on the player looper.
+            mutable.value = mutable.value.copy(layout = data.layout, playlistPlayedAt = data.playlistPlayedAt)
+            return
+        }
         val recent = (data.recent + data.localPlays).distinctBy(::key).sortedWith(historyOrder).take(RECENT_LIMIT)
         fun PersonalTrack.visible(remote: Boolean) = copy(hasAudio = remote && hasAudio || id in available)
         val shared = data.playlists.filter { sharedPlayable(it, data.details[it.id]) }.mapTo(hashSetOf()) { it.id }
@@ -398,7 +432,8 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
         mutable.value = PersonalReplicaView(connected, lists, recent.map { it.copy(track = it.track.visible(online)) }, details,
             ready, data.recentAt != null || data.localPlays.isNotEmpty(), data.listsAt != null || lists.isNotEmpty(),
             data.listsComplete, data.deletedPlaylists, shared - saved.keys, syncIssue = syncIssue, failedDetails = failedDetails.toSet(),
-            revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap(), playbackOnline = online)
+            revalidatableManualPlaylistIds = revalidatable, definitions = definitions.toMap(), playbackOnline = online,
+            layout = data.layout, playlistPlayedAt = data.playlistPlayedAt)
     }
 
     private fun applyEntries(original: List<PersonalManualEntry>, edit: EntryChange?): List<PersonalManualEntry>? {
