@@ -3,6 +3,7 @@ package dev.spofify.mobile.feature.personal
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -74,6 +75,19 @@ internal fun PlaylistsScreen(
     }
 }
 
+// A reverse list can retain the previous first key and leave only the new row’s title
+// inside its padding. Reveal the entire card before the user acts on it.
+private fun LazyListState.revealRow(siblings: List<PlaylistNode>, key: String) {
+    val index = siblings.indexOfFirst { it.key == key }
+    if (index < 0) return
+    val info = layoutInfo
+    val fullyVisible = info.visibleItemsInfo.any {
+        it.key == key && it.index == index && it.offset >= 0 &&
+            it.offset + it.size <= info.viewportEndOffset - info.afterContentPadding
+    }
+    if (!fullyVisible) requestScrollToItem(index)
+}
+
 @Composable
 private fun PlaylistPage(
     api: LivePersonal, playback: AppPlayback?, actions: PlaylistListen?, music: AccountMusic?, loader: ImageLoader,
@@ -115,21 +129,14 @@ private fun PlaylistPage(
     val notice = state.notice
     LaunchedEffect(notice) {
         if (notice == null) return@LaunchedEffect
-        if (notice.reveal != null) {
-            val index = siblings.indexOfFirst { it.key == notice.reveal }
-            if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == notice.reveal }) list.scrollToItem(index)
-        }
+        notice.reveal?.let { list.revealRow(siblings, it) }
         delay(6_000)
         model.dismiss(notice)
     }
     val aim = order?.target.takeIf { order?.keyboard == true }
     LaunchedEffect(aim) {
         if (aim?.node == null || aim.placement == Placement.PARENT) return@LaunchedEffect
-        val index = siblings.indexOfFirst { it.key == aim.node.key }
-        val info = list.layoutInfo
-        if (index >= 0 && info.visibleItemsInfo.none { it.index == index && it.offset >= 0 && it.offset + it.size <= info.viewportEndOffset }) {
-            list.scrollToItem(index)
-        }
+        list.revealRow(siblings, aim.node.key)
     }
     val first = siblings.firstOrNull()?.key
     var priorFirst by remember(list) { mutableStateOf(first) }

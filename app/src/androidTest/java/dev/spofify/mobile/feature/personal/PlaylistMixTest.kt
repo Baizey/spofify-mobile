@@ -14,9 +14,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.personal.*
@@ -80,7 +80,8 @@ class PlaylistMixTest {
             PersonalCountState.EXACT, size, size, PersonalPlaylistCapabilities(!rule, !rule, rule, true, true, true, !rule),
             1, "", "", evaluationState = PersonalEvaluationState.READY.takeIf { rule }, durationMs = minutes * 60_000)
 
-    private fun render(fixture: OfflineHistoryPlayback? = null, preferences: PlaylistSortPreferences? = null, keyboard: Boolean = false) {
+    private fun render(fixture: OfflineHistoryPlayback? = null, preferences: PlaylistSortPreferences? = null,
+        keyboard: Boolean = false, viewport: Modifier = Modifier) {
         compose.setContent {
             if (keyboard) {
                 val input = LocalInputModeManager.current
@@ -90,7 +91,7 @@ class PlaylistMixTest {
                 val loader = remember { ImageLoader.Builder(compose.activity).build() }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column {
+                    Column(viewport) {
                         Box(Modifier.weight(1f)) {
                             PlaylistsScreen(source, fixture?.playback, null, loader, onRules = {}, preferences = preferences) { opened += it }
                         }
@@ -218,7 +219,7 @@ class PlaylistMixTest {
     }
 
     @Test fun folderActionsCreateTrimRenameAndDissolveWithoutDeletingChildren() {
-        render()
+        render(viewport = Modifier.wrapContentHeight().height(720.dp))
         icon("New playlist or folder").performClick()
         text("Folder").performClick()
         icon("Folder name").performTextReplacement("  A trip  ")
@@ -226,10 +227,7 @@ class PlaylistMixTest {
         text("Folder created").assertIsDisplayed()
         icon("Dismiss").performClick()
         text("A trip").assertIsDisplayed()
-        // The name sheet requests the IME. Its system window can still cover the bottom
-        // row after Compose settles. Exercise the accessible button here, then tap Focus below.
-        icon("More actions for A trip").assertIsDisplayed().assertIsEnabled()
-            .performSemanticsAction(SemanticsActions.OnClick)
+        icon("More actions for A trip").assertIsDisplayed().assertIsEnabled().performClick()
         text("Rename folder").performClick()
         icon("Folder name").performTextReplacement("A walk")
         text("Save").performClick()
