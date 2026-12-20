@@ -28,10 +28,11 @@ internal class OfflineHistoryPlayback(
             }
         }, scope, library = object : LocalPlaybackLibrary {
             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?): LocalPlaybackRows? {
-                if (track == null || track.id !in available) return null
-                val entries = if (context?.kind == "playlist") playlistEntries else listOf(track)
-                val selected = entries.indexOf(track).takeIf { it >= 0 } ?: return null
-                resolved += track to context
+                val requested = track ?: playlistEntries.firstOrNull()?.takeIf { context?.kind == "playlist" } ?: return null
+                if (requested.id !in available) return null
+                val entries = if (context?.kind == "playlist") playlistEntries else listOf(requested)
+                val selected = entries.indexOf(requested).takeIf { it >= 0 } ?: return null
+                resolved += requested to context
                 return LocalPlaybackRows(entries.map { entry ->
                     PlaybackTrack(entry.id, entry.id, emptyList(), "", "", 60.0, 0, 0, "", entryId = entry.entryId)
                 }, selected)

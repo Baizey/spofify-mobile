@@ -1,21 +1,20 @@
 package dev.spofify.mobile.feature.personal
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -24,16 +23,16 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
-import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
-import dev.spofify.mobile.playback.AccountMusic
-import dev.spofify.mobile.feature.library.observeRows
-import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.PlaylistOfflineStatus
 import dev.spofify.mobile.designsystem.*
-import dev.spofify.mobile.feature.library.MusicRowGeometry
+import dev.spofify.mobile.feature.library.observeRows
+import dev.spofify.mobile.playback.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistsScreen(
     api: LivePersonal,
@@ -41,6 +40,7 @@ internal fun PlaylistsScreen(
     music: AccountMusic?,
     loader: ImageLoader,
     onRules: (String?) -> Unit,
+    preferences: PlaylistSortPreferences? = null,
     onOpenPlaylist: (String) -> Unit,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
@@ -48,100 +48,180 @@ internal fun PlaylistsScreen(
         factory = viewModelFactory { initializer { PlaylistsViewModel(api) } })
     val state by model.state.collectAsStateWithLifecycle()
     val offlineStatuses = music?.offlinePlaylistStatuses?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val player = playback?.observeRows()
-    val ready = player?.canLoadTrack == true
-    var chooseType by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
-    var more by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
-    val queue: (PersonalPlaylistSummary) -> Unit = { summary ->
-        if (playback?.presentation?.canLoadTrack == true && model.state.value.items.any { it.id == summary.id }) {
-            playback.queueCollection(playlistContext(summary))
-        }
-    }
+    var sort by rememberSaveable { mutableStateOf(preferences?.read() ?: PlaylistSort.NAME) }
+    var folderKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    val pages = rememberSaveableStateHolder()
+    val folder = state.library.nodes[folderKey]
     LaunchedEffect(model) { model.refresh() }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("Playlists", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            IconButton({ chooseType = true }, enabled = state.canCreate, modifier = Modifier.size(48.dp)) {
-                SpofifyIcon(SpofifyGlyph.Plus, "Create playlist", Modifier.size(24.dp))
-            }
-        }
-        Box(Modifier.padding(horizontal = 20.dp)) {
-            PersonalStatus(!state.loaded || state.syncing && state.items.isEmpty(), state.message)
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (state.loaded && !state.syncing && state.items.isEmpty() && state.message == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else LazyColumn(Modifier.fillMaxSize(), reverseLayout = true,
-                contentPadding = PaddingValues(top = 20.dp, bottom = 8.dp)) {
-                // Ascending state is used directly. reverseLayout puts A at the bottom, Z at the top.
-                items(state.items, key = { it.id }) { summary ->
-                    PlaylistSummaryRow(summary, loader,
-                        offlineStatus = offlineStatuses[summary.id],
-                        onQueue = if (ready && summary.capabilities.play && summary.trackCount?.let { it > 0 } == true) ({ queue(summary) }) else null,
-                        onMore = { more = summary }, gestureBinding = playback to personalGestureBinding(summary.copy(artworkRevision = 0), null, player)) { onOpenPlaylist(summary.id) }
-                }
-            }
-        }
+    LaunchedEffect(state.loaded, folder, state.canCreate) {
+        if (state.loaded && folder == null) folderKey = null
+        if (!state.canCreate) editing = false
     }
-    if (chooseType) SpofifySheet({ chooseType = false }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            SheetHeading("New playlist")
-            SheetAction("Manual playlist", SpofifyGlyph.Playlists, state.canCreate) {
-                chooseType = false
-                creating = true
-            }
-            SheetAction("Rule playlist", SpofifyGlyph.Edit, state.canCreate && api.rules != null) {
-                chooseType = false
-                onRules(null)
-            }
-        }
+    if (!state.loaded) {
+        PersonalStatus(true, state.message)
+        return
     }
-    if (creating) PlaylistNameSheet("New playlist", enabled = state.canCreate,
-        onDismiss = { creating = false }, onSave = model::create)
-    more?.let { selection ->
-        state.items.firstOrNull { it.id == selection.id }?.let { summary ->
-            PlaylistSummaryActions(api, summary, playback, music, onRules = { onRules(it) }, onDismiss = { more = null })
-        }
+    // Each folder retains its own search, facet and reverse-list position across drilldown and navigation.
+    pages.SaveableStateProvider(folder?.key ?: "root") {
+        PlaylistPage(api, playback, music, loader, model, state, offlineStatuses, folder, sort, editing,
+            onEdit = { editing = !editing },
+            onSort = { sort = it; preferences?.save(it) },
+            onFolder = { child -> pages.removeState(child); folderKey = child },
+            onParent = { folderKey = folder?.parent },
+            onRules = onRules, onOpenPlaylist = onOpenPlaylist)
     }
 }
 
 @Composable
-internal fun PlaylistSummaryRow(
-    summary: PersonalPlaylistSummary,
-    loader: ImageLoader,
-    offlineStatus: PlaylistOfflineStatus? = null,
-    enabled: Boolean = true,
-    onQueue: (() -> Unit)? = null,
-    onMore: (() -> Unit)? = null,
-    gestureBinding: Any = summary,
-    onClick: () -> Unit,
+private fun PlaylistPage(
+    api: LivePersonal, playback: AppPlayback?, music: AccountMusic?, loader: ImageLoader,
+    model: PlaylistsViewModel, state: PlaylistsState, statuses: Map<String, PlaylistOfflineStatus>,
+    folder: PlaylistNode?, sort: PlaylistSort, editing: Boolean, onEdit: () -> Unit,
+    onSort: (PlaylistSort) -> Unit, onFolder: (String) -> Unit, onParent: () -> Unit,
+    onRules: (String?) -> Unit, onOpenPlaylist: (String) -> Unit,
 ) {
-    val geometry = MusicRowGeometry()
-    SwipeActionSurface(binding = gestureBinding, onRight = onQueue,
-        excludeEnd = geometry.swipeEndExclusion(onMore != null).dp) {
-        Column(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
-                .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
-                PlaylistCover(summary, loader, offlineStatus)
-                Spacer(Modifier.width(geometry.identityGap.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(summary.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.11.sp, fontWeight = FontWeight(560)))
-                    Text(playlistCount(summary), Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.8.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
-                    onMore?.let { action -> IconButton(action, Modifier.fillMaxSize()) {
-                        SpofifyIcon(SpofifyGlyph.More, "More actions for ${summary.name}", Modifier.size(24.dp))
-                    } }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
+    var filter by rememberSaveable { mutableStateOf(PlaylistFilter.ALL) }
+    var panel by remember { mutableStateOf<PlaylistPanel?>(null) }
+    var header by remember { mutableIntStateOf(0) }
+    val library = state.library
+    val siblings = remember(library, folder, sort, query, filter, statuses) {
+        library.children(folder?.key, sort, filter, query.orEmpty(), statuses)
+    }
+    val list = key(sort, filter, query) { rememberLazyListState() }
+    val order = if (editing && state.canCreate && sort == PlaylistSort.CUSTOM && filter == PlaylistFilter.ALL && query == null) {
+        remember(library.layout, folder?.key, state.savingLayout) {
+            PlaylistOrder(library.layout, folder, library.nodes[folder?.parent], siblings) { layout, text, reveal ->
+                model.editLayout(layout, text, reveal)
+            }
+        }
+    } else null
+    // A folder may have been entered from search or a filtered parent, where placement is unavailable.
+    LaunchedEffect(editing, order == null) {
+        if (editing && order == null && state.canCreate) onEdit()
+    }
+    val back: () -> Unit = {
+        when {
+            order?.lifted != null -> order.cancel()
+            query != null -> query = null
+            folder != null -> onParent()
+            editing -> onEdit()
+        }
+    }
+    val canBack = query != null || folder != null || editing
+    BackHandler(enabled = canBack, onBack = back)
+    val notice = state.notice
+    LaunchedEffect(notice) {
+        if (notice == null) return@LaunchedEffect
+        if (notice.reveal != null) {
+            val index = siblings.indexOfFirst { it.key == notice.reveal }
+            if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == notice.reveal }) list.scrollToItem(index)
+        }
+        delay(6_000)
+        model.dismiss(notice)
+    }
+    val aim = order?.target.takeIf { order?.keyboard == true }
+    LaunchedEffect(aim) {
+        if (aim?.node == null || aim.placement == Placement.PARENT) return@LaunchedEffect
+        val index = siblings.indexOfFirst { it.key == aim.node.key }
+        val info = list.layoutInfo
+        if (index >= 0 && info.visibleItemsInfo.none { it.index == index && it.offset >= 0 && it.offset + it.size <= info.viewportEndOffset }) {
+            list.scrollToItem(index)
+        }
+    }
+    val first = siblings.firstOrNull()?.key
+    var priorFirst by remember(list) { mutableStateOf(first) }
+    LaunchedEffect(first) {
+        if (sort == PlaylistSort.RECENT && first != null && priorFirst != first) list.scrollToItem(0)
+        priorFirst = first
+    }
+    val player = playback?.observeRows()
+    val active = playback?.observeState()?.project { it.currentPlaylistId() to it.wantsPause }?.value
+    val actionNotice = LocalActionNotice.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<Job?>(null) }
+    var loading by remember { mutableStateOf<String?>(null) }
+    fun listen(summary: PersonalPlaylistSummary, queue: Boolean) {
+        if (playback == null) return
+        pending?.cancel()
+        loading = null
+        if (!queue && summary.id == playback.presentation.currentPlaylistId()) {
+            playback.toggle()
+            return
+        }
+        pending = scope.launch {
+            loading = summary.id
+            try {
+                if (!api.startPlaylist(summary, playback, queue)) actionNotice("Playlist unavailable.")
+                else if (queue) actionNotice("Queued ${summary.name}")
+            } finally { if (isActive) loading = null }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+        if (canBack && event.key == Key.Escape && event.type == KeyEventType.KeyDown) { back(); true } else false
+    }) {
+        val compact = maxWidth <= 375.dp
+        val gutter = if (compact) 12.dp else 16.dp
+        val available = (maxHeight.value - 136f).coerceAtLeast(1f)
+        val count = (available / 101f).roundToInt().coerceAtLeast(1)
+        val folders = siblings.take(count).count { it.folder }
+        val height = ((available + 24f * folders) / count - 10f).coerceIn(86f, 112f).dp
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.onSizeChanged { header = it.height }) {
+                PlaylistHeader(folder, compact, state, query, { query = it }, filter, { filter = it }, sort,
+                    { panel = PlaylistPanel.Sort }, order, onEdit, { panel = PlaylistPanel.New }, back)
+                Box(Modifier.padding(horizontal = 20.dp)) {
+                    PersonalStatus(state.savingLayout || state.syncing && state.items.isEmpty(), state.message)
                 }
             }
-            ListRowDivider()
+            Box(Modifier.weight(1f).fillMaxWidth().orderGestures(order.takeIf { state.canEditLayout }, list, header,
+                with(LocalDensity.current) { gutter.toPx() })) {
+                if (siblings.isEmpty()) {
+                    if (!state.syncing && state.message == null) Text(when {
+                        !query.isNullOrBlank() || filter != PlaylistFilter.ALL -> "No matches"
+                        folder != null -> "Empty folder"
+                        else -> "No playlists"
+                    }, Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+                    contentPadding = PaddingValues(start = gutter, end = gutter, top = 4.dp, bottom = 14.dp)) {
+                    items(siblings, key = { it.key }) { node ->
+                        val modifier = if (order != null && state.canEditLayout) order.rowModifier(node) else Modifier
+                        val feedback = order?.feedback(node) ?: CardFeedback()
+                        val more = if (order == null) ({ panel = PlaylistPanel.More(node.key) }) else null
+                        val summary = node.summary
+                        if (summary == null) FolderRow(node, modifier, compact, height, feedback, more) {
+                            when {
+                                order?.keyboard == true -> order.select(node)
+                                else -> onFolder(node.key)
+                            }
+                        } else {
+                            val current = active?.first == summary.id
+                            val playable = player?.canLoadTrack == true && api.canStart(summary, player.offline)
+                            PlaylistSummaryRow(summary, loader, statuses[summary.id], modifier, node.duration, compact, height,
+                                active = current, pause = current && active.second, loading = loading == summary.id,
+                                editing = order != null, feedback = feedback,
+                                onPlay = if (current || playable) ({ listen(summary, false) }) else null,
+                                onQueue = if (playable) ({ listen(summary, true) }) else null,
+                                onMore = more,
+                                gestureBinding = playback to personalGestureBinding(summary.copy(artworkRevision = 0, durationMs = 0), null, player)) {
+                                if (order == null) onOpenPlaylist(summary.id) else if (state.canEditLayout) order.select(node)
+                            }
+                        }
+                    }
+                }
+                if (notice != null && order?.lifted == null) Box(Modifier.align(Alignment.TopCenter)) {
+                    LayoutMessage(notice, state.canEditLayout, { model.undo(notice) }, { model.dismiss(notice) })
+                }
+                if (order != null) OrderDrag(order, library, list, header, loader)
+            }
+        }
+    }
+    panel?.let {
+        PlaylistPanels(it, { panel = it }, api, playback, music, model, state, folder, sort, onSort, onRules) {
+            filter = PlaylistFilter.ALL
+            query = null
         }
     }
 }

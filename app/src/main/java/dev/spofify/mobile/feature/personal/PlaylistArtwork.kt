@@ -3,14 +3,15 @@ package dev.spofify.mobile.feature.personal
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import dev.spofify.mobile.R
 import coil3.ImageLoader
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
@@ -20,7 +21,7 @@ import dev.spofify.mobile.core.personal.PlaylistArtworkRequest
 import dev.spofify.mobile.core.personal.PlaylistArtworkSlot
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.feature.library.MusicRowGeometry
-import dev.spofify.mobile.playback.PlaylistOfflineStatus
+import java.security.MessageDigest
 
 /** The account loader owns decoded images. Never retain a painter from a different revision or account. */
 @Composable
@@ -40,17 +41,27 @@ private fun playlistPainter(summary: PersonalPlaylistSummary, slot: PlaylistArtw
     }
 }
 
+// Keep the palette and exact ID seed in sync with Desktop's PlaylistArt and cover_seed.
+private val banners = intArrayOf(R.drawable.playlist_drive, R.drawable.playlist_tide, R.drawable.playlist_eclipse,
+    R.drawable.playlist_forest, R.drawable.playlist_waves, R.drawable.playlist_shapes, R.drawable.playlist_orbit,
+    R.drawable.playlist_peaks)
+
+internal fun playlistScenery(id: String): Int {
+    val seed = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).first().toInt() and 0xff
+    return banners[seed % banners.size]
+}
+
 @Composable
-internal fun PlaylistCover(summary: PersonalPlaylistSummary, loader: ImageLoader, status: PlaylistOfflineStatus?) {
-    val painter = playlistPainter(summary, PlaylistArtworkSlot.COVER, loader)
-    Box(Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp)) {
-        if (painter == null) PlaylistOfflineIndicator(status, Modifier.matchParentSize(), tile = true)
-        else {
-            Image(painter, null, Modifier.matchParentSize().clip(SpofifySurfaces.artwork), contentScale = ContentScale.Crop)
-            if (status != null) PlaylistOfflineIndicator(status,
-                Modifier.align(Alignment.BottomEnd).defaultMinSize(minWidth = 24.dp, minHeight = 24.dp), tile = true)
-        }
-    }
+internal fun PlaylistPanorama(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier) {
+    val banner = playlistPainter(summary, PlaylistArtworkSlot.BANNER, loader)
+        ?: painterResource(remember(summary.id) { playlistScenery(summary.id) })
+    Image(banner, null, modifier, contentScale = ContentScale.Crop)
+}
+
+@Composable
+internal fun PlaylistLogo(summary: PersonalPlaylistSummary, loader: ImageLoader, modifier: Modifier) {
+    val cover = playlistPainter(summary, PlaylistArtworkSlot.COVER, loader) ?: return
+    Image(cover, null, modifier.clip(SpofifySurfaces.artwork), contentScale = ContentScale.Crop)
 }
 
 @Composable

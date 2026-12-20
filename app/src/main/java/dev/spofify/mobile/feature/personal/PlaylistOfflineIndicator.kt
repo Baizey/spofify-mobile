@@ -1,11 +1,8 @@
 package dev.spofify.mobile.feature.personal
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,22 +16,21 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
 
-/** List tiles and cover badges keep the same progress and accessibility labels. */
+/** The gallery and detail header use the same verified progress and accessibility labels. */
 @Composable
-internal fun PlaylistOfflineIndicator(status: PlaylistOfflineStatus?, modifier: Modifier = Modifier, tile: Boolean = false) {
+internal fun PlaylistOfflineIndicator(status: PlaylistOfflineStatus?, modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(4.dp)
-    val frame = if (tile && status != null) Modifier.background(colors.surfaceVariant, shape)
-        .border(1.dp, colors.outlineVariant, shape) else Modifier
-    Box(modifier.then(frame), contentAlignment = Alignment.Center) {
+    val icon = Modifier.size(if (compact) 16.dp else 20.dp)
+    Box(modifier, contentAlignment = Alignment.Center) {
         when (status) {
             null -> Unit
-            PlaylistOfflineStatus.Saved -> SpofifyIcon(SpofifyGlyph.Downloaded, "Saved for offline", Modifier.size(20.dp), colors.primary)
-            PlaylistOfflineStatus.Pending -> SpofifyIcon(SpofifyGlyph.DownloadPending, "Offline download pending", Modifier.size(20.dp), colors.onSurfaceVariant)
-            PlaylistOfflineStatus.Failed -> SpofifyIcon(SpofifyGlyph.DownloadFailed, "Couldn’t save for offline", Modifier.size(20.dp), colors.error)
+            PlaylistOfflineStatus.Saved -> SpofifyIcon(if (compact) SpofifyGlyph.Saved else SpofifyGlyph.Downloaded,
+                "Saved for offline", icon, colors.primary)
+            PlaylistOfflineStatus.Pending -> SpofifyIcon(SpofifyGlyph.DownloadPending, "Offline download pending", icon, colors.onSurfaceVariant)
+            PlaylistOfflineStatus.Failed -> SpofifyIcon(SpofifyGlyph.DownloadFailed, "Couldn’t save for offline", icon, colors.error)
             is PlaylistOfflineStatus.Downloading -> {
                 val (verified, total) = status.progress
-                val label = if (tile) "${if (total == 0) 100 else verified * 100 / total}%" else "$verified/$total"
+                val label = if (compact) "${if (total == 0) 100 else verified * 100 / total}%" else "$verified/$total"
                 Text(label, Modifier.padding(horizontal = 2.dp).clearAndSetSemantics {
                     contentDescription = "Saving for offline: $verified of $total songs verified"
                 }, style = MaterialTheme.typography.labelSmall, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)

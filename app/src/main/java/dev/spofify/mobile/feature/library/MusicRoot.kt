@@ -48,6 +48,7 @@ import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.LocalActionNotice
 import dev.spofify.mobile.designsystem.MusicNotices
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
+import dev.spofify.mobile.feature.personal.PlaylistSortPreferences
 import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
 import dev.spofify.mobile.feature.personal.RuleEditorScreen
 import dev.spofify.mobile.feature.personal.HistoryScreen
@@ -188,7 +189,9 @@ internal fun MusicRoot(
                     quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
             }
             composable("playlists") {
+                val sort = remember(identity) { PlaylistSortPreferences(context.applicationContext, identity) }
                 PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music, currentLoader,
+                    preferences = sort,
                     onRules = { id -> navigation.navigate(if (id == null) "new-rules" else "rules/${Uri.encode(id)}") }) { id ->
                     navigation.navigate("playlist/${Uri.encode(id)}")
                 }
@@ -257,10 +260,11 @@ internal fun MusicRoot(
                 val failure = playbackState?.project { commandFailure(it.view) ?: it.error }?.value
                 MusicNotices(syncIssue = syncIssue.takeUnless { workOffline },
                     playbackError = failure, action = actionNotice, clearAction = { actionNotice = null },
-                    bottomAnchoredList = search || entry?.destination?.route in setOf("playlists", "playlist/{id}"))
+                    bottomAnchoredList = search || entry?.destination?.route in setOf("playlists", "playlist/{id}"),
+                    playlistLibrary = entry?.destination?.route == "playlists")
             }
         }
-        if (!(search || editingRules) || !imeOpen) {
+        if (!(search || editingRules || entry?.destination?.route == "playlists") || !imeOpen) {
             target?.let {
                 MiniPlayer(it, loader, {
                     focus.clearFocus()

@@ -50,7 +50,10 @@ internal data class PlaylistSong(
 }
 
 /** Ascending data feeds reverseLayout directly: visually descending, with A nearest the bottom. */
-internal fun naturalPlaylistOrder(items: List<PersonalPlaylistSummary>): List<PersonalPlaylistSummary> {
+internal fun naturalPlaylistOrder(items: List<PersonalPlaylistSummary>): List<PersonalPlaylistSummary> =
+    naturalPlaylistOrder(items, { it.name }, { it.id })
+
+internal fun <T> naturalPlaylistOrder(items: List<T>, name: (T) -> String, key: (T) -> String): List<T> {
     val collator = Collator.getInstance(Locale.getDefault()).apply { strength = Collator.PRIMARY }
     fun compareNames(left: String, right: String): Int {
         var a = 0
@@ -78,7 +81,7 @@ internal fun naturalPlaylistOrder(items: List<PersonalPlaylistSummary>): List<Pe
         return (left.length - a).compareTo(right.length - b)
     }
     return items.sortedWith { first, second ->
-        compareNames(first.name, second.name).takeIf { it != 0 } ?: first.id.compareTo(second.id)
+        compareNames(name(first), name(second)).takeIf { it != 0 } ?: key(first).compareTo(key(second))
     }
 }
 

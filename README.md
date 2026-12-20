@@ -69,7 +69,8 @@ revoke it and create another.
 
 - Use **Search** to find tracks, albums, and artists in the server's library.
   Use **Quick add** in Search to pin an editable playlist, then tap **+** on songs across searches. A check means the song is in the playlist. Tap **Done** to unpin. The mini-player’s **+** adds the current song to a playlist without changing the pin.
-- Create and edit manual playlists and see recently played tracks in **History**.
+- In [**Playlists**](docs/playlist-library.md), create manual or rule playlists and organize them in folders. Choose **Custom order → Edit order** to drag whole rows. Swipe right outside edit mode to queue a playlist.
+- See recently played tracks in **History**.
 - Manage the queue, control playback on another connected device signed in to
   the same account, or transfer playback with **Playback devices**.
 - The player uses saved artwork, waveforms and lyrics first. While online, it fills gaps
@@ -86,8 +87,9 @@ also switch automatically after repeated playback connection failures.
 Turn **Offline mode** off to allow connections again. If the server is unreachable
 with Offline mode off, the app reconnects in the background.
 
-Offline mode plays only saved or cached audio. Only fully downloaded playlists
-appear in **Playlists**, and you can't edit them offline. Waveforms and lyrics
+Offline mode plays only saved or cached audio. Browse cached playlists and
+folders offline, or choose **Saved** for completed playlist downloads. Playlist
+edits require a connection. Waveforms and lyrics
 are available when previously saved. **History** shows a cached snapshot;
 offline plays aren't recorded or synced. **Settings → Music storage** lets you
 clear the automatic cache without removing saved playlists.
