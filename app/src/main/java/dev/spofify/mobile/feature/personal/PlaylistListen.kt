@@ -1,15 +1,20 @@
 package dev.spofify.mobile.feature.personal
 
+import androidx.compose.runtime.mutableStateListOf
 import dev.spofify.mobile.core.personal.*
+import dev.spofify.mobile.core.playback.isPublishedQueueKey
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.PlayerPresentation
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal fun PlayerPresentation.currentPlaylistId(): String? {
     if (!ready) return null
-    val context = queue?.current?.playbackContext ?: queue?.context ?: return null
+    // A standalone song can follow a downloaded playlist without changing the queue's origin.
+    val context = queue?.current?.playbackContext ?: return null
     return context.id.takeIf { context.kind == "playlist" || context.kind == "derived" }
 }
 
@@ -26,8 +31,65 @@ internal fun LivePersonal.canStart(summary: PersonalPlaylistSummary, offline: Bo
         }
 }
 
+/** Only a newer Play supersedes a Play. Swipes are additive, including repeated swipes on the same row. */
+internal class PlaylistListen(
+    private val scope: CoroutineScope,
+    private val api: LivePersonal,
+    private val playback: AppPlayback,
+    private val notice: (String?) -> Unit,
+) {
+    private val additions = Mutex()
+    private var appended = 0L
+    private var pendingPlay: Job? = null
+    private val loading = mutableStateListOf<String>()
+
+    fun isLoading(id: String) = id in loading
+
+    fun listen(summary: PersonalPlaylistSummary, queue: Boolean) {
+        if (!scope.isActive) return
+        if (!queue) {
+            pendingPlay?.cancel()
+            if (summary.id == playback.presentation.currentPlaylistId()) {
+                playback.toggle()
+                return
+            }
+        }
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            loading.add(summary.id)
+            try {
+                val sent = if (queue) enqueue(summary) else api.startPlaylist(summary, playback, queue = false)
+                if (!sent) notice("Playlist unavailable.")
+                else if (queue) notice("Queued ${summary.name}")
+            } finally { loading.remove(summary.id) }
+        }
+        if (!queue) pendingPlay = job
+    }
+
+    private suspend fun enqueue(summary: PersonalPlaylistSummary): Boolean {
+        val target = playback.presentation
+        val prior = appended
+        return additions.withLock {
+            if (!target.sameQueue(playback.presentation, allowFill = appended != prior)) return false
+            if (!api.startPlaylist(summary, playback, queue = true)) return false
+            appended++
+            true
+        }
+    }
+}
+
+/** An earlier append can fill an empty queue, then exchange its preview key for a published one. */
+private fun PlayerPresentation.sameQueue(live: PlayerPresentation, allowFill: Boolean = false): Boolean {
+    val target = gestureContext
+    if (live.gestureContext == target) return true
+    if (live.gestureContext.copy(occurrence = target.occurrence, key = target.key) != target) return false
+    val before = view.current ?: return allowFill
+    val after = live.view.current ?: return false
+    return !isPublishedQueueKey(before.key) && isPublishedQueueKey(after.key) &&
+        before.id == after.id && before.playbackContext == after.playbackContext
+}
+
 /** Resolve only the requested collection. Never play a deferred tap into another queue, output or revision. */
-internal suspend fun LivePersonal.startPlaylist(summary: PersonalPlaylistSummary, playback: AppPlayback, queue: Boolean): Boolean {
+private suspend fun LivePersonal.startPlaylist(summary: PersonalPlaylistSummary, playback: AppPlayback, queue: Boolean): Boolean {
     val initial = playback.presentation
     val id = summary.id
     if (!initial.canLoadTrack || !canStart(summary, initial.view.offline)) return false
@@ -43,7 +105,9 @@ internal suspend fun LivePersonal.startPlaylist(summary: PersonalPlaylistSummary
     }
     val live = playback.presentation
     val current = replica.view.value.playlists.firstOrNull { it.id == id } ?: return false
-    if (live.gestureContext != initial.gestureContext || live.view.snapshot?.stateVersion != initial.view.snapshot?.stateVersion ||
-        current.revision != summary.revision || !current.capabilities.play || !canStart(current, live.view.offline)) return false
+    // Confirmation of the previous append advances stateVersion without replacing the queue.
+    val sameTarget = if (queue) initial.sameQueue(live) else live.gestureContext == initial.gestureContext &&
+        live.view.snapshot?.stateVersion == initial.view.snapshot?.stateVersion
+    if (!sameTarget || current.revision != summary.revision || !current.capabilities.play || !canStart(current, live.view.offline)) return false
     return if (queue) playback.queueCollection(playlistContext(current)) else playback.playCollection(playlistContext(current))
 }

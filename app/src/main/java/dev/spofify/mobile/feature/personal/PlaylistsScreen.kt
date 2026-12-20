@@ -23,14 +23,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
-import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.observeRows
 import dev.spofify.mobile.playback.*
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -62,9 +58,14 @@ internal fun PlaylistsScreen(
         PersonalStatus(true, state.message)
         return
     }
+    val actionNotice by rememberUpdatedState(LocalActionNotice.current)
+    val actions = key(api, playback) {
+        val scope = rememberCoroutineScope()
+        remember { playback?.let { player -> PlaylistListen(scope, api, player) { actionNotice(it) } } }
+    }
     // Each folder retains its own search, facet and reverse-list position across drilldown and navigation.
     pages.SaveableStateProvider(folder?.key ?: "root") {
-        PlaylistPage(api, playback, music, loader, model, state, offlineStatuses, folder, sort, editing,
+        PlaylistPage(api, playback, actions, music, loader, model, state, offlineStatuses, folder, sort, editing,
             onEdit = { editing = !editing },
             onSort = { sort = it; preferences?.save(it) },
             onFolder = { child -> pages.removeState(child); folderKey = child },
@@ -75,7 +76,7 @@ internal fun PlaylistsScreen(
 
 @Composable
 private fun PlaylistPage(
-    api: LivePersonal, playback: AppPlayback?, music: AccountMusic?, loader: ImageLoader,
+    api: LivePersonal, playback: AppPlayback?, actions: PlaylistListen?, music: AccountMusic?, loader: ImageLoader,
     model: PlaylistsViewModel, state: PlaylistsState, statuses: Map<String, PlaylistOfflineStatus>,
     folder: PlaylistNode?, sort: PlaylistSort, editing: Boolean, onEdit: () -> Unit,
     onSort: (PlaylistSort) -> Unit, onFolder: (String) -> Unit, onParent: () -> Unit,
@@ -138,26 +139,6 @@ private fun PlaylistPage(
     }
     val player = playback?.observeRows()
     val active = playback?.observeState()?.project { it.currentPlaylistId() to it.wantsPause }?.value
-    val actionNotice = LocalActionNotice.current
-    val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<Job?>(null) }
-    var loading by remember { mutableStateOf<String?>(null) }
-    fun listen(summary: PersonalPlaylistSummary, queue: Boolean) {
-        if (playback == null) return
-        pending?.cancel()
-        loading = null
-        if (!queue && summary.id == playback.presentation.currentPlaylistId()) {
-            playback.toggle()
-            return
-        }
-        pending = scope.launch {
-            loading = summary.id
-            try {
-                if (!api.startPlaylist(summary, playback, queue)) actionNotice("Playlist unavailable.")
-                else if (queue) actionNotice("Queued ${summary.name}")
-            } finally { if (isActive) loading = null }
-        }
-    }
     BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
         if (canBack && event.key == Key.Escape && event.type == KeyEventType.KeyDown) { back(); true } else false
     }) {
@@ -200,10 +181,10 @@ private fun PlaylistPage(
                             val current = active?.first == summary.id
                             val playable = player?.canLoadTrack == true && api.canStart(summary, player.offline)
                             PlaylistSummaryRow(summary, loader, statuses[summary.id], modifier, node.duration, compact, height,
-                                active = current, pause = current && active.second, loading = loading == summary.id,
+                                active = current, pause = current && active.second, loading = actions?.isLoading(summary.id) == true,
                                 editing = order != null, feedback = feedback,
-                                onPlay = if (current || playable) ({ listen(summary, false) }) else null,
-                                onQueue = if (playable) ({ listen(summary, true) }) else null,
+                                onPlay = if (current || playable) ({ actions?.listen(summary, queue = false) }) else null,
+                                onQueue = if (playable) ({ actions?.listen(summary, queue = true) }) else null,
                                 onMore = more,
                                 gestureBinding = playback to personalGestureBinding(summary.copy(artworkRevision = 0, durationMs = 0), null, player)) {
                                 if (order == null) onOpenPlaylist(summary.id) else if (state.canEditLayout) order.select(node)
