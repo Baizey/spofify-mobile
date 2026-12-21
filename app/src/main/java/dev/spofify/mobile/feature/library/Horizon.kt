@@ -39,38 +39,43 @@ private val HorizonEasing = CubicBezierEasing(.2f, .7f, .25f, 1f)
 internal class HorizonState(
     private val scroll: ScrollableState,
     val constrained: Boolean,
+    private val reverseLayout: Boolean,
     foldedState: MutableState<Boolean>,
 ) : NestedScrollConnection {
     var folded by foldedState
 
-    // On a short album the enlarged viewport can fit every song after folding. A pull back
-    // towards the top should still restore the artwork, without adding blank rows to the list.
+    // Folding can remove all scroll range. A pull back toward index zero should still
+    // restore controls: down for a regular grid, up for a bottom-anchored playlist.
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (!constrained && source == NestedScrollSource.UserInput && available.y > 0 &&
+        val returning = if (reverseLayout) available.y < 0 else available.y > 0
+        if (!constrained && source == NestedScrollSource.UserInput && returning &&
             !scroll.canScrollForward && !scroll.canScrollBackward) folded = false
         return Offset.Zero
     }
 }
 
 @Composable
-internal fun rememberHorizon(list: LazyListState, height: Dp) = rememberHorizon(list, height) {
-    list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-}
+internal fun rememberHorizon(list: LazyListState, height: Dp, reverseLayout: Boolean = false) =
+    rememberHorizon(list, height, reverseLayout) {
+        list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+    }
 
 @Composable
-internal fun rememberHorizon(grid: LazyGridState, height: Dp) = rememberHorizon(grid, height) {
+internal fun rememberHorizon(grid: LazyGridState, height: Dp) = rememberHorizon(grid, height, reverseLayout = false) {
     grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset
 }
 
 /** Index zero is the resting edge, including the bottom of a reverse playlist. Observe the
  * anchor, not viewport height: manual expansion and swapping filter lists must not reset it. */
 @Composable
-private fun rememberHorizon(scroll: ScrollableState, height: Dp, position: () -> Pair<Int, Int>): HorizonState {
+private fun rememberHorizon(
+    scroll: ScrollableState, height: Dp, reverseLayout: Boolean, position: () -> Pair<Int, Int>,
+): HorizonState {
     val constrained = height < 300.dp
     // IME and split-screen overrides must not overwrite the regular presentation.
     val regular = rememberSaveable { mutableStateOf(false) }
     val folded = if (constrained) remember { mutableStateOf(true) } else regular
-    val horizon = remember(scroll, folded) { HorizonState(scroll, constrained, folded) }
+    val horizon = remember(scroll, folded, reverseLayout) { HorizonState(scroll, constrained, reverseLayout, folded) }
     val threshold = with(LocalDensity.current) { 9.dp.roundToPx() }
     LaunchedEffect(horizon, threshold) {
         var last = position()

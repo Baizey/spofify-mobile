@@ -91,6 +91,11 @@ internal fun DetailScreen(
                     loadState = { DetailLoadState(state, model) })
             }
             MusicKind.ALBUM -> CollectionVista(state, loader, playback, onNavigate, playCollection, { menuItem = item }) { grid, _ ->
+                // A sole keyed footer would anchor the grid to the end when tracks arrive.
+                if (state.rows.isEmpty()) {
+                    Box(Modifier.padding(horizontal = Spacing.page)) { DetailLoadState(state, model) }
+                    return@CollectionVista
+                }
                 val largeText = LocalDensity.current.fontScale > 1.3f
                 LazyVerticalGrid(GridCells.Fixed(1), Modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(bottom = 22.dp)) {
                     itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
@@ -202,15 +207,15 @@ private fun DetailMenuHeading(item: MusicItem, loader: ImageLoader, onNavigate: 
 
 @Composable
 private fun DetailLoadState(state: DetailState, model: DetailViewModel) {
-    // This item is composed at the end of the visible grid, so continuation is demand-driven.
+    // Only the artist grid has a continuation, composed at the end of the visible releases.
     LaunchedEffect(state.nextOffset, state.loading, state.failed) {
         if (state.nextOffset != null && !state.loading && !state.failed) model.more()
     }
     when {
         state.loading -> CircularProgressIndicator(Modifier.padding(vertical = 24.dp).size(24.dp)
             .semantics { contentDescription = "Loading music" })
-        state.failed -> Text("Can’t load music", Modifier.padding(vertical = 24.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+        state.failed -> Text(if (state.failure == DetailFailure.NOT_SAVED) "Not saved on this device." else "Can’t load music",
+            Modifier.padding(vertical = 24.dp).semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         state.loaded && state.rows.isEmpty() && state.item?.kind != MusicKind.TRACK ->
             Text(if (state.item?.kind == MusicKind.ARTIST) "No releases yet" else "No songs yet",

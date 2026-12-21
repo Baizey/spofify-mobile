@@ -162,7 +162,7 @@ class DetailViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(0, 40, 0, 40, 40), api.offsets)
         assertEquals(1_000L, testScheduler.currentTime)
-        assertEquals(old.copy(failed = true), model.state.value)
+        assertEquals(old.copy(failure = DetailFailure.LOAD), model.state.value)
         assertEquals(2, api.detailReads)
     }
 
@@ -194,7 +194,7 @@ class DetailViewModelTest {
             val api = Api().apply { readDetail = { throw failure } }
             val model = model(api)
             runCurrent()
-            assertEquals(DetailState(failed = true), model.state.value)
+            assertEquals(DetailState(failure = DetailFailure.LOAD), model.state.value)
             advanceUntilIdle()
             assertEquals(1, api.detailReads)
             assertEquals(0L, testScheduler.currentTime)
@@ -289,7 +289,7 @@ class DetailViewModelTest {
         }
         model.more()
         advanceUntilIdle()
-        assertEquals(old.copy(failed = true), model.state.value)
+        assertEquals(old.copy(failure = DetailFailure.LOAD), model.state.value)
         model.more() // The end-of-grid trigger must not silently restart a failed continuation.
         advanceUntilIdle()
         assertEquals(listOf(0, 40, 40), api.offsets)

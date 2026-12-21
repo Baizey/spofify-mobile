@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -20,6 +21,7 @@ import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.feature.library.observeRows
+import dev.spofify.mobile.feature.library.rememberHorizon
 import dev.spofify.mobile.feature.library.forRows
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
@@ -97,8 +99,9 @@ internal fun PlaylistDetailScreen(
     val list = if (state.filter.isBlank()) songs else rememberLazyListState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportHeight = maxHeight
+        val horizon = rememberHorizon(list, viewportHeight, reverseLayout = true)
         Column(Modifier.fillMaxSize()) {
-            PlaylistHorizon(state, list, viewportHeight, loader, playback, playable,
+            PlaylistHorizon(state, horizon, viewportHeight, loader, playback, playable,
                 playlistSaveControl(state, music), offlineStatus,
                 onPlay = {
                     if (playback != null && playback.presentation.currentPlaylistId() == id) playback.toggle()
@@ -110,7 +113,7 @@ internal fun PlaylistDetailScreen(
             if (state.rows.isNotEmpty() || state.filter.isNotBlank()) {
                 PersonalSongFilter(state.filter, model::filter)
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().nestedScroll(horizon)) {
                 val emptyMessage = when {
                     state.noMatches -> "No matches"
                     state.showEmpty -> "No songs yet"

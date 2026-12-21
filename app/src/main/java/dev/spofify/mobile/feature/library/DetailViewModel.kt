@@ -27,16 +27,20 @@ internal enum class DetailRankMode(val label: String) {
     val next: DetailRankMode get() = if (this == CATALOGUE) PERSONAL else CATALOGUE
 }
 
+internal enum class DetailFailure { LOAD, NOT_SAVED }
+
 internal data class DetailState(
     val item: MusicItem? = null,
     val rows: List<MusicItem> = emptyList(),
     val loading: Boolean = false,
-    val failed: Boolean = false,
+    val failure: DetailFailure? = null,
     val nextOffset: Int? = null,
     val revision: Long? = null,
     val loaded: Boolean = false,
     val rankMode: DetailRankMode = DetailRankMode.PERSONAL,
-)
+) {
+    val failed: Boolean get() = failure != null
+}
 
 // Catalogue popularity is independent of the listener’s recorded plays.
 internal const val DETAIL_RANKINGS_UNAVAILABLE = "Rankings unavailable"
@@ -83,15 +87,18 @@ internal class DetailViewModel(
             try {
                 val read = suspend {
                     val previous = mutable.value
-                    publishRead { it.copy(loading = !local, failed = false) }
+                    publishRead { it.copy(loading = !local, failure = null) }
                     readSnapshot(offset, previous)
                 }
                 val result = if (owner == null) read() else owner.read(read)
                 publishRead { result.copy(rankMode = it.rankMode) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                publishRead { it.copy(loading = false, failed = !local) }
+            } catch (failure: Exception) {
+                val outcome = if (local && failure is LibraryException && failure.status == 404) {
+                    DetailFailure.NOT_SAVED
+                } else DetailFailure.LOAD
+                publishRead { it.copy(loading = false, failure = outcome) }
             }
         }
         request = job

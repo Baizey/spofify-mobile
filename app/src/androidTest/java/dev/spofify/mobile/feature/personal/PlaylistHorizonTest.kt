@@ -169,6 +169,23 @@ class PlaylistHorizonTest {
         more.assertIsDisplayed()
     }
 
+    @Test fun shortReversePlaylistReturnsWithAnUpwardPullWhenFoldingRemovesTheScrollRange() {
+        viewport.value = 420.dp
+        render(4) {
+            val more = icon("More actions for Night Drive")
+            more.assertIsDisplayed()
+            list().performTouchInput { swipeDown() }
+            more.assertDoesNotExist()
+            compose.onNodeWithText("First light").assertIsDisplayed()
+            compose.onNodeWithText("September").assertIsDisplayed()
+            list().performTouchInput { swipeDown() }
+            more.assertDoesNotExist()
+            list().performTouchInput { swipeUp() }
+            more.assertIsDisplayed()
+            compose.onNodeWithText("September").assertIsDisplayed()
+        }
+    }
+
     @Test fun shortPlaylistKeepsControlsAtLargeText() = render(2, 1.55f) {
         list().performTouchInput { swipeDown() }
         icon("More actions for Electronic Favourites").assertIsDisplayed()

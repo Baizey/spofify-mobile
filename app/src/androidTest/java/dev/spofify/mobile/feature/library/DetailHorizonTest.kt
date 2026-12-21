@@ -7,13 +7,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import coil3.ImageLoader
+import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.library.*
+import dev.spofify.mobile.core.offline.LocalMusicCatalog
 import dev.spofify.mobile.core.personal.HistoryTopKey
 import dev.spofify.mobile.core.personal.HistoryTopKind
 import dev.spofify.mobile.core.personal.HistoryTopResult
@@ -30,6 +34,7 @@ import dev.spofify.mobile.playback.LocalCurrentTrackCue
 import dev.spofify.mobile.playback.TopSelection
 import dev.spofify.mobile.playback.TopStatus
 import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -63,15 +68,23 @@ class DetailHorizonTest {
     private fun grid() = compose.onNode(hasScrollToIndexAction())
     private fun more(name: String) = compose.onNodeWithContentDescription("More actions for $name")
 
-    private fun showAlbum(count: Int = 20, scale: Float = 1f, playback: AppPlayback? = null) {
+    private fun showAlbum(
+        count: Int = 20, scale: Float = 1f, playback: AppPlayback? = null, awaitTracks: suspend () -> Unit = {},
+    ): DetailViewModel {
         val api = object : LibraryApi {
             override suspend fun detail(kind: MusicKind, id: String) = album
             override suspend fun artwork(kind: MusicKind, id: String): ByteArray? = null
             override suspend fun artistAlbums(id: String, offset: Int) = error("Not an artist")
-            override suspend fun albumTracks(id: String, offset: Int) =
-                MusicPage(List(count) { song(it + 1) }, count.toLong(), offset, 40, 7)
+            override suspend fun albumTracks(id: String, offset: Int): MusicPage {
+                awaitTracks()
+                return MusicPage(List(count) { song(it + 1) }, count.toLong(), offset, 40, 7)
+            }
         }
-        val model = compose.runOnIdle { DetailViewModel(api, album.kind, album.id).also { store.put("album", it) } }
+        return showDetail(api, album, scale, playback)
+    }
+
+    private fun showDetail(api: LibraryApi, item: MusicItem, scale: Float = 1f, playback: AppPlayback? = null): DetailViewModel {
+        val model = compose.runOnIdle { DetailViewModel(api, item.kind, item.id).also { store.put(item.key, it) } }
         compose.setContent {
             SpofifyTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale),
@@ -87,6 +100,30 @@ class DetailHorizonTest {
                 }
             }
         }
+        return model
+    }
+
+    @Test fun delayedAlbumStartsExpandedAtSongOneAndRefreshKeepsTheScrolledAnchor() {
+        var tracks = CompletableDeferred<Unit>()
+        val model = showAlbum { tracks.await() }
+        more(album.name).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Loading music").assertIsDisplayed()
+        compose.runOnIdle { tracks.complete(Unit) }
+        more("Song 1").assertIsDisplayed()
+        more("Song 20").assertDoesNotExist()
+        more(album.name).assertIsDisplayed()
+
+        grid().performScrollToIndex(6)
+        val anchor = more("Song 7")
+        val top = anchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        compose.runOnIdle {
+            tracks = CompletableDeferred()
+            model.refresh()
+        }
+        assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.runOnIdle { tracks.complete(Unit) }
+        assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+        more(album.name).assertDoesNotExist()
     }
 
     @Test fun albumFoldsAboveTheNumberedSequenceAndExpandsAtTheSameSong() {
@@ -169,6 +206,41 @@ class DetailHorizonTest {
         compose.onNodeWithText(artist.name).assertHasClickAction()
     }
 
+    @Test fun expandedAppearancesContinuePagingFromTheVisibleBottom() {
+        val guests = List(40) { album.copy(id = "guest-$it", name = "Guest $it", relation = "appearance") }
+        // The second page inserts albums above the current guest tiles, leaving the bottom in view.
+        val releases = guests + List(40) { album.copy(id = "own-$it") } + album.copy(id = "last")
+        val secondPage = CompletableDeferred<Unit>()
+        val offsets = mutableListOf<Int>()
+        val api = object : LibraryApi {
+            override suspend fun detail(kind: MusicKind, id: String) = artist
+            override suspend fun artwork(kind: MusicKind, id: String): ByteArray? = null
+            override suspend fun albumTracks(id: String, offset: Int) = error("Not an album")
+            override suspend fun artistAlbums(id: String, offset: Int): MusicPage {
+                offsets += offset
+                if (offset == 40) secondPage.await()
+                return MusicPage(releases.drop(offset).take(40), releases.size.toLong(), offset, 40, 7)
+            }
+        }
+        val model = showDetail(api, artist)
+        compose.onNodeWithContentDescription("Loading music").assertIsDisplayed()
+        compose.onNodeWithText("Appears on").performClick()
+        grid().performScrollToNode(hasText("Guest 39"))
+        grid().performTouchInput { swipeUp() }
+        compose.onNodeWithText("Guest 39").assertIsDisplayed()
+        compose.onNodeWithText("Appears on").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(0, 40), offsets)
+            secondPage.complete(Unit)
+        }
+        compose.waitUntil(5_000) { model.state.value.rows.size == releases.size }
+        compose.runOnIdle {
+            assertEquals(listOf(0, 40, 80), offsets)
+            assertNull(model.state.value.nextOffset)
+        }
+        compose.onNodeWithText("Guest 39").assertIsDisplayed()
+    }
+
     @Test fun artistUsesOneScrollSurfaceAndOnlyTheRealRankedPlaybackOrder() {
         val saved = setOf("track-1", "track-3", "track-4")
         val fixture = compose.runOnIdle { OfflineHistoryPlayback(saved) }
@@ -179,6 +251,14 @@ class DetailHorizonTest {
         val releases = List(25) { album.copy(id = "a-$it", name = "Album $it") } +
             album.copy(id = "single", name = "Single", albumType = "single")
         val opened = mutableListOf<MusicItem>()
+        val catalog = LocalMusicCatalog(compose.activity.cacheDir, AccountIdentity("https://offline.example", "artist", "listener", 1)) { saved }
+        var detail by mutableStateOf<DetailViewModel?>(null)
+        val navigate: NavigateMusic = { destination ->
+            destinations += destination
+            if (destination is MusicDestination.Detail) {
+                detail = DetailViewModel(catalog, destination.kind, destination.id).also { store.put("track", it) }
+            }
+        }
         try {
             compose.setContent {
                 SpofifyTheme {
@@ -187,8 +267,12 @@ class DetailHorizonTest {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             Box {
                                 Box(Modifier.width(420.dp).height(height.value)) {
-                                    ArtistVista(state, ranking, HistoryTrackAccess(true, saved), loader, fixture.playback,
-                                        onNavigate = { destinations += it }, onOpen = { opened += it },
+                                    val target = detail
+                                    if (target != null) {
+                                        DetailScreen(target, loader, onBack = { detail = null }, onOpen = {}, onNavigate = navigate,
+                                            playback = fixture.playback, workOffline = true)
+                                    } else ArtistVista(state, ranking, HistoryTrackAccess(true, saved), loader, fixture.playback,
+                                        onNavigate = navigate, onOpen = { opened += it },
                                         onToggleRank = { state = state.copy(rankMode = state.rankMode.next) },
                                         onPlay = {}, onMore = {}, loadState = {})
                                 }
@@ -212,6 +296,13 @@ class DetailHorizonTest {
                 assertEquals(listOf("track-3", "track-4", "track-1"), fixture.order())
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.TRACK, "track-2")), destinations)
             }
+            val missing = hasText("Not saved on this device.")
+            compose.waitUntilExactlyOneExists(missing, 5_000)
+            compose.onNode(missing).assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            compose.onNodeWithText("Can’t load music").assertDoesNotExist()
+            compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            personal.assertIsSelected()
             grid().performScrollToIndex(2)
             more(artist.name).assertDoesNotExist()
             val first = compose.onNodeWithText("Album 0").assertIsDisplayed()

@@ -1,7 +1,6 @@
 package dev.spofify.mobile.feature.personal
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -22,7 +21,7 @@ import dev.spofify.mobile.designsystem.Spacing
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.library.HorizonHeader
-import dev.spofify.mobile.feature.library.rememberHorizon
+import dev.spofify.mobile.feature.library.HorizonState
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PlaylistOfflineStatus
 import dev.spofify.mobile.playback.project
@@ -31,7 +30,7 @@ private data class HorizonTransport(val current: Boolean, val pause: Boolean, va
 
 @Composable
 internal fun PlaylistHorizon(
-    state: PlaylistDetailState, list: LazyListState, height: Dp, loader: ImageLoader,
+    state: PlaylistDetailState, horizon: HorizonState, height: Dp, loader: ImageLoader,
     playback: AppPlayback?, playable: Boolean, save: PlaylistSaveControl?, status: PlaylistOfflineStatus?,
     onPlay: () -> Unit, onMore: () -> Unit,
 ) {
@@ -43,7 +42,7 @@ internal fun PlaylistHorizon(
     }?.value
     val colors = MaterialTheme.colorScheme
     val short = height < 420.dp
-    HorizonHeader(rememberHorizon(list, height), title, "playlist", short,
+    HorizonHeader(horizon, title, "playlist", short,
         artwork = {
             if (summary != null) PlaylistPanorama(summary, loader, Modifier.matchParentSize(),
                 alignment = BiasAlignment(.32f, 0f))

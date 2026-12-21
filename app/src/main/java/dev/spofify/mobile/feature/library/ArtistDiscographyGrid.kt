@@ -66,9 +66,11 @@ internal fun ArtistDiscographyGrid(
             item("discography:section:singles", span = { GridItemSpan(maxLineSpan) }) { DiscographyHeading("Singles") }
             items(groups.singles, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
         }
-        // A full-span Box (not the indicator) takes the exact grid width. Pagination remains
-        // reachable without expanding secondary releases, even for an all-guest first page.
-        item("discography:load-state", span = { GridItemSpan(maxLineSpan) }) { Box { loadState() } }
+        // Keep one paging trigger at the visible end, even for an all-guest first page.
+        // Use distinct keys so expanding cannot carry the scroll anchor past the guest tiles.
+        if (!appearancesExpanded || groups.appearsOn.isEmpty()) {
+            item("discography:load-state", span = { GridItemSpan(maxLineSpan) }) { Box { loadState() } }
+        }
         if (groups.appearsOn.isNotEmpty()) {
             item("discography:section:appears-on", span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth().heightIn(min = Spacing.target)
@@ -84,6 +86,7 @@ internal fun ArtistDiscographyGrid(
             }
             if (appearancesExpanded) {
                 items(groups.appearsOn, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
+                item("discography:appearances-load-state", span = { GridItemSpan(maxLineSpan) }) { Box { loadState() } }
             }
         }
     }
