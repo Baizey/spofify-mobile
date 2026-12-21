@@ -53,6 +53,7 @@ import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.artistCredits
+import dev.spofify.mobile.feature.library.observeVerifiedDownloads
 import java.io.Serializable
 import kotlin.math.abs
 import kotlin.math.max
@@ -278,7 +279,7 @@ internal fun FullPlayer(
         }
         if (interactive) when (val panel = overlay) {
             PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE),
-                onDismiss = { overlay = null }, list = queueList)
+                onDismiss = { overlay = null }, list = queueList, verifiedDownloads = accountMusic?.observeVerifiedDownloads())
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
                 PlayerLyricsSheet(track, currentContent, playback, controller, {

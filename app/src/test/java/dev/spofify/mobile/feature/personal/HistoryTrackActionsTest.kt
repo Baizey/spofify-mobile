@@ -14,10 +14,14 @@ class HistoryTrackActionsTest {
     @Test fun explicitOfflineRequiresVerifiedInventoryAndNeverUsesTheOnlinePlayer() {
         val unknown = HistoryTrackAccess(workOffline = true)
         assertFalse(unknown.canPlay("track", hasAudio = true, local))
+        assertFalse(unknown.canQueue("track", hasAudio = true, local))
         assertNull(unknown.badge("track"))
         val loaded = HistoryTrackAccess(workOffline = true, verifiedDownloads = setOf("downloaded"))
         assertTrue(loaded.canPlay("downloaded", hasAudio = false, local))
         assertFalse(loaded.canPlay("downloaded", hasAudio = true, online))
+        assertTrue(loaded.canQueue("downloaded", hasAudio = false, local))
+        assertFalse(loaded.canQueue("downloaded", hasAudio = true, online))
+        assertFalse(loaded.canQueue("not-saved", hasAudio = true, local))
         assertFalse(loaded.canPlay("not-saved", hasAudio = true, local))
         assertEquals("Not downloaded", loaded.badge("not-saved"))
         assertNull(loaded.badge("downloaded"))
@@ -27,6 +31,7 @@ class HistoryTrackActionsTest {
     @Test fun onlineUsesItsOwnAudioFactsAndImplicitDisconnectDoesNotInventABadge() {
         val access = HistoryTrackAccess(verifiedDownloads = setOf("downloaded"))
         assertTrue(access.canPlay("online-only", hasAudio = true, online))
+        assertTrue(access.canQueue("online-only", hasAudio = true, online))
         assertFalse(access.canPlay("downloaded", hasAudio = false, online))
         assertTrue(access.canPlay("downloaded", hasAudio = false, local))
         assertFalse(access.canPlay("online-only", hasAudio = true, local))

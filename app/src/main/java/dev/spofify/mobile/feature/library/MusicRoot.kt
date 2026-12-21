@@ -96,9 +96,8 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var actionNotice by remember(player, entry?.id) { mutableStateOf<String?>(null) }
     val notice: (String?) -> Unit = remember(player, entry?.id) { { text -> actionNotice = text } }
-    val miniAdd = remember(player, target, source.local, entry?.id) {
-        if (target == null || source.local) null else MiniPlaylistAdd(player.music.quickAdd)
-    }
+    val miniAdd = rememberMiniPlaylistAdd(player.music.quickAdd, entry?.id)
+    val miniAddEnabled = target != null && !source.local
     val route = entry?.destination?.route
     val search = route == MusicTab.SEARCH.route
     val editingRules = route == "new-rules" || route == "rules/{id}"
@@ -174,7 +173,8 @@ internal fun MusicRoot(
                 model.bind(api, currentSource.local, currentSource.readOwner)
                 SearchScreen(model, currentLoader, currentFocusIntent.value, currentOpen, currentController.value,
                     onMore = { openActions(it, null) }, onNavigate = navigate,
-                    quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
+                    quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd,
+                    verifiedDownloads = currentPlayer.value.music.observeVerifiedDownloads())
             }
             composable(MusicTab.PLAYLISTS.route) {
                 val sort = remember(identity) { PlaylistSortPreferences(context.applicationContext, identity) }
@@ -186,10 +186,9 @@ internal fun MusicRoot(
             }
             composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { owner ->
                 val music = currentPlayer.value.music
-                val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
                 PlaylistDetailScreen(currentSource.personal, requireNotNull(owner.arguments?.getString("id")), currentLoader,
                     currentController.value, music, { navigation.popBackStack() }, navigate,
-                    offline = offline, verifiedDownloads = verified,
+                    offline = offline, verifiedDownloads = music.observeVerifiedDownloads(),
                     onRules = { id -> navigation.navigate("rules/${Uri.encode(id)}") })
             }
             composable("new-rules") {
@@ -256,7 +255,7 @@ internal fun MusicRoot(
                         focus.clearFocus()
                         keyboard?.hide()
                         expanded = true
-                    }, { devices = true }, navigate, quickAdd = miniAdd)
+                    }, { devices = true }, navigate, quickAdd = miniAdd.takeIf { miniAddEnabled })
                 }
             }
             MusicDock(tab, mini = mini, showNavigation = !editingRules, select = { destination ->
@@ -273,7 +272,7 @@ internal fun MusicRoot(
             })
         }
     }
-    if (miniAdd != null) MiniAddPicker(miniAdd)
+    MiniAddPicker(miniAdd, enabled = miniAddEnabled)
     stores.Content {
       target?.let { active ->
         FullPlayer(active, loader, source.content, source.local, expanded = expanded,
@@ -290,11 +289,17 @@ internal fun MusicRoot(
         if (devices) DevicesSheet(active.controller) { devices = false }
       }
       actions?.let { selection ->
-          MusicActionsSheet(selection, currentController.value, source.personal, loader, navigate) { actions = null }
+          MusicActionsSheet(selection, currentController.value, source.personal, loader, navigate,
+              player.music.observeVerifiedDownloads(), notice) { actions = null }
       }
     }
     }
 }
+
+/** A replacement source or controller within this account must not replace an open draft. */
+@Composable
+internal fun rememberMiniPlaylistAdd(quick: PlaylistQuickAdd, entryId: String?) =
+    remember(quick, entryId) { MiniPlaylistAdd(quick) }
 
 /** Only roots survive a tab change. Explicit Search always starts a new query. */
 internal fun NavHostController.selectMusicTab(current: MusicTab, destination: MusicTab) {

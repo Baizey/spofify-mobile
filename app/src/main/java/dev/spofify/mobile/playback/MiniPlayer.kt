@@ -202,10 +202,10 @@ internal class MiniPlaylistAdd(val quick: PlaylistQuickAdd) {
 }
 
 @Composable
-internal fun MiniAddPicker(add: MiniPlaylistAdd) {
+internal fun MiniAddPicker(add: MiniPlaylistAdd, enabled: Boolean = true) {
     key(add) {
         add.selection?.let { song ->
-            QuickAddPicker(add.quick, song, onSent = { add.sent = MiniPlaylistAdd.Receipt(song, it) }) {
+            QuickAddPicker(add.quick, song, enabled = enabled, onSent = { add.sent = MiniPlaylistAdd.Receipt(song, it) }) {
                 add.selection = null
             }
         }

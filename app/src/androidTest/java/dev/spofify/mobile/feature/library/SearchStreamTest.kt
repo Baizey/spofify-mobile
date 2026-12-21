@@ -24,7 +24,9 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.core.search.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import dev.spofify.mobile.feature.personal.SongActionSource
 import dev.spofify.mobile.playback.LocalCurrentTrackCue
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.playback.MiniPlayer
 import java.io.File
 import java.time.Instant
@@ -67,6 +69,7 @@ class SearchStreamTest {
     private var more: MusicItem? = null
     private lateinit var loader: ImageLoader
     private lateinit var player: OfflineHistoryPlayback
+    private val downloads = setOf(track.id, "In Bloom")
 
     @After fun finish() {
         compose.runOnIdle { if (::player.isInitialized) player.close() }
@@ -77,7 +80,7 @@ class SearchStreamTest {
         loader = ImageLoader(compose.activity)
         player = compose.runOnIdle {
             if (device) model.bind(api, device = true)
-            OfflineHistoryPlayback(setOf(track.id, "In Bloom")).also {
+            OfflineHistoryPlayback(downloads).also {
                 check(it.playback.playTrack(PlaybackTrackReference(track.id)))
             }
         }
@@ -92,7 +95,7 @@ class SearchStreamTest {
                             Box(Modifier.weight(1f)) {
                                 if (visible) pages.SaveableStateProvider("search") {
                                     SearchScreen(model, loader, focus, onOpen = { opened = it }, playback = player.playback,
-                                        onMore = { more = it }, onNavigate = {})
+                                        onMore = { more = it }, onNavigate = {}, verifiedDownloads = downloads)
                                 }
                             }
                             if (!large) {
@@ -197,6 +200,31 @@ class SearchStreamTest {
         field().assertIsFocused()
         compose.onNodeWithContentDescription("Clear search").assertDoesNotExist()
         compose.runOnIdle { assertEquals("", model.state.value.query) }
+    }
+
+    @Test fun queueActionsFollowVerifiedInventoryAndReportARejectedDispatch() {
+        loader = ImageLoader(compose.activity)
+        player = compose.runOnIdle { OfflineHistoryPlayback(emptySet()) }
+        val source = SongActionSource()
+        var verified by mutableStateOf<Set<String>?>(null)
+        val notices = mutableListOf<String?>()
+        compose.setContent {
+            SpofifyTheme {
+                if (visible) MusicActionsSheet(MusicActionSelection(track), player.playback, source, loader,
+                    {}, verified, notices::add) { visible = false }
+            }
+        }
+        compose.onNodeWithText("Add to queue").assertIsNotEnabled()
+        compose.onNodeWithText("Play next").assertIsNotEnabled()
+        // The resolver can still reject a download removed after the inventory snapshot.
+        compose.runOnIdle { verified = downloads }
+        compose.onNodeWithText("Add to queue").assertIsEnabled()
+        compose.onNodeWithText("Play next").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertFalse(visible)
+            assertEquals(PLAYBACK_ACTION_UNAVAILABLE, notices.single())
+            assertTrue(player.order().isEmpty())
+        }
     }
 
     @Test fun deviceQueueSwipeKeepsPlaybackAndRowActionsSeparate() {

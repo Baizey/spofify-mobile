@@ -172,7 +172,7 @@ internal fun PersonalSongActions(
     onDismiss: () -> Unit,
     downloadAction: Pair<String, () -> Unit>? = null,
     downloading: Boolean = false,
-    queueable: Boolean = playable,
+    queueable: Boolean,
     cover: TrackCoverPreference? = TrackCoverPreference.Retained(),
     linkCredits: Boolean = false,
     closeAfterPicker: Boolean = false,

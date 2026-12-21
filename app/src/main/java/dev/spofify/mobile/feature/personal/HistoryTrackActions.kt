@@ -23,16 +23,18 @@ internal data class HistoryTrackAccess(val workOffline: Boolean = false, val ver
         return if (player.offline) verifiedDownloads?.contains(id) == true else hasAudio
     }
 
+    fun canQueue(id: String, hasAudio: Boolean, player: RowPlayback?): Boolean =
+        canPlay(id, hasAudio, player) && player?.canQueueTrack(verifiedDownloads?.contains(id)) == true
+
     fun badge(id: String, metadataKnown: Boolean = true): String? =
         "Not downloaded".takeIf { metadataKnown && workOffline && verifiedDownloads?.contains(id) == false }
 }
 
 internal fun queueHistoryTrack(item: MusicItem, playback: AppPlayback?, access: HistoryTrackAccess,
     notice: (String?) -> Unit, next: Boolean = false) {
-    if (access.canPlay(item.id, item.hasAudio, playback?.presentation?.forRows())) {
-        notice(if (playback?.queueTrack(PlaybackTrackReference(item.id), next = next, preview = item) == true) null
-            else PLAYBACK_ACTION_UNAVAILABLE)
-    }
+    val sent = playback != null && access.canQueue(item.id, item.hasAudio, playback.presentation.forRows()) &&
+        playback.queueTrack(PlaybackTrackReference(item.id), next = next, preview = item)
+    notice(if (sent) null else PLAYBACK_ACTION_UNAVAILABLE)
 }
 
 /** A sheet belongs to the selected recording, never to its position in a changing list. */
@@ -48,6 +50,7 @@ internal fun HistorySongActions(
     val track = current ?: selection
     val playable = current != null && access.canPlay(track.id, track.hasAudio, player)
     PersonalSongActions(api, track, loader, playable, metadataMissing,
+        queueable = current != null && access.canQueue(track.id, track.hasAudio, player),
         onPlay = { playHistoryTrack(track, orderedTrackIds, playback, null, notice, access, player) },
         onQueue = { queueHistoryTrack(track, playback, access, notice) },
         onPlayNext = { queueHistoryTrack(track, playback, access, notice, next = true) },

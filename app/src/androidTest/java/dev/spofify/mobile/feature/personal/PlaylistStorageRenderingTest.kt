@@ -69,7 +69,7 @@ class PlaylistStorageRenderingTest {
                     Surface(Modifier.fillMaxSize()) {
                         CompositionLocalProvider(LocalCurrentTrackCue provides fixture.playback.observe().currentTrackCue) {
                             PlaylistDetailScreen(source, summary.id, loader, fixture.playback, music = null,
-                                onBack = {}, onNavigate = { destinations += it })
+                                onBack = {}, onNavigate = { destinations += it }, verifiedDownloads = setOf(track.id))
                         }
                     }
                 }

@@ -123,6 +123,7 @@ internal fun SearchAddButton(title: String, destination: String, status: AddStat
 internal fun QuickAddPicker(
     quick: PlaylistQuickAdd,
     track: PlaybackTrack? = null,
+    enabled: Boolean = true,
     onSent: (PersonalPlaylistSummary) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -133,10 +134,11 @@ internal fun QuickAddPicker(
     var creating by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(api) { api.refreshAccount() }
-    LaunchedEffect(view.connected, creating) { if (!view.connected && !creating) onDismiss() }
+    val connected = enabled && view.connected
+    LaunchedEffect(api, enabled) { if (enabled) api.refreshAccount() }
+    LaunchedEffect(connected, creating) { if (!connected && !creating) onDismiss() }
     val target = selected
-    if (track != null && target != null) LaunchedEffect(target, track.id) {
+    if (connected && track != null && target != null) LaunchedEffect(target, track.id) {
         when (quick.addOnce(target.id, track.id)) {
             AddStatus.PENDING -> { onSent(target); onDismiss() }
             AddStatus.PRESENT -> notice = "Already in playlist"
@@ -145,7 +147,7 @@ internal fun QuickAddPicker(
         }
         selected = null
     }
-    if (creating) PlaylistNameSheet("New playlist", enabled = view.connected, onDismiss = { creating = false }) { name, description ->
+    if (creating) PlaylistNameSheet("New playlist", enabled = connected, onDismiss = { creating = false }) { name, description ->
         api.command(PersonalIntent("createPlaylist", name = name, description = description))
     } else SpofifySheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 20.dp)) {
@@ -162,7 +164,7 @@ internal fun QuickAddPicker(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            item { SheetListAction("New playlist", SpofifyGlyph.Plus, view.connected && target == null) { creating = true } }
+            item { SheetListAction("New playlist", SpofifyGlyph.Plus, connected && target == null) { creating = true } }
             items(destinations, key = { it.id }) { list ->
                 val selectedPin = track == null && list.id == state.pin?.id
                 val detail = view.details[list.id]
@@ -182,14 +184,14 @@ internal fun QuickAddPicker(
                     status == AddStatus.NOT_SENT -> "Add not sent"
                     else -> playlistCount(list)
                 }
-                val enabled = view.connected && target == null &&
+                val selectable = connected && target == null &&
                     (status == null || status == AddStatus.NOT_SENT)
                 ListRowIndication({
                     if (track == null) {
                         quick.pin(list.id)
                         onDismiss()
                     } else { notice = null; selected = list }
-                }, enabled, Role.Button) { action ->
+                }, selectable, Role.Button) { action ->
                     val colors = MaterialTheme.colorScheme
                     Row(Modifier.fillMaxWidth().then(action).padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

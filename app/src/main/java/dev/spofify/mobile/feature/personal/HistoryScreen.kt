@@ -80,8 +80,7 @@ internal fun HistoryScreen(
 ) {
     val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
     val selected by selection.collectAsStateWithLifecycle()
-    val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
-    val access = HistoryTrackAccess(workOffline, verified)
+    val access = HistoryTrackAccess(workOffline, music.observeVerifiedDownloads())
     val source = music.personal.calendarHistory
     if (selected.tab == HistoryTab.RECENT) {
         RecentScreen(music.personal, loader, playback, navigate, access, visible) {
@@ -343,14 +342,14 @@ internal fun RankedMusicRow(
     if (item != null && !row.metadataMissing) {
         val isTrack = item.kind == MusicKind.TRACK
         val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
-        val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
+        val queueable = isTrack && access.canQueue(item.id, item.hasAudio, player)
         val open: () -> Unit = if (isTrack) ({
             playHistoryTrack(item, trackIds, playback, details, notice, access, player)
         }) else details
         MusicRow(item, loader, rank = rank, availability = plays, onNavigate = navigate,
             availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = stack,
             cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
-            onQueue = if (playable) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
+            onQueue = if (queueable) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
             onMore = if (isTrack) ({ onMore(item) }) else null,
             menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player),
             onOpen = open)

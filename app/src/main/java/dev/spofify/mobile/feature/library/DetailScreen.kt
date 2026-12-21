@@ -53,6 +53,7 @@ internal fun DetailScreen(
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
     val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
+    val verified = music?.observeVerifiedDownloads()
     var menuItem by remember(model) { mutableStateOf<MusicItem?>(null) }
     val notice = LocalActionNotice.current
     val item = state.item
@@ -84,9 +85,6 @@ internal fun DetailScreen(
             null -> Box(Modifier.padding(horizontal = Spacing.page)) { DetailLoadState(state, model) }
             MusicKind.ARTIST -> {
                 val ranking = if (state.rankMode == DetailRankMode.PERSONAL && music != null) artistRanking(item.id, music) else null
-                val verified = if (music != null && ranking?.result != null) key(music) {
-                    music.verifiedDownloads.collectAsStateWithLifecycle().value
-                } else null
                 ArtistVista(state, ranking, HistoryTrackAccess(workOffline, verified), loader, playback, onNavigate, onOpen,
                     personal = music?.personal, onToggleRank = model::toggleRankMode, onPlay = playCollection, onMore = { menuItem = item },
                     loadState = { DetailLoadState(state, model) })
@@ -101,7 +99,7 @@ internal fun DetailScreen(
                 LazyVerticalGrid(GridCells.Fixed(1), Modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(bottom = 22.dp)) {
                     itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
                         MusicRow(row, loader, onNavigate = onNavigate,
-                            onQueue = if (ready && row.hasAudio) ({ send { playback.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
+                            onQueue = if (row.canQueue(player, verified)) ({ queueMusicItem(row, playback, verified, notice, context) }) else null,
                             trackNumber = index + 1, stackAvailability = largeText,
                             gestureBinding = (playback to player?.gestureContext) to (context to row.key),
                             onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
@@ -126,8 +124,9 @@ internal fun DetailScreen(
             val track = PlaybackTrackReference(selected.id)
             PersonalSongActions(music?.personal, selected, loader, playable,
                 onPlay = { send { playback?.playTrack(track, context, selected) } },
-                onQueue = { send { playback?.queueTrack(track, context, preview = selected) } },
-                onPlayNext = { send { playback?.queueTrack(track, context, next = true, preview = selected) } },
+                queueable = selected.canQueue(player, verified),
+                onQueue = { queueMusicItem(selected, playback, verified, notice, context) },
+                onPlayNext = { queueMusicItem(selected, playback, verified, notice, context, next = true) },
                 onNavigate = onNavigate, onDismiss = { menuItem = null }, cover = null, linkCredits = true)
             return
         }

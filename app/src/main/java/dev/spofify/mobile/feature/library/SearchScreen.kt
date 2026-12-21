@@ -28,8 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
-import dev.spofify.mobile.core.playback.PlaybackContext
-import dev.spofify.mobile.core.playback.PlaybackTrackReference
+import dev.spofify.mobile.designsystem.LocalActionNotice
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.playback.AppPlayback
@@ -45,6 +44,7 @@ internal fun SearchScreen(
     onNavigate: NavigateMusic,
     onBack: (() -> Unit)? = null,
     quickAdd: PlaylistQuickAdd? = null,
+    verifiedDownloads: Set<String>? = null,
 ) {
     // The loader changes with the source; seed only the collection anew, not the list or focus.
     val state by key(model, loader) { model.state.collectAsStateWithLifecycle() }
@@ -53,7 +53,7 @@ internal fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var editing by remember { mutableStateOf(false) }
     val player = playback?.observeRows()
-    val ready = player?.canLoadTrack == true
+    val notice = LocalActionNotice.current
     val imeVisible = WindowInsets.isImeVisible
     var ownsIme by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
@@ -70,10 +70,6 @@ internal fun SearchScreen(
     fun finish() {
         focus.clearFocus()
         keyboard?.hide()
-    }
-    fun queue(item: MusicItem) {
-        if (item.kind == MusicKind.TRACK) playback?.queueTrack(PlaybackTrackReference(item.id), next = false, preview = item)
-        else playback?.queueCollection(PlaybackContext(item.kind.name.lowercase(java.util.Locale.ROOT), item.id, item.name), false)
     }
     DisposableEffect(model) {
         onDispose { model.pause() }
@@ -114,7 +110,7 @@ internal fun SearchScreen(
             val positions = key(generation) { rememberSaveableStateHolder() }
             positions.SaveableStateProvider(filter?.name ?: "all") {
                 SearchResults(model, state, Modifier.weight(1f).fillMaxWidth()) { item ->
-                    val playable = ready && if (item.kind == MusicKind.TRACK) item.hasAudio else item.availableTracks > 0
+                    val queueable = item.canQueue(player, verifiedDownloads)
                     val addSong: (@Composable () -> Unit)? =
                         if (quick != null && addState != null && pin != null && destination != null && item.kind == MusicKind.TRACK && item.hasAudio) {
                             {
@@ -129,7 +125,7 @@ internal fun SearchScreen(
                         } else null
                     MusicRow(item, loader, onNavigate = onNavigate, quickAction = addSong,
                         gutter = gutter, timing = RowTiming.Duration,
-                        onQueue = if (playable) ({ queue(item) }) else null,
+                        onQueue = if (queueable) ({ queueMusicItem(item, playback, verifiedDownloads, notice) }) else null,
                         onMore = onMore?.let { more -> { more(item) } },
                         gestureBinding = listOf(item.key, generation, filter, pin, playback, player?.gestureContext, player?.stateVersion)) {
                         onOpen(item)

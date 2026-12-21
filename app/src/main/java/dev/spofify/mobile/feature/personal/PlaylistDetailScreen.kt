@@ -57,7 +57,8 @@ internal fun PlaylistDetailScreen(
     val downloading = music?.trackDownloads?.collectAsStateWithLifecycle()?.value.orEmpty()
     val canDownload = music?.canManageDownloads?.collectAsStateWithLifecycle()?.value == true
     var menu by remember(model) { mutableStateOf(false) }
-    var songMenu by remember(model, state.context) { mutableStateOf<PlaylistSong?>(null) }
+    var songMenu by remember(model) { mutableStateOf<PlaylistSongSelection?>(null) }
+    val selectedSong = remember(songMenu, state.rows) { songMenu?.resolve(state.rows) }
     var renaming by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var deleting by remember(model) { mutableStateOf<PersonalPlaylistSummary?>(null) }
     var removing by remember(model) { mutableStateOf<PlaylistSong?>(null) }
@@ -75,8 +76,9 @@ internal fun PlaylistDetailScreen(
     fun queueRow(row: PlaylistSong, next: Boolean = false) {
         send {
             val current = model.state.value
+            val saved = if (music != null) music.hasDownloadedTrack(row.track.id) else verifiedDownloads?.contains(row.track.id)
             current.context == context &&
-                canQueuePlaylistRow(current, row, playback?.presentation?.forRows(), music?.hasDownloadedTrack(row.track.id)) &&
+                canQueuePlaylistRow(current, row, playback?.presentation?.forRows(), saved) &&
                 row.reference(context)?.let { playback?.queueTrack(it, context, next = next, preview = row.track.musicItem()) } == true
         }
     }
@@ -84,12 +86,7 @@ internal fun PlaylistDetailScreen(
         val watch = model.watch()
         onDispose { watch.close() }
     }
-    // Availability changes must not dispose an open Add to playlist draft. Follow the exact row.
-    LaunchedEffect(state.rows) {
-        songMenu = songMenu?.let { selected -> state.rows.firstOrNull {
-            it.identity == selected.identity && it.track.id == selected.track.id
-        } }
-    }
+    if (songMenu != null && selectedSong == null) LaunchedEffect(songMenu) { songMenu = null }
     LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
     BackHandler(onBack = onBack)
 
@@ -125,9 +122,10 @@ internal fun PlaylistDetailScreen(
                 LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(bottom = 8.dp)) {
                     items(visibleRows.asReversed(), key = { it.identity }) { row ->
                         val saved = verifiedDownloads?.contains(row.track.id)
-                        PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) }, onMore = { songMenu = row },
+                        PersonalSongRow(row.track, loader, onNavigate = onNavigate, onPlay = { playRow(row) },
+                            onMore = { songMenu = PlaylistSongSelection(row.identity, row.track.id) },
                             availability = state.availability(row, offline, saved), showTiming = true,
-                            onQueue = if (canQueueVisibleRow(state, row, player, music?.let { saved == true }))
+                            onQueue = if (canQueueVisibleRow(state, row, player, saved))
                                 ({ queueRow(row) }) else null,
                             gestureBinding = playback to personalGestureBinding(row, context, player))
                     }
@@ -155,7 +153,7 @@ internal fun PlaylistDetailScreen(
             deleting = summary
         },
         onDismiss = { menu = false })
-    songMenu?.let { row ->
+    selectedSong?.let { row ->
         val downloadAction: Pair<String, () -> Unit>? = when {
             music == null -> null
             row.track.id in direct -> "Remove download" to { music.removeDownload(row.track.id) { notice("Couldn’t remove download.") } }
@@ -165,7 +163,7 @@ internal fun PlaylistDetailScreen(
         val rowDownloaded = music?.let { row.track.id in downloaded }
         PersonalSongActions(api, row.track.musicItem(), loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
             onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onPlayNext = { queueRow(row, next = true) }, onNavigate = onNavigate,
-            queueable = canQueuePlaylistRow(state, row, player, rowDownloaded),
+            queueable = canQueuePlaylistRow(state, row, player, verifiedDownloads?.contains(row.track.id)),
             onRemove = if (state.canRemoveEntries && row.entryId != null) ({
                 removing = row
             }) else null, onDismiss = { songMenu = null }, downloadAction = downloadAction, downloading = row.track.id in downloading)

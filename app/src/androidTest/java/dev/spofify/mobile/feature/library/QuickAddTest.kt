@@ -43,7 +43,8 @@ class QuickAddTest {
 
     @Test fun miniDraftKeepsTheOriginalRecordingWhenPlaybackAdvancesAndTheDockLeavesComposition() {
         val source = SongActionSource()
-        val mini = MiniPlaylistAdd(PlaylistQuickAdd(source, scope))
+        val quick = PlaylistQuickAdd(source, scope)
+        var local by mutableStateOf(false)
         val playback = compose.runBeforeContent {
             OfflineHistoryPlayback(setOf("Lakeside", "Crossfade")).also { player = it }.playback.apply {
                 check(playTrack(PlaybackTrackReference("Lakeside")))
@@ -54,8 +55,9 @@ class QuickAddTest {
         var showDock by mutableStateOf(true)
         compose.setContent {
             SpofifyTheme {
-                if (showDock) MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini)
-                MiniAddPicker(mini)
+                val mini = rememberMiniPlaylistAdd(quick, "search")
+                if (showDock) MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini.takeUnless { local })
+                MiniAddPicker(mini, enabled = !local)
             }
         }
         compose.onNodeWithContentDescription("Add Lakeside to playlist").performClick()
@@ -69,9 +71,15 @@ class QuickAddTest {
         field.performImeAction()
         compose.runOnIdle {
             assertTrue(source.commands.isEmpty())
-            source.replica.receiveSnapshot(source.snapshot)
+            local = true // The grant retires while the same account stays open.
             showDock = true
         }
+        field.assertTextContains("At dusk")
+        compose.onNodeWithContentDescription("Add Crossfade to playlist").assertDoesNotExist()
+        compose.runOnIdle { source.replica.receiveSnapshot(source.snapshot) }
+        compose.onNodeWithText("Create").assertIsNotEnabled()
+        field.performImeAction()
+        compose.runOnIdle { assertTrue(source.commands.isEmpty()); local = false }
         field.assertTextContains("At dusk")
         compose.onNodeWithText("Create").performClick()
         compose.onNodeWithText("Lakeside").assertExists()
@@ -86,7 +94,8 @@ class QuickAddTest {
     @Test fun replacingTheAccountOwnerCannotCarryAnOpenDraftToTheSameSongAndPlaylistIds() {
         val first = SongActionSource()
         val second = SongActionSource()
-        var mini by mutableStateOf(MiniPlaylistAdd(PlaylistQuickAdd(first, scope)))
+        var quick by mutableStateOf(PlaylistQuickAdd(first, scope))
+        var entry by mutableStateOf("first")
         val playback = compose.runBeforeContent {
             OfflineHistoryPlayback(setOf("Lakeside")).also { player = it }.playback.apply {
                 check(playTrack(PlaybackTrackReference("Lakeside")))
@@ -95,6 +104,7 @@ class QuickAddTest {
         val loader = ImageLoader(compose.activity)
         compose.setContent {
             SpofifyTheme {
+                val mini = rememberMiniPlaylistAdd(quick, entry)
                 MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini)
                 MiniAddPicker(mini)
             }
@@ -106,12 +116,14 @@ class QuickAddTest {
         begin()
         val field = compose.onNodeWithContentDescription("Playlist name")
         field.performTextInput("Old account")
-        compose.runOnIdle { mini = MiniPlaylistAdd(PlaylistQuickAdd(second, scope)) }
+        compose.runOnIdle { quick = PlaylistQuickAdd(second, scope) }
         field.assertDoesNotExist()
         begin()
         compose.onNodeWithText("Create").assertIsNotEnabled()
         field.performTextInput("New account")
         field.assertTextContains("New account")
+        compose.runOnIdle { entry = "second" }
+        field.assertDoesNotExist()
         compose.runOnIdle { assertTrue(first.commands.isEmpty() && second.commands.isEmpty()) }
     }
 

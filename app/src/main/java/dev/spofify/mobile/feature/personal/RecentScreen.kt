@@ -105,7 +105,7 @@ internal fun RecentScreen(
                 val entry = row.entry
                 val item = entry.track.musicItem()
                 MusicRow(item, loader, onNavigate = onNavigate, onOpen = { play(entry) }, onMore = { menu = entry },
-                    onQueue = if (access.canPlay(item.id, item.hasAudio, player)) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
+                    onQueue = if (access.canQueue(item.id, item.hasAudio, player)) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
                     gestureBinding = playback to personalGestureBinding(entry, null, player),
                     cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
                     availability = row.time, stackAvailability = largeText,

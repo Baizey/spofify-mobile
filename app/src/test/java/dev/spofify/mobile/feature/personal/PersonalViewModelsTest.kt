@@ -46,6 +46,28 @@ class PersonalViewModelsTest {
         assertFalse(model.state.value.syncing)
     }
 
+    @Test fun selectionSurvivesRemoteRenameButNotARemovedOrReplacedDuplicate() = runTest(dispatcher) {
+        val source = Source()
+        val model = keep(PlaylistDetailViewModel(source, summary.id))
+        val rows = listOf(PersonalManualEntry("first", 3, track), PersonalManualEntry("second", 8, track))
+        source.replica.availability(true, emptySet())
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList()))
+        assertTrue(source.replica.replaceDetail(source.replica.version(summary.id), summary, rows))
+        runCurrent()
+        val original = model.state.value
+        val row = original.rows.last()
+        val selection = PlaylistSongSelection(row.identity, row.track.id)
+        val renamed = summary.copy(name = "New name", revision = 2)
+        source.replica.receiveChange(PersonalChange(playlist = renamed))
+        runCurrent()
+        val current = model.state.value
+        assertNotEquals(original.context, current.context)
+        assertEquals(playlistContext(renamed), current.context)
+        assertEquals("second", selection.resolve(current.rows)?.reference(current.context)?.entryId)
+        assertNull(selection.resolve(current.rows.take(1)))
+        assertNull(selection.resolve(listOf(row.copy(track = track.copy(id = "replacement")))))
+    }
+
     @Test fun sheetsCannotSendAgainstRetiredAuthorityOrAnOlderRevision() = runTest(dispatcher) {
         val source = Source()
         val model = keep(PlaylistDetailViewModel(source, summary.id))

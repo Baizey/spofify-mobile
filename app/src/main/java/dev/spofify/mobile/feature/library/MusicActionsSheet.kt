@@ -12,7 +12,7 @@ import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.project
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.personal.PersonalSongActions
 
@@ -25,17 +25,21 @@ internal fun MusicActionsSheet(
     personal: LivePersonal,
     loader: ImageLoader,
     onNavigate: NavigateMusic,
+    verifiedDownloads: Set<String>?,
+    notice: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val item = selection.item
-    val ready = controller?.observeState()?.project { it.canLoadTrack }?.value == true
-    val playable = ready && item.canPlay()
+    val player = controller?.observeRows()
+    val playable = player?.canLoadTrack == true && item.canPlay()
+    val queueable = item.canQueue(player, verifiedDownloads)
+    fun played(sent: Boolean?) = notice(if (sent == true) null else PLAYBACK_ACTION_UNAVAILABLE)
     if (item.kind == MusicKind.TRACK) {
         val track = PlaybackTrackReference(item.id)
-        PersonalSongActions(personal, item, loader, playable,
-            onPlay = { controller?.playTrack(track, selection.context, item) },
-            onQueue = { controller?.queueTrack(track, selection.context, preview = item) },
-            onPlayNext = { controller?.queueTrack(track, selection.context, next = true, preview = item) },
+        PersonalSongActions(personal, item, loader, playable, queueable = queueable,
+            onPlay = { played(controller?.playTrack(track, selection.context, item)) },
+            onQueue = { queueMusicItem(item, controller, verifiedDownloads, notice, selection.context) },
+            onPlayNext = { queueMusicItem(item, controller, verifiedDownloads, notice, selection.context, next = true) },
             onNavigate = onNavigate, onDismiss = onDismiss, cover = null, closeAfterPicker = true)
         return
     }
@@ -47,11 +51,11 @@ internal fun MusicActionsSheet(
             .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(item.name)
             SheetAction("Play now", SpofifyGlyph.Play, playable) {
-                controller?.playCollection(collection)
+                played(controller?.playCollection(collection))
                 onDismiss()
             }
-            SheetAction("Add to queue", SpofifyGlyph.Queue, playable) {
-                controller?.queueCollection(collection)
+            SheetAction("Add to queue", SpofifyGlyph.Queue, queueable) {
+                queueMusicItem(item, controller, verifiedDownloads, notice, collection)
                 onDismiss()
             }
             if (artists.isNotEmpty()) SheetGroup("Go to")
