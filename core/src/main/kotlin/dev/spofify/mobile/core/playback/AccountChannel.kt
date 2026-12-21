@@ -1409,6 +1409,8 @@ class AccountChannel(
     fun toggle() = if (state.value.wantsPause) pause() else resume()
     fun next() = action("next", engine::next)
     fun previous() = action("previous", engine::previous)
+    fun previousIfPreviewed(key: Long) = state.value.previousTarget()?.key == key &&
+        issue(fields("type" to "previous")) { engine.previousIfMatching(key) }
     fun stop() = action("close", engine::stop)
     fun seek(seconds: Double) = safeSeconds(seconds) && issue(fields("type" to "seek", "positionMs" to secondsMs(seconds))) { engine.seek(seconds); true }
     fun jump(key: Long) = issue(fields("type" to "jump", "key" to key)) { engine.jump(key); true }

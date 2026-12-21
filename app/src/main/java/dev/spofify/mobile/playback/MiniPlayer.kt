@@ -64,9 +64,24 @@ internal data class MiniPlayerState(
     val ready: Boolean, val wantsPause: Boolean, val cover: TrackCoverPreference.Installed,
 )
 
-internal fun PlayerPresentation.miniPlayerState() = MiniPlayerState(
-    miniSwipeBinding(), queue?.current, view.previousTarget(), view.nextTarget, ready, wantsPause, playingCover,
-)
+internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
+    val track = queue?.current
+    val privateQueue = view.offline || view.isolatedOutput
+    // Resume can recover a detached output. Next/Previous cannot, and a pending Add is not yet a destination.
+    val navigable = ready && (view.localOutput || selectedOutput() != null) && track != null &&
+        (privateQueue || isPublishedQueueKey(track.key))
+    fun target(row: PlaybackTrack?) = row?.takeIf { navigable && (privateQueue || isPublishedQueueKey(it.key)) }
+    return MiniPlayerState(miniSwipeBinding(), track, target(view.previousTarget()), target(view.nextTarget),
+        ready, wantsPause, playingCover)
+}
+
+internal fun AppPlayback.commitMiniSwipe(binding: MiniSwipeBinding, previous: Boolean, shownKey: Long?) {
+    val latest = presentation.miniPlayerState()
+    if (shownKey == null || latest.binding != binding) return
+    if (previous) {
+        if (latest.previous?.key == shownKey) previousIfPreviewed(shownKey)
+    } else if (latest.next?.key == shownKey) next()
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -80,15 +95,10 @@ internal fun MiniPlayer(
     val ready = state.ready
     val previous = state.previous
     val next = state.next
-    fun swipe(target: PlaybackTrack?, command: () -> Unit): (() -> Unit)? {
-        if (!ready || target == null) return null
-        return {
-            val latest = controller.presentation
-            if (latest.ready && latest.miniSwipeBinding() == state.binding) command()
-        }
-    }
-    val previousSwipe = swipe(previous, controller::previous)
-    val nextSwipe = swipe(next, controller::next)
+    // A swipe owns its original queue binding, but the displayed target can become Restart during the drag.
+    val shownPrevious by rememberUpdatedState(previous?.key)
+    val previousSwipe = previous?.let { { controller.commitMiniSwipe(state.binding, previous = true, shownPrevious) } }
+    val nextSwipe = next?.let { { controller.commitMiniSwipe(state.binding, previous = false, it.key) } }
     val binding = controller to state.binding
     var actions by remember(controller) { mutableStateOf(false) }
     LaunchedEffect(binding) { actions = false }
@@ -277,10 +287,12 @@ internal data class PlayerOutputState(
     val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String?, val kind: PlaybackDeviceKind,
 )
 
+private fun PlayerPresentation.selectedOutput() = if (onlineReady && !view.isolatedOutput) view.devices.firstOrNull {
+    it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
+} else null
+
 internal fun PlayerPresentation.outputState(): PlayerOutputState {
-    val selected = if (onlineReady && !view.isolatedOutput) view.devices.firstOrNull {
-        it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
-    } else null
+    val selected = selectedOutput()
     val remote = isPlaying && selected != null && !view.localOutput
     val name = selected?.name ?: if (view.localOutput) "this phone" else null
     return PlayerOutputState(onlineReady, remote, isPlaying && name != null, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)

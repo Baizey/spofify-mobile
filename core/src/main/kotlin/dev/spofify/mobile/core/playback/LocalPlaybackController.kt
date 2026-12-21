@@ -193,8 +193,16 @@ class LocalPlaybackController(
         LocalPlaybackQueue.successor(previous, naturalEnd = false)?.let(::select) ?: pause()
     }
 
-    fun previous() {
-        if (allowed() && state.value.current != null) select(LocalPlaybackQueue.predecessor(state.value, currentElapsed()))
+    fun previous() { previousIfMatching(null) }
+
+    /** Sample once on the player looper: a settling preview may lag the live decoder across three seconds. */
+    internal fun previousIfMatching(expectedKey: Long?): Boolean {
+        val current = state.value
+        if (!allowed() || current.current == null) return false
+        val target = LocalPlaybackQueue.predecessor(current, currentElapsed())
+        if (expectedKey != null && current.queue[target].key != expectedKey) return false
+        select(target)
+        return true
     }
 
     fun jump(key: Long) {

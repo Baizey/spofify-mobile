@@ -45,7 +45,7 @@ class FullPlayerSelectionTest {
 
     @Test fun miniPlayerUsesQueueEntriesNotRecordingIdsAndOnlyRecomposesAtTheRestartBoundary() {
         val view = view()
-        val snapshot = requireNotNull(view.snapshot)
+        val snapshot = requireNotNull(view.snapshot).copy(devices = listOf(PlaybackDevice("device", "Phone", true, true)))
         val track = requireNotNull(snapshot.state.current)
         val rows = (1L..3L).map { track.copy(key = it, order = it) }
         fun state(position: Int, elapsed: Double, repeat: String = "off", queue: List<PlaybackTrack> = rows): MiniPlayerState {
