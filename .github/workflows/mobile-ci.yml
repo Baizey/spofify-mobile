@@ -37,7 +37,8 @@ jobs:
           rm -f .gradle/config.properties
       - name: Compile and test debug and release
         run: >-
-          ./gradlew --no-daemon
+          ./gradlew --no-daemon --max-workers=4
+          -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8"
           -PmobileReleaseVersionCode=12345 -PmobileReleaseVersionName=0.0.0-ci
           :core:test :app:testDebugUnitTest :app:testReleaseUnitTest
           :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
