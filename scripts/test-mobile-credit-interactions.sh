@@ -89,25 +89,23 @@ pull_renders() {
     for name in "$@"; do test -s "$outputs/$name" || return 1; done
 }
 
-# Pair the short Horizon run with playback to balance the two independent runners.
+# SwiftShader crashes on Horizon and wide lyric captures. Each parallel job
+# gets its own graphics AVD; only real-time playback needs a second renderer.
+start_avd mobile-visual lavapipe
+# Pair the short playlist Horizon run with playback to balance the two jobs.
 if [[ $suite != compose ]]; then
-    # Emulator 37.3.10 crashes on Horizon captures under SwiftShader. Use a disposable
-    # Lavapipe AVD here; keep the existing renderer for timing-sensitive player tests.
-    start_avd mobile-horizon lavapipe
     status=0
     timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
         | tee "$outputs/horizon-instrumentation.txt" || status=$?
     check_device
-    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instrumentation.txt"; then
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(4 tests\)' "$outputs/horizon-instrumentation.txt"; then
         "$adb" -s "$serial" logcat -d -t 200 > "$outputs/horizon-logcat.txt"
         exit 1
     fi
 
     pull_renders playlist-horizon-{expanded,compact,large}.png
-    stop_avd
 fi
 
-start_avd mobile-credit swiftshader_indirect
 if [[ $suite != playback ]]; then
     status=0
     "$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
@@ -115,6 +113,8 @@ if [[ $suite != playback ]]; then
         | tee "$outputs/instrumentation.txt" || status=$?
     check_device
     renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
+        search-stream-results.png search-stream-typing.png search-stream-empty.png search-stream-large.png
+        settings-overview.png settings-playback.png settings-usage.png settings-tablet.png
         playlist-credit-sheet.png track-credit-dropdown-large-text.png
         settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
         music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
@@ -147,7 +147,8 @@ if [[ $suite != playback ]]; then
         resume.tsv resume-{00..15}.png)
     pull_renders "${picker_renders[@]}" || status=1
     if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
-        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
+        "$adb" -s "$serial" logcat -d -t 3000 > "$outputs/device-picker-logcat.txt"
+        "$adb" -s "$serial" exec-out screencap -p > "$outputs/device-picker-failure.png"
         exit 1
     fi
 fi
@@ -182,6 +183,7 @@ run_lyrics_case() {
     "$adb" -s "$serial" shell settings put system font_scale "$scale" || return 1
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
         | tee "$state/$prefix-instrumentation.txt" || status=$?
+    check_device
     # Keep any frames rendered before a failed assertion; passing cases still require every frame.
     pull_renders "$@" || return 1
     [[ "$status" == 0 ]] && grep -Eq '^OK \(1 test\)' "$state/$prefix-instrumentation.txt"
@@ -209,9 +211,10 @@ run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstA
 run_lyrics_case 1.0 wideRailUsesCueCentersAndGuardsDragCommit \
     lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png lyrics-wide-600dp-drag-preview.png || lyrics_status=1
 if [[ "$lyrics_status" != 0 ]]; then exit "$lyrics_status"; fi
-"$adb" -s "$serial" shell settings put system font_scale 1.0
-"$adb" -s "$serial" shell wm density reset
-"$adb" -s "$serial" shell wm size reset
+
+# Keep playback deadlines on a fresh stock device with the faster renderer.
+stop_avd
+start_avd mobile-credit swiftshader_indirect
 
 # Fresh debug-app data, exact test selector, and an explicit result marker; a skipped test is not a pass.
 "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success

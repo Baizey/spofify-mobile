@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -25,6 +26,7 @@ import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.ApiTokenClient
 import dev.spofify.mobile.core.personal.IssuedToken
 import dev.spofify.mobile.core.personal.TokenLimitReached
+import dev.spofify.mobile.designsystem.CivilClockEffect
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.feature.personal.PersonalConfirmSheet
 import java.time.Instant
@@ -35,21 +37,44 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** No polling or network requests. Expirations are epoch seconds; null means no deadline. */
 @Composable
-internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionRepository) {
+internal fun tokenClock(expirations: List<Long?>, readClock: () -> Instant = Instant::now): Long {
+    var now by remember(expirations) { mutableStateOf(readClock()) }
+    CivilClockEffect(expirations.any { it != null }) { now = readClock() }
+    LaunchedEffect(now, expirations) {
+        val next = expirations.filterNotNull().filter { it > now.epochSecond }.minOrNull() ?: return@LaunchedEffect
+        delay((next - now.epochSecond) * 1000 - now.nano / 1_000_000)
+        now = readClock()
+    }
+    return now.epochSecond
+}
+
+@Composable
+internal fun ApiTokensScreen(
+    identity: AccountIdentity,
+    sessions: SessionRepository,
+    mode: @Composable (Dp) -> Unit,
+    onExpirations: (List<Long?>?) -> Unit,
+) {
     // Manual offline retires the grant; a player socket interruption alone must not lose a secret.
     val current by sessions.onlineGrant.collectAsState()
     val grant = current?.takeIf { it.identity == identity }
     if (grant == null) {
-        SettingsPage("MCP tokens") { TokenCaption("Connect to manage MCP tokens.") }
+        SettingsPage(SettingsSection.TOKENS.title) { layout ->
+            Box(Modifier.fillMaxWidth().heightIn(min = (layout.bodyHeight - layout.major).coerceAtLeast(64.dp)),
+                contentAlignment = Alignment.Center) { TokenCaption("Connect to manage MCP tokens.") }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            mode(layout.major)
+        }
     } else key(grant) {
         // Forget all data, dialogs and work on navigation, sign-out or grant retirement.
-        OnlineTokens(sessions, grant)
+        OnlineTokens(sessions, grant, onExpirations)
     }
 }
 
 @Composable
-private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
+private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onExpirations: (List<Long?>?) -> Unit) {
     val client = remember { ApiTokenClient(sessions, grant) }
     val setup = remember { McpSetup(ServerOrigin.parse(grant.identity.origin)) }
     val scope = rememberCoroutineScope()
@@ -57,6 +82,11 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         .withZone(ZoneId.systemDefault()) }
     fun date(seconds: Long) = formatter.format(Instant.ofEpochSecond(seconds))
     var tokens by remember { mutableStateOf<List<ApiToken>?>(null) }
+    val expirations = remember(tokens) { tokens?.map { it.expiresAt } }
+    val now = tokenClock(expirations.orEmpty())
+    LaunchedEffect(expirations) {
+        sessions.publishIfCurrent(grant) { onExpirations(expirations) }
+    }
     val details = remember(tokens) {
         buildMap {
             for (group in tokens.orEmpty().groupBy { it.name }.values) {
@@ -116,7 +146,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         }
     }
 
-    SettingsPage("MCP tokens") {
+    SettingsPage(SettingsSection.TOKENS.title) {
         error?.let {
             Text(it, Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -128,7 +158,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
             McpCopyActions(setup, current = { sessions.onlineGrant.value === grant })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (items.isEmpty()) TokenCaption("No MCP tokens")
-            items.forEach { token -> TokenRow(token, details[token.id], ::date, !busy) { revoking = token } }
+            items.forEach { token -> TokenRow(token, details[token.id], ::date, now, !busy) { revoking = token } }
         }
     }
     if (creating) CreateTokenSheet({ creating = false }) { name, permissions, expiry ->
@@ -160,7 +190,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
 }
 
 @Composable
-private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, enabled: Boolean, revoke: () -> Unit) {
+private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, now: Long, enabled: Boolean, revoke: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -169,7 +199,7 @@ private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, e
             TokenCaption(token.permissions.joinToString(" · ") { it.replaceFirstChar(Char::uppercase) })
             TokenCaption(when (val expires = token.expiresAt) {
                 null -> "Never expires"
-                else -> if (expires <= Instant.now().epochSecond) "Expired ${date(expires)}" else "Expires ${date(expires)}"
+                else -> if (expires <= now) "Expired ${date(expires)}" else "Expires ${date(expires)}"
             })
             TokenCaption(token.lastUsedAt?.let { "Last used ${date(it)}" } ?: "Never used")
         }

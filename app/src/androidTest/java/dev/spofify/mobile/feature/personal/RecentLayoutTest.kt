@@ -1,6 +1,7 @@
 package dev.spofify.mobile.feature.personal
 
 import android.graphics.Bitmap
+import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -10,12 +11,13 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.HistoryTab
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
 import dev.spofify.mobile.runBeforeContent
 import java.io.File
-import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,22 +28,66 @@ import org.junit.Test
 class RecentLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun shortRecentStartsBelowHeadingNotAtBottom() {
+    @Test fun shortRecentKeepsNewestPlayNextToSelector() {
         showRecent(2)
-        assertNewestAtTop()
+        assertNewestAtBottom()
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        val time = DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(compose.activity)) "HH:mm" else "h:mm a",
+            compose.activity.resources.configuration.locales[0])
+        compose.onNode(hasText("Track 1") and hasText(time.format(today.atTime(12, 0)))).assertIsDisplayed()
         saveScreenshot("recent-short.png")
     }
 
-    @Test fun hundredRowsStartNewestAndScrollDownToOldest() {
+    @Test fun hundredRowsScrollUpToOldestAndReselectReturnsToNewest() {
         showRecent(100)
-        assertNewestAtTop()
-        saveScreenshot("recent-100-top.png")
+        assertNewestAtBottom()
+        val selector = compose.onNodeWithText("Recent")
+        val edge = top(selector)
         val list = compose.onNode(hasScrollToIndexAction())
+        saveScreenshot("recent-100-bottom.png")
         list.performScrollToIndex(99)
         row(100).assertIsDisplayed()
-        assertTrue(top(row(99)) < top(row(100)))
+        assertTrue(top(row(100)) < top(row(99)))
         row(1).assertDoesNotExist()
-        saveScreenshot("recent-100-bottom.png")
+        assertEquals(edge, top(selector), 1f)
+        saveScreenshot("recent-100-top.png")
+        selector.performClick()
+        assertNewestAtBottom()
+    }
+
+    @Test fun newPlaysFollowTheRestingEdgeButDoNotPullReadersOffAnOlderTrack() {
+        val history = showRecent(60, perDay = 60)
+        fun prepend(number: Int) {
+            compose.runOnIdle {
+                val rows = requireNotNull(history.value.items)
+                val source = rows.first()
+                val played = today.atTime(12, number).atZone(ZoneId.systemDefault()).toInstant()
+                val entry = source.copy(id = "event-new-$number", playedAt = played.toString(),
+                    track = source.track.copy(id = "new-$number", name = "New $number"))
+                history.value = history.value.copy(items = listOf(entry) + rows)
+            }
+        }
+        assertNewestAtBottom()
+        prepend(1)
+        val newest = compose.onNodeWithText("New 1", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(top(newest) > top(row(1)))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(30)
+        val anchor = top(row(30))
+        prepend(2)
+        assertEquals(anchor, top(row(30)), 1f)
+        compose.onNodeWithText("New 2").assertDoesNotExist()
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNodeWithText("Recent").performClick()
+        compose.onNodeWithText("New 2").assertIsDisplayed()
+    }
+
+    @Test fun headingsSeparateLocalDaysAboveTheirRows() {
+        showRecent(4, perDay = 2)
+        val yesterday = compose.onNodeWithText("Yesterday").assertIsDisplayed()
+        val today = compose.onNodeWithText("Today").assertIsDisplayed()
+        assertTrue(top(yesterday) < top(row(4)))
+        assertTrue(top(row(3)) < top(today) && top(today) < top(row(2)))
+        assertNewestAtBottom()
     }
 
     @Test fun offlineTapAndMenuPlayReplaceWithTheSameHistoryOrderWhileQueueAddsOneRow() {
@@ -71,28 +117,32 @@ class RecentLayoutTest {
         }
     }
 
-    private fun assertNewestAtTop() {
+    private fun assertNewestAtBottom() {
         val heading = compose.onNodeWithText("History", useUnmergedTree = true)
         compose.onNodeWithText("Recent").assertIsSelected()
         compose.onNodeWithText("Unavailable").assertDoesNotExist()
         compose.onNodeWithText("Not downloaded").assertDoesNotExist()
         row(1).assertIsDisplayed()
         row(2).assertIsDisplayed()
-        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
-        assertTrue(top(heading) < top(row(1)))
-        assertTrue(top(row(1)) < top(row(2)))
-        assertTrue(top(row(1)) < root.center.y)
+        val tab = compose.onNodeWithText("Recent")
+        val first = compose.onNodeWithText("Track 1").fetchSemanticsNode().boundsInRoot
+        assertTrue(top(heading) < top(row(2)) && top(row(2)) < top(row(1)))
+        assertTrue(first.bottom <= top(tab))
+        assertTrue(top(tab) - first.bottom <= 10 * compose.activity.resources.displayMetrics.density)
     }
 
     private fun row(rank: Int) = compose.onNodeWithText("Track $rank", useUnmergedTree = true)
     private fun top(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.top
 
+    private val today = LocalDate.now()
+
     private fun showRecent(count: Int, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
-        hasAudio: (Int) -> Boolean = { it % 2 == 0 }) {
+        hasAudio: (Int) -> Boolean = { it % 2 == 0 }, perDay: Int = 4): MutableStateFlow<RecentHistoryView> {
         val loader = ImageLoader.Builder(compose.activity).build()
         val rows = List(count) { index ->
             val rank = index + 1
-            PersonalHistoryEntry("event-$rank", Instant.ofEpochSecond(1_800_000_000L - index).toString(),
+            val played = today.minusDays((index / perDay).toLong()).atTime(12, 0).minusMinutes((index % perDay).toLong())
+            PersonalHistoryEntry("event-$rank", played.atZone(ZoneId.systemDefault()).toInstant().toString(),
                 PersonalTrack("track", "track-$rank", "Track $rank", hasAudio(rank), PersonalCoverage(1, 1, 1),
                     artists = listOf(PersonalArtist("artist", "Synthetic artist"))))
         }
@@ -107,12 +157,11 @@ class RecentLayoutTest {
         compose.setContent {
             SpofifyTheme {
                 Surface {
-                    HistoryTabs(tab = HistoryTab.RECENT, onSelect = {}) {
-                        RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access)
-                    }
+                    RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access, selectTab = {})
                 }
             }
         }
+        return source.recent
     }
 
     private fun saveScreenshot(name: String) {

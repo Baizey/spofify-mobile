@@ -12,11 +12,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
-import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.designsystem.SpofifyTheme
-import dev.spofify.mobile.playback.MusicStorageStatus
 import java.io.File
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -35,18 +32,16 @@ class SettingsVersionTest {
         @Suppress("DEPRECATION")
         val version = requireNotNull(activity.packageManager.getPackageInfo(activity.packageName, 0).versionName)
         assertTrue(version.isNotBlank())
-        val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
-        var creditsOpened = false
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 SpofifyTheme {
                     Surface(Modifier.fillMaxSize()) {
-                        SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1), storage,
-                            modeSetting = {}, onCache = {}, onAccount = {}, onCredits = { creditsOpened = true }, onTokens = {})
+                        SettingsFixture()
                     }
                 }
             }
         }
+        compose.onNodeWithText("About").assert(hasText(version)).performScrollTo().performClick()
         val interactive = hasClickAction() or SemanticsMatcher.keyIsDefined(SemanticsProperties.Role)
         val label = compose.onNodeWithText("Version", useUnmergedTree = true)
         val value = compose.onNodeWithText(version, useUnmergedTree = true)
@@ -67,6 +62,8 @@ class SettingsVersionTest {
             check(compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
         credits.performClick()
-        compose.runOnIdle { assertTrue(creditsOpened) }
+        compose.onNodeWithText("JetBrains Mono").assertHasClickAction().performClick()
+        compose.onNodeWithText("Font license").assertIsDisplayed()
+        compose.onNodeWithText("SIL OPEN FONT LICENSE", substring = true).assertExists()
     }
 }

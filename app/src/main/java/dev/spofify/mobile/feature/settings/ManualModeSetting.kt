@@ -1,23 +1,20 @@
 package dev.spofify.mobile.feature.settings
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.spofify.mobile.core.auth.*
-import dev.spofify.mobile.designsystem.SpofifySwitchIndicator
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.playback.PlaybackOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ManualModeSetting(identity: AccountIdentity, sessions: SessionRepository, owner: PlaybackOwner) {
-    val offline by sessions.manualOffline.collectAsStateWithLifecycle()
+internal fun ManualModeSetting(identity: AccountIdentity, owner: PlaybackOwner, offline: Boolean, height: Dp) {
     val scope = rememberCoroutineScope()
     var writing by remember(identity) { mutableStateOf(false) }
     var failed by remember(identity) { mutableStateOf(false) }
@@ -31,11 +28,7 @@ internal fun ManualModeSetting(identity: AccountIdentity, sessions: SessionRepos
             }
         }
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-        .toggleable(value = offline, enabled = !writing, role = Role.Switch, onValueChange = ::setOffline),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text("Offline mode", Modifier.weight(1f))
-        SpofifySwitchIndicator(offline, !writing)
-    }
-    if (failed) Text("Couldn’t save offline mode.", style = MaterialTheme.typography.bodySmall)
+    SettingsSwitch(Setting.OFFLINE, offline, height, enabled = !writing, onChange = ::setOffline)
+    if (failed) Text("Couldn’t save offline mode.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }

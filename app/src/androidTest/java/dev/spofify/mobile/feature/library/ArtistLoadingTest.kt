@@ -73,6 +73,7 @@ class ArtistLoadingTest {
         captureLoading("releases")
 
         api.pages.getValue(0).complete(Unit)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("First album"))
         compose.onNodeWithText("First album").assertIsDisplayed()
         loading.assertDoesNotExist()
         compose.runOnIdle { assertFalse(model.state.value.loading) }
@@ -101,8 +102,8 @@ class ArtistLoadingTest {
         api.pages.getValue(0).complete(Unit)
         compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.nextOffset == 40 && model.state.value.loading }
         loading.assertIsDisplayed()
-        appearances.assertIsDisplayed()
-        compose.onNodeWithText("Expand").assertIsDisplayed()
+        appearances.assertIsDisplayed().assertHasClickAction().assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
         compose.onNodeWithText("Guest release 0").assertDoesNotExist()
         compose.runOnIdle { assertEquals(listOf(0, 40), api.offsets) }
         capture("artist-loading-sparse-guests.png")
@@ -127,7 +128,8 @@ class ArtistLoadingTest {
 
         val grid = compose.onNode(hasScrollToIndexAction())
         grid.performScrollToNode(hasText("Appears on"))
-        compose.onNodeWithText("Expand").assertIsDisplayed().performClick()
+        appearances.assertIsDisplayed().performClick()
+        appearances.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
         grid.performScrollToNode(hasText("Guest release 0"))
         compose.onNodeWithText("Guest release 0").assertIsDisplayed()
         grid.performScrollToNode(hasText("Guest release 82"))
@@ -153,7 +155,7 @@ class ArtistLoadingTest {
             assertEquals(listOf(0), api.offsets)
         }
 
-        // Header, Albums heading, then 40 tiles. Jump to the last row, exposing the footer.
+        // Rankings, Albums heading, then 40 tiles. Jump to the last row, exposing the footer.
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(41)
         compose.waitUntil(timeoutMillis = GATED_PAGE_TIMEOUT_MS) { model.state.value.loading }
         loading.assertIsDisplayed()

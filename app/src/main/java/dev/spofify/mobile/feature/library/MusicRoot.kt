@@ -1,13 +1,10 @@
 package dev.spofify.mobile.feature.library
 
 import android.net.Uri
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -19,16 +16,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -36,15 +26,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavType
+import androidx.navigation.NavHostController
 import androidx.navigation.navArgument
 import androidx.navigation.compose.*
 import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.auth.SessionRepository
-import dev.spofify.mobile.core.content.TrackContentClient
 import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.playback.*
-import dev.spofify.mobile.designsystem.SpofifyGlyph
-import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.LocalActionNotice
 import dev.spofify.mobile.designsystem.MusicNotices
 import dev.spofify.mobile.feature.personal.PlaylistsScreen
@@ -53,20 +41,12 @@ import dev.spofify.mobile.feature.personal.PlaylistDetailScreen
 import dev.spofify.mobile.feature.personal.RuleEditorScreen
 import dev.spofify.mobile.feature.personal.HistoryScreen
 import dev.spofify.mobile.feature.settings.*
-import dev.spofify.mobile.core.search.SearchClient
 import dev.spofify.mobile.playback.*
 import dev.spofify.mobile.storage.SeekbarPreferences
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private const val PlayerCreditReturnKey = "playerCreditReturn"
-
-internal enum class MusicTab(val route: String, val title: String, val glyph: SpofifyGlyph) {
-    HISTORY("history", "History", SpofifyGlyph.History),
-    SEARCH("search", "Search", SpofifyGlyph.Search),
-    PLAYLISTS("playlists", "Playlists", SpofifyGlyph.Playlists),
-    SETTINGS("settings", "Settings", SpofifyGlyph.Settings),
-}
 
 @Composable
 internal fun MusicRoot(
@@ -107,6 +87,8 @@ internal fun MusicRoot(
     var tab by rememberSaveable { mutableStateOf(MusicTab.HISTORY) }
     var focusIntent by rememberSaveable { mutableIntStateOf(0) }
     val currentFocusIntent = rememberUpdatedState(focusIntent)
+    var settingsReselect by rememberSaveable { mutableIntStateOf(0) }
+    val currentSettingsReselect = rememberUpdatedState(settingsReselect)
     var expanded by rememberSaveable { mutableStateOf(false) }
     var pendingPlayerReturn by rememberSaveable { mutableStateOf<PlayerCreditReturn?>(null) }
     var devices by rememberSaveable { mutableStateOf(false) }
@@ -114,8 +96,11 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var actionNotice by remember(player, entry?.id) { mutableStateOf<String?>(null) }
     val notice: (String?) -> Unit = remember(player, entry?.id) { { text -> actionNotice = text } }
-    val search = entry?.destination?.route == MusicTab.SEARCH.route
-    val editingRules = entry?.destination?.route in setOf("new-rules", "rules/{id}")
+    val route = entry?.destination?.route
+    val search = route == MusicTab.SEARCH.route
+    val editingRules = route == "new-rules" || route == "rules/{id}"
+    val playlistLibrary = route == MusicTab.PLAYLISTS.route
+    val hideDockForInput = search || editingRules || playlistLibrary || route == "playlist/{id}" || route == MusicTab.SETTINGS.route
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val imeOpen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
@@ -170,17 +155,17 @@ internal fun MusicRoot(
     }
     // The graph and its models must not be replaced by playback ticks or IME recomposition.
     val currentOpen by rememberUpdatedState(open)
-    val historyVisible by rememberUpdatedState(entry?.destination?.route == "history" && !expanded && !devices && actions == null)
+    val historyVisible by rememberUpdatedState(route == MusicTab.HISTORY.route && !expanded && !devices && actions == null)
     val workOffline by sessions.manualOffline.collectAsStateWithLifecycle()
     val validation by sessions.onlineValidation.collectAsStateWithLifecycle()
     val accountOffline = isAccountOffline(workOffline, validation)
     val offline by rememberUpdatedState(accountOffline || playbackState?.project { it.view.offlineConfirmed }?.value == true)
     val graph: NavGraphBuilder.() -> Unit = remember(navigation, navigate, openActions, popMusic, seekbarPreferences) {
         {
-            composable("history") {
+            composable(MusicTab.HISTORY.route) {
                 HistoryScreen(currentPlayer.value.music, currentLoader, currentController.value, workOffline, historyVisible, navigate)
             }
-            composable("search") { owner ->
+            composable(MusicTab.SEARCH.route) { owner ->
                 val api = currentSource.search
                 val model: SearchViewModel = viewModel(owner, factory = viewModelFactory { initializer { SearchViewModel(api) } })
                 model.bind(api, currentSource.local, currentSource.readOwner)
@@ -188,7 +173,7 @@ internal fun MusicRoot(
                     onMore = { openActions(it, null) }, onNavigate = navigate,
                     quickAdd = if (currentSource.local) null else currentPlayer.value.music.quickAdd)
             }
-            composable("playlists") {
+            composable(MusicTab.PLAYLISTS.route) {
                 val sort = remember(identity) { PlaylistSortPreferences(context.applicationContext, identity) }
                 PlaylistsScreen(currentSource.personal, currentController.value, currentPlayer.value.music, currentLoader,
                     preferences = sort,
@@ -225,32 +210,29 @@ internal fun MusicRoot(
                         music = currentPlayer.value.music, workOffline = workOffline)
                 }
             }
-            composable("settings") {
-                SettingsScreen(identity, currentPlayer.value.cache.usage,
-                    modeSetting = { ManualModeSetting(identity, sessions, playbackOwner) },
-                    onCache = { navigation.navigate("music-cache") }, onAccount = { navigation.navigate("account") },
-                    onCredits = { navigation.navigate("credits") }, onTokens = { navigation.navigate("api-tokens") },
-                    playbackSetting = { CrossfadeSetting(currentPlayer.value) },
-                    appearanceSetting = { SeekbarStyleSetting(seekbarPreferences) },
-                    updates = { currentUpdates.value() })
+            composable(MusicTab.SETTINGS.route) {
+                SettingsRoute(identity, sessions, playbackOwner, currentPlayer.value, seekbarPreferences,
+                    account = { currentAccount.value() }, updates = { currentUpdates.value() },
+                    reselect = currentSettingsReselect.value)
             }
-            composable("music-cache") { dev.spofify.mobile.feature.settings.MusicCacheScreen(currentPlayer.value.cache) }
-            composable("api-tokens") { ApiTokensScreen(identity, sessions) }
-            composable("credits") { CreditsScreen { navigation.navigate("font-license") } }
-            composable("font-license") { FontLicenseScreen() }
-            composable("account") { currentAccount.value() }
         }
     }
     val currentTrack = playbackState?.project { it.currentTrackCue }?.value
     val hasTrack = playbackState?.project { it.queue?.current != null }?.value == true
     LaunchedEffect(target, source) { devices = false; actions = null; actionNotice = null }
     LaunchedEffect(hasTrack) { if (!hasTrack) { expanded = false; pendingPlayerReturn = null } }
-    CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack) {
+    val bloomOrigin = remember(target) { BloomOrigin() }
+    CompositionLocalProvider(LocalRetainedTrackCovers provides retained, LocalCurrentTrackCue provides currentTrack,
+        LocalBloomOrigin provides bloomOrigin) {
     Column(Modifier.fillMaxSize()) {
-        PlayerConnectionStatus(if (accountOffline) "Offline" else playbackState?.project { playbackStatus(it.view) }?.value)
+        PlayerConnectionStatus(when {
+            search && source.local -> "Offline · On this device"
+            accountOffline -> "Offline"
+            else -> playbackState?.project { playbackStatus(it.view) }?.value
+        })
         Box(Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalActionNotice provides notice) {
-                NavHost(navigation, startDestination = "history", modifier = Modifier.fillMaxSize(),
+                NavHost(navigation, startDestination = MusicTab.HISTORY.route, modifier = Modifier.fillMaxSize(),
                     enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(110)) }, builder = graph)
             }
             key(player) {
@@ -260,20 +242,21 @@ internal fun MusicRoot(
                 val failure = playbackState?.project { commandFailure(it.view) ?: it.error }?.value
                 MusicNotices(syncIssue = syncIssue.takeUnless { workOffline },
                     playbackError = failure, action = actionNotice, clearAction = { actionNotice = null },
-                    bottomAnchoredList = search || entry?.destination?.route in setOf("playlists", "playlist/{id}"),
-                    playlistLibrary = entry?.destination?.route == "playlists")
+                    bottomAnchoredList = search || playlistLibrary || route == "playlist/{id}" || route == MusicTab.HISTORY.route,
+                    playlistLibrary = playlistLibrary)
             }
         }
-        if (!(search || editingRules || entry?.destination?.route == "playlists") || !imeOpen) {
-            target?.let {
-                MiniPlayer(it, loader, {
-                    focus.clearFocus()
-                    keyboard?.hide()
-                    expanded = true
-                }, { devices = true }, navigate, quickAdd = if (source.local) null else player.music.quickAdd)
+        if (!hideDockForInput || !imeOpen) {
+            val mini: (@Composable () -> Unit)? = if (target == null) null else {
+                {
+                    MiniPlayer(target, loader, {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        expanded = true
+                    }, { devices = true }, navigate, quickAdd = if (source.local) null else player.music.quickAdd)
+                }
             }
-            if (!editingRules) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (!editingRules) MusicNavigationBar(tab) { destination ->
+            MusicDock(tab, mini = mini, showNavigation = !editingRules, select = { destination ->
                 focus.clearFocus()
                 keyboard?.hide()
                 expanded = false
@@ -281,19 +264,10 @@ internal fun MusicRoot(
                 actions = null
                 actionNotice = null
                 if (destination == MusicTab.SEARCH) focusIntent++
-                // Never recreate a visible root or lose its scroll position on a second tap.
-                if (destination == tab) {
-                    if (navigation.currentDestination?.route != destination.route) {
-                        navigation.popBackStack(destination.route, inclusive = false)
-                    }
-                } else {
-                    tab = destination
-                    navigation.navigate(destination.route) {
-                        popUpTo(navigation.graph.id)
-                        launchSingleTop = true
-                    }
-                }
-            }
+                if (destination == tab && destination == MusicTab.SETTINGS) settingsReselect++
+                navigation.selectMusicTab(tab, destination)
+                tab = destination
+            })
         }
     }
     stores.Content {
@@ -318,33 +292,14 @@ internal fun MusicRoot(
     }
 }
 
-@Composable
-internal fun MusicNavigationBar(tab: MusicTab, select: (MusicTab) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).selectableGroup()
-        .padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        MusicTab.entries.forEach { destination ->
-            val active = tab == destination
-            val emphasis = animateFloatAsState(if (active) 1f else 0f, tween(150), label = "Active tab")
-            val tint = if (active) colors.primary else colors.onSurfaceVariant
-            Column(Modifier.weight(1f).heightIn(min = 52.dp)
-                .selectable(active, role = Role.Tab) { select(destination) }
-                .padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                Box(Modifier.size(48.dp, 28.dp).drawBehind {
-                    val amount = emphasis.value
-                    val width = size.width * (.65f + .35f * amount)
-                    drawRoundRect(colors.primary.copy(alpha = .14f * amount),
-                        Offset((size.width - width) / 2f, 0f), Size(width, size.height),
-                        CornerRadius(size.height / 2f))
-                }, contentAlignment = Alignment.Center) {
-                    SpofifyIcon(destination.glyph, null, Modifier.size(22.dp), tint)
-                }
-                Text(destination.title, color = tint, textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
-            }
-        }
+/** Only roots survive a tab change. Explicit Search always starts a new query. */
+internal fun NavHostController.selectMusicTab(current: MusicTab, destination: MusicTab) {
+    if (currentDestination?.route != current.route) popBackStack(current.route, inclusive = false)
+    if (destination == current) return
+    navigate(destination.route) {
+        popUpTo(graph.id) { saveState = current != MusicTab.SEARCH }
+        restoreState = destination != MusicTab.SEARCH
+        launchSingleTop = true
     }
 }
 

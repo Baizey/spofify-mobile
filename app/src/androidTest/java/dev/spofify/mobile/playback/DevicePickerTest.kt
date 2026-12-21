@@ -2,7 +2,6 @@ package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -143,8 +142,7 @@ class DevicePickerTest {
             assertEquals(PC_ID, channel.state.value.snapshot!!.selectedDeviceId)
         }
 
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithText("Playback devices").assertDoesNotExist()
+        compose.backFrom(hasText("Playback devices"))
         compose.runOnIdle { socket.snapshot(owner = RECEIVER_ID, generation = 2, receiverCanPlay = true, mobileName = "Studio") }
         compose.waitUntil(5_000) { channel.state.value.snapshot?.selectedDeviceId == RECEIVER_ID }
         val unknown = compose.onNodeWithContentDescription("Playback devices: paused on Receiver").assertIsEnabled()
@@ -159,8 +157,7 @@ class DevicePickerTest {
         row("Studio").assertIsNotSelected()
         compose.onNodeWithText("Receiver").assertIsNotEnabled().assertIsNotSelected()
         save("device-picker-unselected.png", captureSettledWindow())
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithText("Playback devices").assertDoesNotExist()
+        compose.backFrom(hasText("Playback devices"))
         compose.runOnIdle { channel.setOffline(true) }
         val offline = compose.onNodeWithContentDescription("Playback devices: paused on this phone").assertIsNotEnabled()
             .captureToImage().asAndroidBitmap()

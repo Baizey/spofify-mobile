@@ -7,11 +7,38 @@ Recent continues to use `GET /api/me/history/v1/recent`. Ranked history uses onl
 fields are unchanged from the former `/api/me/history/v2/top`. The server
 removes that route and `/api/me/history/v1/preferences`, and rejects ranked
 requests without `timeZone`. Android has no fallback. Update the server and
-clients together. History screens and ordered Play are unchanged.
+clients together. The Android presentation does not change the requests or
+ordered Play contract.
 
 Artist detail requests the same all-time tracks ranking with an exact `artistId`. Your plays displays the five highest-ranked recordings for that artist.
 
+## Daybook
+
+The four History views share a bottom selector. Recent puts the newest play
+next to it. Top, Year and Month put rank 1 above their filters. Scroll toward
+the top to see older plays or lower ranks; tapping the selected tab returns to
+the resting edge. The scenery comes from bundled playlist banners, not album
+metadata or a network request.
+
+- Recent shows the latest occurrence of each recording. Day headings and times
+  use `playedAt` in the device zone, including for locally recorded plays.
+  The clock follows the device's 12/24-hour preference.
+- Ranks are positions in the server's ordered result, including ties and rows
+  without metadata. The header uses `totalPlays`, not a sum of the returned
+  rows. Changing the period, kind or time zone starts a new ranking at rank 1.
+  The calendar cannot select a future month or year.
+- Reverse layout changes only where rows appear. The entire returned window
+  (up to 100 rows) is scrollable. Play now still starts at the selected track
+  and wraps in source order. Queue and Play next still act on one recording.
+  Offline playback requires a verified download. A missing cached ranking is
+  different from a period with no plays.
+
 ## Verification
+
+`DaybookDatesTest` covers clock changes and tie order. The Android Compose
+fixtures `RecentLayoutTest` and `HistoryTopLayoutTest` exercise the resting
+edge, long lists, date and rank selection, playback actions and scaled text
+without an account or live server.
 
 Run the exact authenticated request test:
 

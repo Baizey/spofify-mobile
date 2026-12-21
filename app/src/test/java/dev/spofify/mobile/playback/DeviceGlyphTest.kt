@@ -32,6 +32,10 @@ class DeviceGlyphTest {
         fun glyph(view: PlaybackView) = outputGlyph(output(view).kind)
 
         assertEquals(SpofifyGlyph.DesktopOutput, glyph(ready))
+        assertEquals("Phone", PlayerPresentation(ready).outputCaption()) // The remote computer's actual name.
+        assertEquals("This phone", PlayerPresentation(ready.copy(localOutput = true)).outputCaption())
+        assertEquals("Offline", PlayerPresentation(ready.copy(offline = true, offlineConfirmed = true, localOutput = true)).outputCaption())
+        assertEquals("Devices", PlayerPresentation(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "detached"))).outputCaption())
         assertEquals(output(ready), output(ready.copy(playback = status.copy(elapsed = 9.0))))
         assertEquals(SpofifyGlyph.MobileOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "phone"))))
         assertEquals(SpofifyGlyph.NeutralOutput, glyph(ready.copy(snapshot = snapshot.copy(selectedDeviceId = "unknown"))))

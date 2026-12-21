@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import dev.spofify.mobile.R
 
+internal val TwoPaneWidth = 660.dp
+
 object Spacing {
     val page = 20.dp
     val group = 24.dp

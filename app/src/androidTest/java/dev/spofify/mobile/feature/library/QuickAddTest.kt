@@ -60,10 +60,12 @@ class QuickAddTest {
         }, scope)
         val titles = listOf("Glasshouse", "Blue hour", "Signals", "Days like these", "The northern line", "Halcyon", "Crossfade")
         val results = titles.mapIndexed { i, title -> MusicItem(MusicKind.TRACK, i.toString(), title,
-            listOf(Artist("", "Vera North")), "", "", "", 123000, 1, true, 1, 1) }
+            listOf(Artist("", "Vera North")), "", "", "", 123000L + i * 1000, 1, true, 1, 1) }
         val model = SearchViewModel(object : SearchApi {
-            override suspend fun search(query: String, kind: MusicKind?, limit: Int) =
-                SearchPage(results, results.size, null, Instant.now().plusSeconds(120))
+            override suspend fun search(query: String, kind: MusicKind?, limit: Int): SearchPage {
+                val matches = results.filter { kind == null || it.kind == kind }
+                return SearchPage(matches, matches.size, null, Instant.now().plusSeconds(120))
+            }
             override suspend fun next(cursor: String): SearchPage = error("No next page")
         }, initialQuery = "Vera North")
         val loader = ImageLoader(compose.activity)
@@ -88,10 +90,20 @@ class QuickAddTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription("Pin a playlist").performClick()
+        val duration = compose.onNodeWithText("2:03")
+        duration.assertIsDisplayed()
+        compose.onNodeWithText("Quick add").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Search music").requestFocus().assertIsFocused()
+        compose.onNodeWithText("Quick add").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Pin a playlist").assertIsDisplayed().performClick()
         compose.onNodeWithText("Night drive").performClick()
         val add = "Add Glasshouse to Night drive"
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(add).fetchSemanticsNodes().isNotEmpty() }
+        duration.assertDoesNotExist()
+        val pin = compose.onNodeWithText("Night drive").fetchSemanticsNode().boundsInRoot
+        val filters = compose.onNodeWithText("All").assertIsSelected().fetchSemanticsNode().boundsInRoot
+        val field = compose.onNodeWithContentDescription("Search music").fetchSemanticsNode().boundsInRoot
+        assertTrue(filters.bottom <= pin.top && pin.bottom <= field.top)
         val button = compose.onNodeWithContentDescription(add).assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
         val actions = compose.onNodeWithContentDescription("More actions for Glasshouse")
         val left = button.fetchSemanticsNode().boundsInRoot
@@ -133,8 +145,15 @@ class QuickAddTest {
             assertEquals(PersonalIntent("addEntry", playlistId = other.id, trackId = "Lakeside"), commands.last())
             assertEquals(list.id, quick.state.value.pin?.id)
         }
+        compose.onNodeWithText("Artists").performClick().assertIsSelected()
+        compose.waitUntil(5_000) { model.state.value.empty }
+        compose.onNodeWithText("Night drive").assertIsDisplayed()
+        added.assertDoesNotExist()
+        compose.onNodeWithText("All").performClick()
+        added.assertIsNotEnabled()
         compose.onNodeWithText("Done").performClick()
         added.assertDoesNotExist()
+        duration.assertIsDisplayed()
         compose.onNodeWithText("Glasshouse").performClick()
         compose.runOnIdle { assertEquals(1, opened) }
     }

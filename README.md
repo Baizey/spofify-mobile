@@ -12,7 +12,7 @@ open it on your device and follow Android's install prompts. **Spofify Release**
 is separate from the debug app; sign-in and downloads don't carry over.
 
 The release app checks for newer APKs signed with the same certificate. When
-**Settings → Install update** appears, pause playback on this device, then tap it
+**Settings → About → Install update** appears, pause playback on this device, then tap it
 and confirm in Android. The debug app has no in-app updater.
 
 ### Build and install from source
@@ -70,12 +70,13 @@ revoke it and create another.
 - Use **Search** to find tracks, albums, and artists in the server's library.
   Use **Quick add** in Search to pin an editable playlist, then tap **+** on songs across searches. A check means the song is in the playlist. Tap **Done** to unpin. The mini-player’s **+** adds the current song to a playlist without changing the pin.
 - In [**Playlists**](docs/playlist-library.md), create manual or rule playlists and organize them in folders. Choose **Custom order → Edit order** to drag whole rows. Swipe right outside edit mode to queue a playlist.
-- See recently played tracks in **History**.
+- Scroll an album, artist or playlist to collapse its header. Tap the title to expand it without losing your place.
+- **History** puts the newest play nearest the bottom. Switch to **Top**, **Year** or **Month** for rankings.
 - Manage the queue, control playback on another connected device signed in to
   the same account, or transfer playback with **Playback devices**.
 - The player uses saved artwork, waveforms and lyrics first. While online, it fills gaps
   and looks for timed lyrics when only plain text is saved. Local playback
-  supports Android media controls and **Settings → Crossfade**.
+  supports Android media controls and **Settings → Playback → Crossfade**.
 
 ### Offline listening
 

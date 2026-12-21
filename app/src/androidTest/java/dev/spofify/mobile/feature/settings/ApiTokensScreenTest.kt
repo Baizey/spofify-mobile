@@ -19,12 +19,10 @@ import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.IssuedToken
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.captureSettledWindow
-import dev.spofify.mobile.playback.MusicStorageStatus
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
@@ -36,6 +34,23 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class ApiTokensScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun expirationUpdatesTheSummaryWithoutReloadingTheTokenList() {
+        val expirations = listOf(null, 102L, 90L)
+        compose.mainClock.autoAdvance = false
+        val start = compose.mainClock.currentTime
+        var active = -1
+        compose.setContent {
+            val now = tokenClock(expirations) {
+                java.time.Instant.ofEpochMilli(100_000L + compose.mainClock.currentTime - start)
+            }
+            SideEffect { active = expirations.count { it == null || it > now } }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals(2, active) }
+        compose.mainClock.advanceTimeBy(1_600)
+        compose.runOnIdle { assertEquals(1, active) }
+    }
 
     @Test fun previewWithPlaceholderOnly() {
         // Render the panel separately. Never capture the secure window or a server response.
@@ -77,8 +92,6 @@ class ApiTokensScreenTest {
                 server.enqueue(json(summary))
                 sessions.start()
                 val grant = runBlocking { withTimeout(5_000) { sessions.onlineGrant.first { it != null }!! } }
-                val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
-                var detail by mutableStateOf(false)
                 val existing = """{"id":"living-00000001","name":"Living room","permissions":["read"],"createdAt":1791000000,"expiresAt":2000000000,"lastUsedAt":1792000000}"""
                 val duplicate = existing.replace("living-00000001", "living-00000002")
                 val created = """{"id":"b","name":"Music assistant","permissions":["write"],"createdAt":1793000000,"expiresAt":null,"lastUsedAt":null}"""
@@ -93,9 +106,9 @@ class ApiTokensScreenTest {
                     SpofifyTheme {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                                if (detail) ApiTokensScreen(grant.identity, sessions)
-                                else SettingsScreen(grant.identity, storage, modeSetting = {}, onCache = {}, onAccount = {},
-                                    onCredits = {}, onTokens = { detail = true })
+                                SettingsFixture(identity = grant.identity, tokens = {
+                                    ApiTokensScreen(grant.identity, sessions, mode = {}, onExpirations = {})
+                                })
                             }
                         }
                     }

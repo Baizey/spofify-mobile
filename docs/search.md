@@ -6,28 +6,53 @@ key, configures the service or starts indexing. The backend contract is
 `spofify-go/docs/search.md`. Library browsing, details and artwork retain their
 existing endpoints. Device search uses the local catalog.
 
+## Stream
+
+Selecting **Search** explicitly starts an empty **All** search and focuses the
+field. Returning from a result restores the query, filter and list position.
+System Back dismisses editing first, then removes a kind filter, then clears the
+query. Clearing the field directly keeps the filter. The field stays mounted
+while changing filters, so the keyboard and text selection need not be recreated.
+
+The first, strongest match sits next to the filters and input. Weaker matches
+extend upward. **All** preserves mixed ranking; **Tracks**, **Albums** and
+**Artists** query the whole source, not just the loaded rows. Offline, the same
+filters query the device catalog immediately. There are no local type boosts,
+per-kind quotas or client-side reordering of the returned pages.
+
+Tap a row to play or open it. Its byline uses the shared artist credits; known
+artist links are in **More**. Swipe a playable result right to append it to the
+queue, or use **More**. The recording highlight follows playback independently
+of searching, filtering and navigation.
+
+**Quick add** pins an editable manual playlist. While typing, the pin control
+moves beside the input. The destination and count sit between the filters and
+the field; the track add/check target replaces duration, not **More**. The
+playlist name changes the destination and **Done** unpins it. Membership and
+pending or uncertain writes still belong to the account's `PlaylistQuickAdd`.
+A mini-player add does not change the pin. Device search offers no playlist writes.
+
 ## Ownership and ranking
 
 `core.search.SearchClient` owns validated account/session-bound requests and safe
 failures. `SearchViewModel` owns the editable query, debounce, accepted snapshot
-prefix, continuation cursors and interrupted/retry requests. `SearchResultSnapshot`
-validates accepted and staged coherent prefixes. A changed query or paused screen
-cancels pending work and retires its generation; stale successes, failures and
+prefix, continuation cursors and interrupted requests. `SearchResultSnapshot`
+validates accepted and staged coherent prefixes, including the requested kind on
+cursor-only continuations. A changed query, filter or paused screen cancels
+pending work and retires its request generation; stale successes, failures and
 cleanup cannot change the successor request. Paused state also blocks new paging
 admission, including reentrant requests from scroll observers during disposal.
 
-After the 300 ms debounce, the tab requests one unfiltered mixed-kind first page
-with a limit of 25. It retains the exact returned order: there are no local type
-boosts, per-kind quotas, substring sorting or client transliteration. The existing
-reverse-layout list places the first, highest-ranked result nearest the search
-field; subsequent weaker pages extend upward without reordering the prefix. An
-accepted first page for a new user query resets the list anchor, preventing the
-previous loading-status row from anchoring the viewport at the weak end. A local
-presentation token, not a server timestamp/version, owns that reset; cursor appends
-and quiet cache recovery keep their scroll position. Artwork, detail navigation,
-queue actions, row feedback and IME-aware chrome remain owned by the existing
-native components. A new focus intent clears the old query
-before lifecycle recovery can issue an obsolete read.
+An online first page uses a 300 ms debounce and a limit of 25. For the current
+query only, each visited filter retains its own prefix, cursor, interrupted
+operation or terminal failure and reverse-list position. Switching back can
+therefore restore even a deep position without fetching the same pages again.
+Editing the query discards those prefixes and resets the scroll anchor. A local
+presentation token, not a server timestamp/version, owns that reset. Cursor
+appends and quiet cache recovery keep their scroll position. Changing sources
+invalidates **all** parked results and outstanding requests, keeping the query
+and filter. A new focus intent clears the old query and filter before lifecycle
+recovery can issue an obsolete read.
 
 ## Snapshot continuation
 
@@ -100,6 +125,10 @@ search never selects an output, fabricates playback success or replays commands.
 Contract tests exercise local HTTP fixtures, parsing, account retirement, safe
 error handling and absence of status replay. View-model tests cover order, debounce,
 continuation consistency, atomic cache recovery, automatic scroll paging,
-lifecycle recovery and stale/reentrant asynchronous ownership. These tests do not measure production relevance or latency,
+lifecycle recovery and stale/reentrant asynchronous ownership. `SearchFilterTest`
+covers filter changes, cursor isolation, source replacement and recovery budgets.
+`SearchStreamTest` and `QuickAddTest` exercise the native controls, ranking,
+scroll restoration, focus, scaled text, offline queueing and separate pin, add
+and menu targets. These tests do not measure production relevance or latency,
 prove index readiness, or replace device acceptance. No live-server performance
 claim follows from fewer requests or synthetic fixtures.

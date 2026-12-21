@@ -1,7 +1,6 @@
 package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +11,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -82,6 +82,9 @@ class LyricsTimelineTest {
         save("lyrics-compact-320dp.png")
         val headerBounds = heading.fetchSemanticsNode().boundsInWindow
         val viewportBounds = viewport.fetchSemanticsNode().boundsInWindow
+        val closeBounds = compose.onNodeWithContentDescription("Close lyrics").fetchSemanticsNode().boundsInWindow
+        assertTrue("Collapse belongs at the trailing edge", closeBounds.left >= headerBounds.right)
+        assertTrue(closeBounds.bottom <= viewportBounds.top)
         val row = compose.onNode(hasText(lines[5].text) and hasClickAction())
         row.performTouchInput {
             down(center)
@@ -152,8 +155,7 @@ class LyricsTimelineTest {
         }
         status.assertIsDisplayed() // Pending seek has no report; the verified rail does not flash away.
         active.assert(hasText(lines[5].text)).assert(hasClickAction().not())
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        heading.assertDoesNotExist()
+        compose.backFrom(hasText("Night Drive"))
     }
 
     @Test fun largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast() {
@@ -341,17 +343,15 @@ class LyricsTimelineTest {
             link.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             link.performTouchInput { click(layouts.single().getBoundingBox(1).center) }
         }
-        fun back() = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         opener.performClick()
         artistTap()
         compose.onNodeWithText("Artist destination").assertIsDisplayed()
         compose.runOnIdle { assertEquals("visit-1", anchor?.occurrenceId); assertEquals(1, creditActivations) }
-        back()
+        compose.backFrom(hasText("Artist destination"))
         close.assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Close lyrics").assertCountEquals(1)
         save("lyrics-credit-return.png")
-        back()
-        close.assertDoesNotExist()
+        compose.backFrom(hasContentDescription("Close lyrics"))
         opener.assertIsDisplayed()
         compose.runOnIdle { assertEquals(1, lyricReads) }
         opener.performClick()
@@ -359,7 +359,7 @@ class LyricsTimelineTest {
         compose.onNodeWithText("Artist destination").assertIsDisplayed()
         compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
         compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == "visit-2" }
-        back()
+        compose.backFrom(hasText("Artist destination"))
         close.assertDoesNotExist()
         opener.assertIsDisplayed()
         compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals); assertEquals(2, lyricReads) }
@@ -432,9 +432,20 @@ class LyricsTimelineTest {
         val queueCenter = center(queue)
         val playCenter = center(play)
         assertEquals(outputCenter.y, queueCenter.y, 1f)
-        assertEquals((outputCenter.x + queueCenter.x) / 2f, playCenter.x, 1f)
-        assertEquals(center(compose.onNodeWithContentDescription("Shuffle")).x, outputCenter.x, 1f)
-        assertEquals(center(compose.onNodeWithContentDescription("Repeat off")).x, queueCenter.x, 1f)
+        // The captioned footer aligns to the edges of the seek area, not to the icon-only slots.
+        // Material widens Slider semantics beyond the visible track. Compare the
+        // actual layout to the footer, without shrinking its accessibility target.
+        val slider = seek.fetchSemanticsNode()
+        val seekBounds = compose.runOnIdle { slider.layoutInfo.coordinates.boundsInWindow() }
+        assertTrue(slider.boundsInWindow.left <= seekBounds.left && slider.boundsInWindow.right >= seekBounds.right)
+        val outputBounds = output.fetchSemanticsNode().boundsInWindow
+        val queueBounds = queue.fetchSemanticsNode().boundsInWindow
+        assertEquals(seekBounds.left, outputBounds.left, 1f)
+        assertEquals(seekBounds.right, queueBounds.right, 1f)
+        assertTrue(outputBounds.right <= queueBounds.left)
+        assertEquals(seekBounds.center.x, playCenter.x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Shuffle")).x, center(compose.onNodeWithText("0:59")).x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Repeat off")).x, center(compose.onNodeWithText("4:10")).x, 1f)
 
         assertNoCommands()
         seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(20f)) }
@@ -685,7 +696,7 @@ class LyricsTimelineTest {
         }
     }
 
-    private class Fixture {
+    internal class Fixture {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val socket = Socket()
         var contentGranted = true
@@ -717,7 +728,7 @@ class LyricsTimelineTest {
         fun close() { channel.close(); scope.cancel() }
     }
 
-    private class Socket : PlaybackConnection {
+    internal class Socket : PlaybackConnection {
         val frames = Channel<String>(Channel.UNLIMITED)
         override val messages = frames.receiveAsFlow()
         override var isOpen = true
