@@ -32,6 +32,7 @@ import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.designsystem.TrackRowCue
 import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.playback.*
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -194,7 +195,7 @@ class HistoryTopLayoutTest {
 
     @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
         val available = setOf("tracks-1", "tracks-3", "tracks-4")
-        val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
+        val fixture = compose.runBeforeContent { OfflineHistoryPlayback(available) }
         try {
             showTop(short = false, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available))
             val expected = listOf("tracks-3", "tracks-4", "tracks-1")

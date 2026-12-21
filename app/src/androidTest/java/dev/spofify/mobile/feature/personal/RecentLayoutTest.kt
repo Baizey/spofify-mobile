@@ -13,6 +13,7 @@ import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.HistoryTab
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +46,7 @@ class RecentLayoutTest {
 
     @Test fun offlineTapAndMenuPlayReplaceWithTheSameHistoryOrderWhileQueueAddsOneRow() {
         val available = setOf("track-1", "track-2", "track-3")
-        val fixture = compose.runOnIdle { OfflineHistoryPlayback(available) }
+        val fixture = compose.runBeforeContent { OfflineHistoryPlayback(available) }
         try {
             showRecent(4, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available),
                 hasAudio = { "track-$it" in available })

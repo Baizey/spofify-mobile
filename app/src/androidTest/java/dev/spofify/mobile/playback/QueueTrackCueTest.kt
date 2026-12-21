@@ -10,6 +10,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import dev.spofify.mobile.runBeforeContent
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -19,12 +20,12 @@ class QueueTrackCueTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun upcomingCopiesShareTheHighlightAndKeepTheirOwnQueueActions() {
-        val playback = compose.runOnIdle { OfflineHistoryPlayback(setOf("Repeated song", "Other song")) }
+        val playback = compose.runBeforeContent { OfflineHistoryPlayback(setOf("Repeated song", "Other song")) }
         val controller = playback.playback
         val order = listOf("Repeated song", "Repeated song", "Other song", "Repeated song")
         val loader = ImageLoader.Builder(compose.activity).build()
         try {
-            compose.runOnIdle {
+            compose.runBeforeContent {
                 assertTrue(controller.playTrack(PlaybackTrackReference(order.first())))
                 order.drop(1).forEach { assertTrue(controller.queueTrack(PlaybackTrackReference(it))) }
             }

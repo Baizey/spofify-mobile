@@ -26,6 +26,7 @@ import dev.spofify.mobile.feature.library.MusicNavigationBar
 import dev.spofify.mobile.feature.library.MusicTab
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,7 +118,7 @@ class PlaylistMixTest {
     }
 
     @Test fun panoramaPlaysAndQueuesWithoutOpeningAndKeepsCachedNavigationOffline() {
-        val fixture = compose.runOnIdle {
+        val fixture = compose.runBeforeContent {
             OfflineHistoryPlayback(setOf("t0"), listOf(PlaybackTrackReference("t0", entryId = "r0")))
         }
         try {

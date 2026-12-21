@@ -20,6 +20,7 @@ import dev.spofify.mobile.core.search.SearchApi
 import dev.spofify.mobile.core.search.SearchPage
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.*
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.*
@@ -66,7 +67,7 @@ class QuickAddTest {
             override suspend fun next(cursor: String): SearchPage = error("No next page")
         }, initialQuery = "Vera North")
         val loader = ImageLoader(compose.activity)
-        val playback = compose.runOnIdle {
+        val playback = compose.runBeforeContent {
             OfflineHistoryPlayback(setOf("Lakeside")).also { player = it }.playback.apply {
                 check(playTrack(PlaybackTrackReference("Lakeside")))
             }

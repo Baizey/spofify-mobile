@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.personal
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
+import dev.spofify.mobile.core.http.loopbackServer
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
@@ -9,7 +10,6 @@ import javax.imageio.ImageIO
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.*
 import org.junit.Assert.*
@@ -25,7 +25,7 @@ class PlaylistArtworkTest {
     }
     private val cover = PlaylistArtworkRequest("p", 1, PlaylistArtworkSlot.COVER)
     private val banner = cover.copy(slot = PlaylistArtworkSlot.BANNER)
-    private val server = MockWebServer()
+    private val server = loopbackServer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cookie = "spofify_session=fixture; Path=/; HttpOnly; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
     private val sessions = SessionRepository(object : SessionStore {
