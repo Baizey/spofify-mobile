@@ -23,6 +23,7 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicDestination
 import dev.spofify.mobile.playback.*
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -57,7 +58,7 @@ class PlaylistStorageRenderingTest {
             override fun watch(id: String) = AutoCloseable {}
             override fun refreshAccount() = Unit
         }
-        val fixture = compose.runOnIdle {
+        val fixture = compose.runBeforeContent {
             OfflineHistoryPlayback(setOf(track.id), rows.map { PlaybackTrackReference(track.id, entryId = it.id) })
         }
         val loader = ImageLoader.Builder(compose.activity).build()
@@ -156,7 +157,7 @@ class PlaylistStorageRenderingTest {
                     SongKey(MusicOwner(identity.origin, identity.accountId), track.id), track.name, 10,
                     { true }, { media }, { it(); true }) { _, consume -> consume(audio.inputStream()) }
             }
-            val (cache, music) = compose.runOnIdle {
+            val (cache, music) = compose.runBeforeContent {
                 val storage = MusicStorage(app, scope)
                 val cache = AutomaticMusicCache(app, sessions, identity, storage, scope)
                 cache to AccountMusic(app, identity, sessions, storage, cache, scope)
@@ -166,7 +167,7 @@ class PlaylistStorageRenderingTest {
                 music.offlinePlaylists.wanted.value != null && track.id in music.directDownloads.value &&
                     cache.usage.value is MusicStorageStatus.Ready
             }
-            compose.runOnIdle {
+            compose.runBeforeContent {
                 // A fresh cache facade reads the persisted app preference before storage opens.
                 val closed = CoroutineScope(Job().apply { cancel() })
                 val reopened = AutomaticMusicCache(app, sessions, identity, MusicStorage(app, closed), scope)
