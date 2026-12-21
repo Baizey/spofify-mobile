@@ -177,12 +177,19 @@ class BloomPlayerTest {
         compose.mainClock.advanceTimeBy(48)
         compose.onNodeWithText("Album destination").assertIsDisplayed()
         compose.onNode(isDialog()).assertDoesNotExist()
+        // WindowManager returns focus and dispatches Back on Android's clock, not the
+        // frozen Compose clock. Do not spend any more exit frames waiting for either.
+        val activity = compose.activity
+        compose.waitUntil(5_000) { compose.runOnUiThread { activity.hasWindowFocus() } }
         systemBack()
+        compose.waitUntil(5_000) { !albumDestination }
         compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithText("Album destination").assertDoesNotExist()
         compose.onNodeWithContentDescription("Collapse player").assertIsDisplayed()
         compose.runOnIdle { assertTrue(fixture.socket.commands.isEmpty()) }
     }
+
+    private var albumDestination by mutableStateOf(false)
 
     private fun remotePlayer(test: (LyricsTimelineTest.Fixture) -> Unit) {
         val fixture = LyricsTimelineTest.Fixture()
@@ -194,20 +201,19 @@ class BloomPlayerTest {
             }
             compose.waitUntil(5_000) { fixture.playback.presentation.lyricClock()?.elapsedMs == 15_000L }
             var expanded by mutableStateOf(false)
-            var album by mutableStateOf(false)
             var anchor by mutableStateOf<PlayerCreditReturn?>(null)
             val origin = BloomOrigin()
             compose.setContent {
                 SpofifyTheme {
                     CompositionLocalProvider(LocalBloomOrigin provides origin) {
-                        BackHandler(enabled = album) { album = false; expanded = true }
-                        if (album) Text("Album destination")
+                        BackHandler(enabled = albumDestination) { albumDestination = false; expanded = true }
+                        if (albumDestination) Text("Album destination")
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                             MiniPlayer(fixture.playback, loader, { expanded = true }, {}, {})
                         }
                         FullPlayer(fixture.playback, loader, NoNetwork, localContent = true,
                             creditReturn = anchor.takeIf { expanded }, onCreditReturnUsed = { anchor = null },
-                            onNavigate = { _, back -> anchor = back; expanded = false; album = true }, expanded = expanded) {
+                            onNavigate = { _, back -> anchor = back; expanded = false; albumDestination = true }, expanded = expanded) {
                             expanded = false
                         }
                     }
