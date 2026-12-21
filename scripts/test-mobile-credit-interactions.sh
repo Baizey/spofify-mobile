@@ -149,11 +149,7 @@ if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-
 fi
 for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 
-# Keep the faster renderer and a fresh device for timing-sensitive playback tests.
-stop_avd
-start_avd mobile-credit swiftshader_indirect
-
-# Render the real horizontal seek control and appearance picker at two Android screen widths.
+# Keep seekbar and lyric renders (including the wide 600dp rail) on Lavapipe.
 "$adb" -s "$serial" shell wm density 320
 for width in 320 600; do
     "$adb" -s "$serial" shell wm size "$((width * 2))x1440"
@@ -186,6 +182,7 @@ run_lyrics_case() {
     "$adb" -s "$serial" shell settings put system font_scale "$scale" || return 1
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
         | tee "$state/$prefix-instrumentation.txt" || status=$?
+    check_device
     # Keep any frames rendered before a failed assertion; passing cases still require every frame.
     for render in "$@"; do
         if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
@@ -222,9 +219,11 @@ run_lyrics_case 1.65 largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstA
 run_lyrics_case 1.0 wideRailUsesCueCentersAndGuardsDragCommit \
     lyrics-wide-600dp.png lyrics-wide-600dp-read-only.png lyrics-wide-600dp-drag-preview.png || lyrics_status=1
 if [[ "$lyrics_status" != 0 ]]; then exit "$lyrics_status"; fi
-"$adb" -s "$serial" shell settings put system font_scale 1.0
-"$adb" -s "$serial" shell wm density reset
-"$adb" -s "$serial" shell wm size reset
+
+# Only real-time playback needs SwiftShader. Start with a fresh stock display
+# rather than reconfiguring the graphics AVD after its last large capture.
+stop_avd
+start_avd mobile-credit swiftshader_indirect
 
 # Fresh debug-app data, exact test selector, and an explicit result marker; a skipped test is not a pass.
 "$adb" -s "$serial" shell pm clear dev.spofify.mobile | grep -Fx Success

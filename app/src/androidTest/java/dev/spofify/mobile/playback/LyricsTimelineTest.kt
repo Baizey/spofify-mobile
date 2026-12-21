@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -432,7 +433,11 @@ class LyricsTimelineTest {
         val playCenter = center(play)
         assertEquals(outputCenter.y, queueCenter.y, 1f)
         // The captioned footer aligns to the edges of the seek area, not to the icon-only slots.
-        val seekBounds = seek.fetchSemanticsNode().boundsInWindow
+        // Material widens Slider semantics beyond the visible track. Compare the
+        // actual layout to the footer, without shrinking its accessibility target.
+        val slider = seek.fetchSemanticsNode()
+        val seekBounds = compose.runOnIdle { slider.layoutInfo.coordinates.boundsInWindow() }
+        assertTrue(slider.boundsInWindow.left <= seekBounds.left && slider.boundsInWindow.right >= seekBounds.right)
         val outputBounds = output.fetchSemanticsNode().boundsInWindow
         val queueBounds = queue.fetchSemanticsNode().boundsInWindow
         assertEquals(seekBounds.left, outputBounds.left, 1f)
