@@ -4,14 +4,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -19,11 +19,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
+import dev.spofify.mobile.designsystem.Spacing
+import dev.spofify.mobile.designsystem.SpofifyGlyph
+import dev.spofify.mobile.designsystem.SpofifyIcon
 
 @Composable
 internal fun ArtistDiscographyGrid(
@@ -31,20 +34,30 @@ internal fun ArtistDiscographyGrid(
     releases: List<MusicItem>,
     loader: ImageLoader,
     onOpen: (MusicItem) -> Unit,
-    header: @Composable () -> Unit,
+    grid: LazyGridState,
+    width: Dp,
+    topTracks: @Composable () -> Unit,
     loadState: @Composable () -> Unit,
 ) {
     val groups = remember(releases) { groupArtistDiscography(releases) }
     var appearancesExpanded by rememberSaveable(artistId) { mutableStateOf(false) }
-    val largeText = LocalDensity.current.fontScale > 1.4f
+    val scale = LocalDensity.current.fontScale
+    val columns = when {
+        width > 570.dp -> GridCells.Adaptive(136.dp * scale.coerceAtLeast(1f))
+        scale > 1.4f -> GridCells.Fixed(1)
+        width < 350.dp || scale > 1.2f -> GridCells.Fixed(2)
+        else -> GridCells.Fixed(3)
+    }
     LazyVerticalGrid(
-        columns = GridCells.Fixed(if (largeText) 1 else 2),
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 28.dp),
+        state = grid, columns = columns, modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(if (width < 388.dp) 11.dp else 13.dp),
+        contentPadding = PaddingValues(start = Spacing.page, end = Spacing.page, bottom = 8.dp),
     ) {
-        item("discography:header", span = { GridItemSpan(maxLineSpan) }) { header() }
+        // The artist endpoint returns at most five tracks. They scroll with the grid, but their
+        // hit areas and current-track paint extend to the screen edge like all listening rows.
+        item("discography:tracks", span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.requiredWidth(width)) { topTracks() }
+        }
         if (groups.albums.isNotEmpty()) {
             item("discography:section:albums", span = { GridItemSpan(maxLineSpan) }) { DiscographyHeading("Albums") }
             items(groups.albums, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
@@ -53,32 +66,23 @@ internal fun ArtistDiscographyGrid(
             item("discography:section:singles", span = { GridItemSpan(maxLineSpan) }) { DiscographyHeading("Singles") }
             items(groups.singles, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
         }
-        // Pagination remains reachable without expanding secondary releases. The grid gives this
-        // full-span item an exact width; let the Box take it, not the progress indicator.
+        // A full-span Box (not the indicator) takes the exact grid width. Pagination remains
+        // reachable without expanding secondary releases, even for an all-guest first page.
         item("discography:load-state", span = { GridItemSpan(maxLineSpan) }) { Box { loadState() } }
         if (groups.appearsOn.isNotEmpty()) {
             item("discography:section:appears-on", span = { GridItemSpan(maxLineSpan) }) {
-                TextButton(
-                    onClick = { appearancesExpanded = !appearancesExpanded },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+                Row(Modifier.fillMaxWidth().heightIn(min = Spacing.target)
+                    .clickable(role = Role.Button) { appearancesExpanded = !appearancesExpanded }
+                    .semantics {
                         heading()
                         stateDescription = if (appearancesExpanded) "Expanded" else "Collapsed"
-                    },
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                ) {
-                    Text("Appears on", Modifier.weight(1f), textAlign = TextAlign.Start,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.4.sp, lineHeight = 21.75.sp,
-                            fontWeight = FontWeight(620)))
-                    Text(if (appearancesExpanded) "Collapse" else "Expand", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 12.dp))
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Appears on", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    SpofifyIcon(if (appearancesExpanded) SpofifyGlyph.Up else SpofifyGlyph.Down, null,
+                        Modifier.size(20.dp), MaterialTheme.colorScheme.primary)
                 }
             }
             if (appearancesExpanded) {
-                item("discography:appears-on:help", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("Guest appearances, compilations, and other releases.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 items(groups.appearsOn, key = { "discography:tile:${it.key}" }) { album -> DiscographyTile(album, loader, onOpen) }
             }
         }
@@ -87,21 +91,20 @@ internal fun ArtistDiscographyGrid(
 
 @Composable
 private fun DiscographyHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 17.4.sp, lineHeight = 21.75.sp, fontWeight = FontWeight(620)),
-        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).semantics { heading() })
+    Text(title, style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(top = 16.dp, bottom = 17.dp).semantics { heading() })
 }
 
 @Composable
 private fun DiscographyTile(album: MusicItem, loader: ImageLoader, onOpen: (MusicItem) -> Unit) {
-    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onOpen(album) }) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp).heightIn(min = Spacing.target)
+        .clickable(role = Role.Button) { onOpen(album) }) {
         MusicArtwork(album, loader, Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(album.name.ifBlank { "Unknown title" }, style = MaterialTheme.typography.bodyLarge.copy(
-            fontSize = 14.1.sp, lineHeight = 19.04.sp, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.padding(top = 7.dp))
+        Text(album.name.ifBlank { "Unknown title" }, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         releaseYear(album.releaseDate).takeIf(String::isNotBlank)?.let { year ->
-            Text(year, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.7.sp, lineHeight = 16.38.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+            Text(year, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

@@ -2,10 +2,10 @@ package dev.spofify.mobile.feature.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,41 +14,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import dev.spofify.mobile.feature.personal.HistoryTrackAccess
-import dev.spofify.mobile.feature.personal.RankedMusicRow
-import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
-import dev.spofify.mobile.playback.AccountMusic
-import dev.spofify.mobile.playback.TopSelection
-import dev.spofify.mobile.playback.TopStatus
-import kotlinx.coroutines.flow.MutableStateFlow
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackContext
-import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
+import dev.spofify.mobile.designsystem.LocalActionNotice
 import dev.spofify.mobile.designsystem.SheetAction
 import dev.spofify.mobile.designsystem.SheetGroup
-import dev.spofify.mobile.designsystem.SheetHeading
+import dev.spofify.mobile.designsystem.Spacing
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.SpofifySheet
-import dev.spofify.mobile.designsystem.LocalActionNotice
+import dev.spofify.mobile.feature.personal.HistoryTrackAccess
+import dev.spofify.mobile.playback.AccountMusic
+import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DetailScreen(
     model: DetailViewModel,
@@ -90,52 +78,37 @@ internal fun DetailScreen(
     }
 
     BackHandler(onBack = onBack)
-    if (item?.kind == MusicKind.ARTIST) {
-        ArtistDiscographyGrid(
-            artistId = item.id,
-            releases = state.rows,
-            loader = loader,
-            onOpen = onOpen,
-            header = {
-                Column {
-                    DetailHeading(item, loader, onNavigate)
-                    DetailControls(item, ready && item.canPlay(), playCollection, { menuItem = item })
-                    DetailTopTracks(state.rankMode, model::toggleRankMode)
-                    if (state.rankMode == DetailRankMode.PERSONAL && music != null) {
-                        ArtistPlays(item.id, music, workOffline, loader, onNavigate, playback)
-                    } else RankStatus(DETAIL_RANKINGS_UNAVAILABLE)
-                }
-            },
-            loadState = { DetailLoadState(state, model) },
-        )
-    } else {
-        LazyColumn(Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 20.dp, bottom = 28.dp)) {
-            if (item != null) {
-                item("heading") {
-                    Column(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) {
-                        DetailHeading(item, loader, onNavigate)
-                        DetailControls(item, ready && item.canPlay(), playCollection, { menuItem = item })
+    key(item?.key) {
+        when (item?.kind) {
+            null -> Box(Modifier.padding(horizontal = Spacing.page)) { DetailLoadState(state, model) }
+            MusicKind.ARTIST -> {
+                val ranking = if (state.rankMode == DetailRankMode.PERSONAL && music != null) artistRanking(item.id, music) else null
+                val verified = if (music != null && ranking?.result != null) key(music) {
+                    music.verifiedDownloads.collectAsStateWithLifecycle().value
+                } else null
+                ArtistVista(state, ranking, HistoryTrackAccess(workOffline, verified), loader, playback, onNavigate, onOpen,
+                    onToggleRank = model::toggleRankMode, onPlay = playCollection, onMore = { menuItem = item },
+                    loadState = { DetailLoadState(state, model) })
+            }
+            MusicKind.ALBUM -> CollectionVista(state, loader, playback, onNavigate, playCollection, { menuItem = item }) { grid, _ ->
+                val largeText = LocalDensity.current.fontScale > 1.3f
+                LazyVerticalGrid(GridCells.Fixed(1), Modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(bottom = 22.dp)) {
+                    itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
+                        MusicRow(row, loader, onNavigate = onNavigate,
+                            onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
+                            trackNumber = index + 1, stackAvailability = largeText,
+                            gestureBinding = (playback to player?.gestureContext) to (context to row.key),
+                            onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
+                        ) { playRow(row) }
                     }
-                }
-                if (item.kind == MusicKind.TRACK) albumCredit(item.albumName, item.albumId)?.let { album ->
-                    item("track-metadata") {
-                        MusicCreditLabel(album, onNavigate,
-                            Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp).heightIn(min = 48.dp),
-                            style = MaterialTheme.typography.labelLarge)
+                    item("load-state") {
+                        Box(Modifier.padding(horizontal = Spacing.page)) { DetailLoadState(state, model) }
                     }
                 }
             }
-            itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
-                MusicRow(row, loader, onNavigate = onNavigate,
-                    onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
-                    trackNumber = index + 1,
-                    reservePopularity = true,
-                    onMore = { if (onMore != null) onMore(row, context) else menuItem = row },
-                ) { playRow(row) }
-            }
-            item("load-state") {
-                Box(Modifier.padding(horizontal = MusicRowGeometry.EDGE_GUTTER.dp)) { DetailLoadState(state, model) }
+            MusicKind.TRACK -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.page)) {
+                SongDetail(item, loader, onNavigate, ready, playCollection) { menuItem = item }
+                DetailLoadState(state, model)
             }
         }
     }
@@ -147,9 +120,8 @@ internal fun DetailScreen(
         val selectedContext = selected.collectionContext(state.revision)
         val openCredit: NavigateMusic = { menuItem = null; onNavigate(it) }
         SpofifySheet(onDismiss = { menuItem = null }) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
-                if (isTrack) DetailSongMenuHeading(selected, loader, openCredit)
-                else SheetHeading(selected.name.ifBlank { "Unknown title" })
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = Spacing.page, end = Spacing.page, bottom = 22.dp)) {
+                DetailMenuHeading(selected, loader, openCredit)
                 if (isTrack) SheetGroup("Listen")
                 SheetAction("Play now", SpofifyGlyph.Play, playable) {
                     menuItem = null
@@ -165,21 +137,22 @@ internal fun DetailScreen(
                         else playback?.queueTrack(PlaybackTrackReference(selected.id), context, preview = selected)
                     }
                 }
-                if (isTrack) {
-                    // Detail headers also open this local More sheet; the root row sheet cannot handle those.
-                    val artists = selected.artistCredits().filter { it.destination != null }
-                    val album = albumCredit(selected.albumName, selected.albumId)
-                    if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
-                    artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
-                    if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
-                }
+                // Full-size alternatives to every inline credit, including ellipsized album credits.
+                val artists = selected.artistCredits().filter { it.destination != null }
+                val album = if (isTrack) albumCredit(selected.albumName, selected.albumId) else null
+                if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
+                artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
+                if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
             }
         }
     }
 }
 
 @Composable
-private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic) {
+private fun SongDetail(
+    item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic, ready: Boolean,
+    onPlay: () -> Unit, onMore: () -> Unit,
+) {
     val largeText = LocalDensity.current.fontScale > 1.4f
     Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalAlignment = if (largeText) Alignment.Top else Alignment.CenterVertically) {
@@ -187,124 +160,44 @@ private fun DetailHeading(item: MusicItem, loader: ImageLoader, onNavigate: Navi
         Column(Modifier.weight(1f)) {
             MusicItemHeading(item.kind, item.id, item.name.ifBlank { "Unknown title" },
                 MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
-            if (item.kind != MusicKind.ARTIST) {
-                item.artistCredits().forEach { credit ->
-                    val creditStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.6.sp, lineHeight = 17.01.sp)
-                    MusicCreditLabel(credit.copy(label = credit.label.ifBlank { "Unknown artist" }), onNavigate,
-                        if (credit.destination != null) Modifier.heightIn(min = 48.dp) else Modifier,
-                        style = creditStyle, contentModifier = Modifier.padding(vertical = 8.dp))
-                }
+            item.artistCredits().forEach { credit ->
+                MusicCreditLabel(credit.copy(label = credit.label.ifBlank { "Unknown artist" }), onNavigate,
+                    if (credit.destination != null) Modifier.heightIn(min = Spacing.target) else Modifier,
+                    style = MaterialTheme.typography.bodyMedium, contentModifier = Modifier.padding(vertical = 8.dp))
             }
-            val year = releaseYear(item.releaseDate)
-            val metadata = when (item.kind) {
-                MusicKind.ARTIST -> "Artist"
-                MusicKind.ALBUM -> if (year.isBlank()) "Album" else "Album · $year"
-                MusicKind.TRACK -> "Song"
-            }
-            Text(metadata, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
-            if (item.genres.isNotEmpty()) {
-                Text(item.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 11.4.sp, lineHeight = 15.39.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 5.dp))
-            }
+            Text("Song", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (item.genres.isNotEmpty()) Text(item.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp))
         }
+    }
+    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (item.canPlay()) FilledIconButton(onPlay, Modifier.size(Spacing.target), enabled = ready) {
+            SpofifyIcon(SpofifyGlyph.Play, "Play ${item.name}")
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onMore) { SpofifyIcon(SpofifyGlyph.More, "More actions for ${item.name}") }
+    }
+    albumCredit(item.albumName, item.albumId)?.let { album ->
+        MusicCreditLabel(album, onNavigate, Modifier.heightIn(min = Spacing.target), style = MaterialTheme.typography.labelLarge)
     }
 }
 
 @Composable
-private fun DetailSongMenuHeading(item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic) {
+private fun DetailMenuHeading(item: MusicItem, loader: ImageLoader, onNavigate: NavigateMusic) {
     Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-        MusicArtwork(item, loader, Modifier.size(48.dp))
+        MusicArtwork(item, loader, Modifier.size(Spacing.target))
         Column(Modifier.weight(1f)) {
             MusicItemHeading(item.kind, item.id, item.name.ifBlank { "Unknown title" },
                 MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp, lineHeight = 26.1.sp, fontWeight = FontWeight(650)))
             val credits = item.artistCredits()
-            if (credits.isNotEmpty()) {
-                MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp))
+            if (credits.isNotEmpty()) MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp))
+            if (item.kind != MusicKind.TRACK && item.genres.isNotEmpty()) {
+                Text(item.genres.joinToString(" · "), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
-}
-
-@Composable
-private fun DetailControls(item: MusicItem, playable: Boolean, onPlay: () -> Unit, onMore: () -> Unit) {
-    // Heading content already has the same edge gutter as the full-width rows below it.
-    MusicCollectionControls(Modifier.padding(bottom = 12.dp), numbered = item.kind == MusicKind.ALBUM, gutter = 0,
-        play = {
-            if (item.canPlay()) {
-                FilledIconButton(onPlay, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), enabled = playable, shape = CircleShape) {
-                    SpofifyIcon(SpofifyGlyph.Play, "Play ${item.name}")
-                }
-            }
-        },
-        more = {
-            IconButton(onMore, Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
-                SpofifyIcon(SpofifyGlyph.More, "More actions for ${item.name}")
-            }
-        })
-}
-
-@Composable
-private fun DetailTopTracks(mode: DetailRankMode, onToggle: () -> Unit) {
-    val fontScale = LocalDensity.current.fontScale
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Top tracks", style = MaterialTheme.typography.bodyLarge.copy(
-            fontSize = 16.5.sp, lineHeight = 20.63.sp, fontWeight = FontWeight(620)),
-            modifier = Modifier.weight(1f).padding(vertical = 12.dp).semantics { heading() })
-        TextButton(onToggle, Modifier.width((82.2f * fontScale).dp).heightIn(min = 48.dp).semantics {
-            contentDescription = "Top tracks: ${mode.label}. Switch to ${mode.next.label}"
-            selected = mode == DetailRankMode.PERSONAL
-        }, contentPadding = PaddingValues(vertical = 8.dp)) {
-            Text(mode.label, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 12.45.sp, lineHeight = 16.81.sp, textDecoration = TextDecoration.Underline),
-                textAlign = TextAlign.End, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun ArtistPlays(
-    artistId: String, music: AccountMusic, workOffline: Boolean, loader: ImageLoader,
-    onNavigate: NavigateMusic, playback: AppPlayback?,
-) = key(music, artistId) {
-    val history = music.personal.calendarHistory
-    val selection = remember { MutableStateFlow(TopSelection(artistId = artistId)) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val view by remember { history.view(selection) }.collectAsStateWithLifecycle(history.snapshot(selection.value))
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { history.watch(selection) }
-    }
-    when (view.status) {
-        TopStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        TopStatus.UNAVAILABLE -> RankStatus(DETAIL_RANKINGS_UNAVAILABLE)
-        TopStatus.OFFLINE -> if (view.result == null) RankStatus("Rankings unavailable offline")
-        TopStatus.READY -> if (view.result?.items?.isEmpty() == true) RankStatus("No plays yet")
-    }
-    val result = view.result
-    if (result != null) {
-        val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
-        val access = HistoryTrackAccess(workOffline, verified)
-        val player = playback?.observeRows()
-        val ids = remember(result) { result.items.map { it.id } }
-        val notice = LocalActionNotice.current
-        val largeText = LocalDensity.current.fontScale > 1.3f
-        result.items.forEach { row ->
-            key(row.id) {
-                RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player,
-                    largeText, rowGutter = 0, notice = notice)
-            }
-        }
-    }
-}
-
-@Composable
-private fun RankStatus(message: String) {
-    Text(message, Modifier.padding(vertical = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.25.sp))
 }
 
 @Composable
