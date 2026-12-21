@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -36,20 +37,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ApiTokensScreen(identity: AccountIdentity, sessions: SessionRepository) {
+internal fun ApiTokensScreen(
+    identity: AccountIdentity,
+    sessions: SessionRepository,
+    mode: @Composable (Dp) -> Unit,
+    onActiveCount: (Int?) -> Unit,
+) {
     // Manual offline retires the grant; a player socket interruption alone must not lose a secret.
     val current by sessions.onlineGrant.collectAsState()
     val grant = current?.takeIf { it.identity == identity }
     if (grant == null) {
-        SettingsPage("MCP tokens") { TokenCaption("Connect to manage MCP tokens.") }
+        SettingsPage(SettingsSection.TOKENS.title) { layout ->
+            Box(Modifier.fillMaxWidth().heightIn(min = (layout.bodyHeight - layout.major).coerceAtLeast(64.dp)),
+                contentAlignment = Alignment.Center) { TokenCaption("Connect to manage MCP tokens.") }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            mode(layout.major)
+        }
     } else key(grant) {
         // Forget all data, dialogs and work on navigation, sign-out or grant retirement.
-        OnlineTokens(sessions, grant)
+        OnlineTokens(sessions, grant, onActiveCount)
     }
 }
 
 @Composable
-private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
+private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onActiveCount: (Int?) -> Unit) {
     val client = remember { ApiTokenClient(sessions, grant) }
     val setup = remember { McpSetup(ServerOrigin.parse(grant.identity.origin)) }
     val scope = rememberCoroutineScope()
@@ -57,6 +68,11 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         .withZone(ZoneId.systemDefault()) }
     fun date(seconds: Long) = formatter.format(Instant.ofEpochSecond(seconds))
     var tokens by remember { mutableStateOf<List<ApiToken>?>(null) }
+    LaunchedEffect(tokens) {
+        val now = Instant.now().epochSecond
+        val count = tokens?.count { token -> token.expiresAt?.let { it > now } != false }
+        sessions.publishIfCurrent(grant) { onActiveCount(count) }
+    }
     val details = remember(tokens) {
         buildMap {
             for (group in tokens.orEmpty().groupBy { it.name }.values) {
@@ -116,7 +132,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant) {
         }
     }
 
-    SettingsPage("MCP tokens") {
+    SettingsPage(SettingsSection.TOKENS.title) {
         error?.let {
             Text(it, Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

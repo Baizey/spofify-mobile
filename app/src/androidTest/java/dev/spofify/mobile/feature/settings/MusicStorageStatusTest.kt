@@ -13,8 +13,6 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.spofify.mobile.core.auth.AccountIdentity
-import dev.spofify.mobile.core.cache.CacheOptions
 import dev.spofify.mobile.core.cache.MusicStorageUsage
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.CacheClearState
@@ -31,22 +29,20 @@ class MusicStorageStatusTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun settingsAndStorageShowTheSameTotalBeforeRecoveryAndRealFailureAfterward() {
-        val usage = MusicStorageUsage(offlineBytes = 4096, offlinePlaylistCount = 1)
+        val usage = MusicStorageUsage(offlineBytes = 4096, offlinePlaylistCount = 1, cachedSongCount = 2, cacheBytes = 1024)
         val total = "${Formatter.formatShortFileSize(compose.activity, usage.totalBytes)} total"
         val status = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
-        var detail by mutableStateOf(false)
+        var clear by mutableStateOf(CacheClearState.IDLE)
+        var cleared = 0
         compose.setContent {
             SpofifyTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    if (detail) {
-                        val storage by status.collectAsStateWithLifecycle()
-                        MusicCacheScreen(CacheOptions(10, false), storage, CacheClearState.IDLE, {}, {})
-                    } else SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1), status,
-                        modeSetting = {}, onCache = { detail = true }, onAccount = {}, onCredits = {}, onTokens = {})
+                    val storage by status.collectAsStateWithLifecycle()
+                    SettingsFixture(storage = storage, clear = clear, onClear = { cleared++; clear = CacheClearState.CLEARING })
                 }
             }
         }
-        text("Calculating…").assertIsDisplayed()
+        text("Calculating…").performScrollTo().assertIsDisplayed()
         text("Storage unavailable").assertDoesNotExist()
         save("settings-storage-calculating.png")
         compose.runOnIdle { status.value = MusicStorageStatus.Estimating(usage.totalBytes) }
@@ -63,15 +59,29 @@ class MusicStorageStatusTest {
         save("music-storage-estimate.png")
 
         compose.runOnIdle { status.value = MusicStorageStatus.Ready(usage) }
-        text(total).assertIsDisplayed()
+        compose.onNodeWithContentDescription(total).assertIsDisplayed()
         compose.onNodeWithText("Clear cache").assertIsEnabled()
         val groupLeft = text("Automatic cache").fetchSemanticsNode().boundsInRoot.left
-        val actionLeft = text("Clear cache").fetchSemanticsNode().boundsInRoot.left
-        assertEquals(groupLeft, actionLeft, 0.1f)
+        assertEquals(groupLeft, text("Offline playlists").fetchSemanticsNode().boundsInRoot.left, 0.1f)
+        compose.onNodeWithText("1 playlist", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("2 songs", substring = true).assertIsDisplayed()
         save("music-storage-ready.png")
+        compose.onNodeWithContentDescription("100 songs").assertIsSelected()
+        compose.onNodeWithContentDescription("3 songs").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Cache on metered networks").assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithText("Clear cache").performScrollTo().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(0, cleared) }
+        compose.onNodeWithText("Clear cache").performClick()
+        compose.onNode(hasText("Clear cache") and hasAnyAncestor(hasAnyDescendant(hasText("Cancel")))).performClick()
+        compose.onNodeWithText("Clearing…").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(1, cleared); clear = CacheClearState.FAILED }
+        compose.onNodeWithText("Couldn’t clear cache").assertExists()
+        compose.runOnIdle { clear = CacheClearState.IDLE; status.value = MusicStorageStatus.Ready(MusicStorageUsage()) }
+        compose.onNodeWithText("Clear cache").assertIsNotEnabled()
 
         compose.runOnIdle { status.value = MusicStorageStatus.Unavailable(usage.totalBytes) }
-        text("$total · Storage unavailable").assertIsDisplayed()
+        text("$total · Storage unavailable").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Clear cache").assertIsNotEnabled()
         save("music-storage-unavailable.png")
     }

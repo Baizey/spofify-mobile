@@ -26,18 +26,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.spofify.mobile.core.auth.AccountIdentity
 import dev.spofify.mobile.core.cache.MusicRecording
 import dev.spofify.mobile.core.content.TrackWaveform
 import dev.spofify.mobile.core.content.WaveformState
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.captureSettledWindow
-import dev.spofify.mobile.feature.settings.SeekbarStyleSetting
-import dev.spofify.mobile.feature.settings.SettingsScreen
+import dev.spofify.mobile.feature.settings.PlaybackSettings
 import dev.spofify.mobile.storage.SeekbarPreferences
 import java.io.File
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -80,7 +77,6 @@ class SeekbarStyleTest {
         val readyContent = TrackContentState(trackId = track.id, waveform = waveform)
         val content = mutableStateOf(readyContent)
         val calls = mutableListOf<Double>()
-        val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
         var playedInk = 0
         var focusInk = 0
         lateinit var inputMode: InputModeManager
@@ -95,9 +91,7 @@ class SeekbarStyleTest {
                         Column(Modifier.padding(horizontal = 20.dp)) {
                             PlaybackSeek(playback, playback.value.gestureContext, content, style) { seconds, _ -> calls.add(seconds) }
                         }
-                        SettingsScreen(AccountIdentity("https://fixture.invalid", "fixture", "Listener", 1),
-                            storage, modeSetting = {},
-                            onCache = {}, onAccount = {}, onCredits = {}, onTokens = {}, appearanceSetting = { SeekbarStyleSetting(preferences) })
+                        PlaybackSettings(style, crossfade = false, onStyle = preferences::select, onCrossfade = {})
                     }
                 }
             }
@@ -114,22 +108,22 @@ class SeekbarStyleTest {
             val x = (width * .45f + 3 * activity.resources.displayMetrics.density).toInt()
             return getPixel(x, height / 2) == ink
         }
-        val setting = compose.onNodeWithText("Seekbar style")
+        compose.onNodeWithText("Seekbar style").assertIsDisplayed().assertHasNoClickAction()
         val labels = listOf("Plain", "Capsule bars", "Ribbon", "Threaded ribbon", "Intensity", "Sparse peaks")
         fun option(label: String) = hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
         val rendered = mutableSetOf<Int>()
-        compose.onNodeWithText("Appearance").assertIsDisplayed()
+        compose.onNodeWithText("Playback").assertIsDisplayed()
         try {
             labels.forEachIndexed { index, label ->
                 val style = SeekbarStyle.entries[index]
-                setting.performClick()
                 if (index == 0) {
                     compose.onNode(option("Capsule bars") and isSelected()).assertIsDisplayed()
-                    labels.forEach { compose.onNode(option(it)).assertIsDisplayed() }
+                    labels.forEach { compose.onNode(option(it)).assertExists() }
                     save("seekbar-picker-${screenWidth}dp.png", captureSettledWindow())
                 }
-                compose.onNode(option(label)).performClick()
-                setting.assert(hasText(label))
+                compose.onNode(option(label)).performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+                compose.onAllNodes(isSelected() and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+                    .assertCountEquals(1)
                 compose.onAllNodes(setProgress).assertCountEquals(1)
                 seek.assert(position).assertContentDescriptionEquals(if (index == 0) "Playback position" else "Waveform seek")
                 assertEquals(bounds, seek.getUnclippedBoundsInRoot())

@@ -19,12 +19,10 @@ import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.IssuedToken
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.captureSettledWindow
-import dev.spofify.mobile.playback.MusicStorageStatus
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import okhttp3.mockwebserver.MockResponse
@@ -77,8 +75,6 @@ class ApiTokensScreenTest {
                 server.enqueue(json(summary))
                 sessions.start()
                 val grant = runBlocking { withTimeout(5_000) { sessions.onlineGrant.first { it != null }!! } }
-                val storage = MutableStateFlow<MusicStorageStatus>(MusicStorageStatus.Estimating(null))
-                var detail by mutableStateOf(false)
                 val existing = """{"id":"living-00000001","name":"Living room","permissions":["read"],"createdAt":1791000000,"expiresAt":2000000000,"lastUsedAt":1792000000}"""
                 val duplicate = existing.replace("living-00000001", "living-00000002")
                 val created = """{"id":"b","name":"Music assistant","permissions":["write"],"createdAt":1793000000,"expiresAt":null,"lastUsedAt":null}"""
@@ -93,9 +89,9 @@ class ApiTokensScreenTest {
                     SpofifyTheme {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                                if (detail) ApiTokensScreen(grant.identity, sessions)
-                                else SettingsScreen(grant.identity, storage, modeSetting = {}, onCache = {}, onAccount = {},
-                                    onCredits = {}, onTokens = { detail = true })
+                                SettingsFixture(identity = grant.identity, tokens = {
+                                    ApiTokensScreen(grant.identity, sessions, mode = {}, onActiveCount = {})
+                                })
                             }
                         }
                     }

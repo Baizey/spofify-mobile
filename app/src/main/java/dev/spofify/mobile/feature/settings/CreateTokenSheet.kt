@@ -55,6 +55,7 @@ internal fun CreateTokenSheet(dismiss: () -> Unit, create: (String, Set<TokenPer
                 Text("Use 1–80 characters without line breaks or control characters.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
+            Spacer(Modifier.height(20.dp))
             SettingsGroup("Permissions")
             TokenPermission.entries.forEach { permission ->
                 val checked = permission in permissions
