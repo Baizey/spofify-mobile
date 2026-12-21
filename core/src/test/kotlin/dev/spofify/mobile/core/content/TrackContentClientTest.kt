@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.content
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApi
+import dev.spofify.mobile.core.http.loopbackServer
 import dev.spofify.mobile.core.origin.ServerOrigin
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -18,7 +19,7 @@ class TrackContentClientTest {
     }
 
     private suspend fun fixture(block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
-        MockWebServer().use { server ->
+        loopbackServer().use { server ->
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")

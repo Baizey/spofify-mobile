@@ -2,13 +2,13 @@ package dev.spofify.mobile.core.personal
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApi
+import dev.spofify.mobile.core.http.loopbackServer
 import dev.spofify.mobile.core.origin.ServerOrigin
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -46,7 +46,7 @@ class RulePlaylistClientTest {
         .setHeader("Content-Type", "application/json").setBody(body)
 
     @Test fun authenticatedSourcesAndReadOnlyPreviewsHandlePagingAndBusyAdmission() = runBlocking {
-        MockWebServer().use { server ->
+        loopbackServer().use { server ->
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val session = SessionSummary("account", "fixture", "user", "fixture-csrf")
