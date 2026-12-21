@@ -17,7 +17,12 @@ dependencies {
 }
 tasks.withType<Test>().configureEach {
     maxHeapSize = "256m"
-    maxParallelForks = 1
+    // Local classes own their temp directories and loopback servers. Keep opt-in Go
+    // fixtures serial: their account and control files may be shared across classes.
+    val goFixture = listOf(
+        "SPOFIFY_FIXTURE_", "SPOFIFY_V3_FIXTURE_", "SPOFIFY_FAST_START_FIXTURE", "CROSS_NATIVE_", "SPOFIFY_GO_",
+    ).any { providers.environmentVariablesPrefixedBy(it).get().isNotEmpty() }
+    maxParallelForks = if (goFixture) 1 else minOf(4, gradle.startParameter.maxWorkerCount)
     inputs.property("tokenFixture", providers.environmentVariable("SPOFIFY_FIXTURE_ORIGIN").orElse(""))
     System.getenv("TMPDIR")?.let { systemProperty("java.io.tmpdir", it) }
     System.getenv("HOME")?.let { systemProperty("user.home", it) }
