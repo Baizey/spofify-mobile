@@ -92,7 +92,7 @@ internal fun PlaylistPanels(
                 SheetAction("Rename folder", SpofifyGlyph.Edit, state.canEditLayout) {
                     show(PlaylistPanel.Folder(layout, node.parent, node))
                 }
-                SheetAction("Dissolve folder", SpofifyGlyph.Folder, state.canEditLayout) {
+                SheetAction("Dissolve folder", SpofifyGlyph.Trash, state.canEditLayout) {
                     show(PlaylistPanel.Dissolve(layout, node))
                 }
             }

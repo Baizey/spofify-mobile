@@ -112,7 +112,7 @@ class SeekbarStyleTest {
         val labels = listOf("Plain", "Capsule bars", "Ribbon", "Threaded ribbon", "Intensity", "Sparse peaks")
         fun option(label: String) = hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
         val rendered = mutableSetOf<Int>()
-        compose.onNodeWithText("Playback").assertIsDisplayed()
+        compose.onNodeWithText("Customization").assertIsDisplayed()
         try {
             labels.forEachIndexed { index, label ->
                 val style = SeekbarStyle.entries[index]

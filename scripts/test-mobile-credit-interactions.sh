@@ -119,6 +119,7 @@ if [[ $suite != playback ]]; then
         settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
         music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
         playlist-overview.png playlist-banner.png
+        playlist-mix-gallery.png playlist-mix-rules.png playlist-mix-new-playlist.png playlist-mix-dissolve.png
         library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
         playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
         settings-version-normal.png settings-version-large-text.png

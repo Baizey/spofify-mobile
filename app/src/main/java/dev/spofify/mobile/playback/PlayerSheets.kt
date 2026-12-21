@@ -159,10 +159,8 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary))
             if (problem != null) Text(problem, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onDismiss, Modifier.weight(1f), shape = SpofifySurfaces.control) { Text("Cancel") }
-                Button({ save() }, Modifier.weight(1f), shape = SpofifySurfaces.control, enabled = canSave) { Text("Save") }
-            }
+            SheetFormActions("Save", canSave, onDismiss,
+                Modifier.padding(start = Spacing.page, end = Spacing.page, top = 18.dp), onConfirm = ::save)
         }
     }
 }

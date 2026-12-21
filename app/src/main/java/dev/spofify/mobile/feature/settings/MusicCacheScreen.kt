@@ -88,7 +88,8 @@ internal fun MusicCacheScreen(
         Spacer(Modifier.height(6.dp))
         SettingsSwitch(Setting.METERED, options.metered, meterHeight) { onConfigure(options.copy(metered = it)) }
         TextButton({ confirming = true }, modifier = Modifier.settingTarget(Setting.CLEAR.label, focusable = canClear)
-            .heightIn(min = 48.dp), enabled = canClear, contentPadding = PaddingValues(0.dp)) {
+            .heightIn(min = 48.dp), enabled = canClear, contentPadding = PaddingValues(0.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
             SpofifyIcon(SpofifyGlyph.Trash, null, Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
             Text(if (clear == CacheClearState.CLEARING) "Clearing…" else Setting.CLEAR.label,

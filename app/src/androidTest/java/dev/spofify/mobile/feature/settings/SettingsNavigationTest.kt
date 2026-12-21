@@ -49,14 +49,14 @@ class SettingsNavigationTest {
         compose.onNodeWithText("Crossfade").assertIsDisplayed().assertIsOn().performClick().assertIsOff()
         back()
         search.assert(hasText("fade"))
-        compose.onNodeWithText("Crossfade").assert(hasText("Playback · Off"))
+        compose.onNodeWithText("Crossfade").assert(hasText("Customization · Off"))
         search.performTextReplacement("sparse")
         search.performImeAction()
         compose.onNodeWithText("Sparse peaks").assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
         back()
         search.assert(hasText("sparse"))
         compose.onNodeWithContentDescription("Clear search").performClick()
-        compose.onNodeWithText("Playback").assert(hasText("Sparse peaks"))
+        compose.onNodeWithText("Customization").assert(hasText("Sparse peaks"))
         search.performTextReplacement("cellular")
         compose.onNodeWithText("Cache on metered networks").performClick()
         compose.onNodeWithText("Cache on metered networks").assertIsDisplayed().assertIsOff()
@@ -111,8 +111,8 @@ class SettingsNavigationTest {
         compose.onNodeWithText("Search settings", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(placeholder) }
         assertTrue("Search settings must fit the 240 dp pane", !placeholder.single().isLineEllipsized(0))
-        compose.onNodeWithText("Playback").performClick()
-        compose.onNode(hasText("Playback") and hasClickAction()).assertIsSelected()
+        compose.onNodeWithText("Customization").performClick()
+        compose.onNode(hasText("Customization") and hasClickAction()).assertIsSelected()
         compose.onNodeWithText("Crossfade").performScrollTo().performClick()
         compose.runOnIdle { width = 659 }
         field.assertDoesNotExist()
@@ -153,7 +153,7 @@ class SettingsNavigationTest {
             }
         }
         capture("overview")
-        compose.onNodeWithText("Playback").performClick()
+        compose.onNodeWithText("Customization").performClick()
         compose.onNodeWithText("Crossfade").assertIsDisplayed()
         capture("playback")
         back()

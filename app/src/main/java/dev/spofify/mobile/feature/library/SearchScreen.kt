@@ -136,13 +136,13 @@ internal fun SearchScreen(
                     }
                 }
             }
-            if (model.kind == null) SearchFilters(filter) { kind ->
+            val inset = if (compact) 11.dp else 13.dp
+            if (model.kind == null) SearchFilters(filter, inset) { kind ->
                 model.filter(kind)
                 if (state.query.isBlank()) begin()
             }
             if (quick != null && addState != null && pin != null) SearchAddBar(quick, addState, loader, gutter.dp, choose)
             val showPin = !header && quick != null && pin == null
-            val inset = if (compact) 11.dp else 13.dp
             Row(Modifier.fillMaxWidth().padding(start = inset, end = if (showPin) 7.dp else inset,
                 top = 2.dp, bottom = if (imeVisible) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {

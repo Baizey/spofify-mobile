@@ -90,17 +90,8 @@ internal fun PersonalConfirmSheet(title: String, consequence: String, confirm: S
             Text(consequence, Modifier.padding(bottom = 20.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!enabled) PersonalStatus(false, unavailable)
-            PersonalSheetButtons(confirm, enabled, onDismiss, onConfirm)
+            SheetFormActions(confirm, enabled, onDismiss, destructive = true, onConfirm = onConfirm)
         }
-    }
-}
-
-@Composable
-private fun PersonalSheetButtons(label: String, enabled: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onDismiss, Modifier.weight(1f).heightIn(min = 52.dp), colors = ButtonDefaults.textButtonColors(
-            contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancel") }
-        Button(onConfirm, Modifier.weight(1f).heightIn(min = 52.dp), enabled = enabled, shape = SpofifySurfaces.control) { Text(label) }
     }
 }
 
@@ -138,9 +129,10 @@ internal fun PlaylistNameSheet(
     val glow = colors.tertiary.copy(alpha = .16f * amount)
     SpofifySheet(onDismiss) {
         LaunchedEffect(requester) { requester.requestFocus() }
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
-            Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading(title) }
-            Text("Name", Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 9.dp),
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+            .padding(start = Spacing.page, end = Spacing.page, bottom = 22.dp)) {
+            SheetHeading(title)
+            Text("Name", Modifier.padding(top = 18.dp, bottom = 9.dp),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.6.sp, fontWeight = FontWeight.Medium))
             BasicTextField(name, { name = it }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .focusRequester(requester).onFocusChanged { focused = it.isFocused }
@@ -157,11 +149,10 @@ internal fun PlaylistNameSheet(
                 refused -> "$subject couldn’t be sent."
                 else -> null
             }
-            if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            if (message != null) Text(message, Modifier.padding(vertical = 6.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = MaterialTheme.typography.bodySmall)
-            Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
-                PersonalSheetButtons(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss, ::submit)
-            }
+            SheetFormActions(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss,
+                Modifier.padding(top = 18.dp), onConfirm = ::submit)
         }
     }
 }

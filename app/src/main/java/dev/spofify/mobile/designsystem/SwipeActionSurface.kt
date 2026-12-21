@@ -164,10 +164,10 @@ fun SwipeActionSurface(
         if (background != null) background(offset, width.toFloat())
         else if (offset != 0f) {
             Box(Modifier.matchParentSize().background(if (offset > 0) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 18.dp),
+                else MaterialTheme.colorScheme.error).padding(horizontal = 18.dp),
                 contentAlignment = if (offset > 0) Alignment.CenterStart else Alignment.CenterEnd) {
                 SpofifyIcon(if (offset > 0) SpofifyGlyph.Queue else SpofifyGlyph.Trash, null,
-                    Modifier.size(24.dp), tint = if (offset > 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                    Modifier.size(24.dp), tint = if (offset > 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onError)
             }
         }
         Box(Modifier.fillMaxWidth().graphicsLayer { translationX = offset }, content = content)

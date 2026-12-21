@@ -179,7 +179,8 @@ class QuickAddTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(add).fetchSemanticsNodes().isNotEmpty() }
         duration.assertDoesNotExist()
         val pin = compose.onNodeWithText("Night drive").fetchSemanticsNode().boundsInRoot
-        val filters = compose.onNodeWithText("All").assertIsSelected().fetchSemanticsNode().boundsInRoot
+        val filters = compose.onNodeWithText("Tracks").assertIsNotSelected().fetchSemanticsNode().boundsInRoot
+        assertNull(model.state.value.filter)
         val field = compose.onNodeWithContentDescription("Search music").fetchSemanticsNode().boundsInRoot
         assertTrue(filters.bottom <= pin.top && pin.bottom <= field.top)
         val button = compose.onNodeWithContentDescription(add).assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
@@ -227,7 +228,8 @@ class QuickAddTest {
         compose.waitUntil(5_000) { model.state.value.empty }
         compose.onNodeWithText("Night drive").assertIsDisplayed()
         added.assertDoesNotExist()
-        compose.onNodeWithText("All").performClick()
+        compose.onNodeWithText("Artists").performClick().assertIsNotSelected()
+        assertNull(model.state.value.filter)
         added.assertIsNotEnabled()
         compose.onNodeWithText("Done").performClick()
         added.assertDoesNotExist()

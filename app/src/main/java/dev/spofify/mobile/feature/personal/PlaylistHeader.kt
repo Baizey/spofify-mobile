@@ -3,12 +3,7 @@ package dev.spofify.mobile.feature.personal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,9 +18,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spofify.mobile.designsystem.FilterChoice
+import dev.spofify.mobile.designsystem.FilterPills
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.library.MusicQueryField
+
+private val playlistFilters = listOf(
+    FilterChoice(PlaylistFilter.SAVED, "Saved", SpofifyGlyph.Saved),
+    FilterChoice(PlaylistFilter.RULES, "Rules", SpofifyGlyph.Rules),
+)
 
 @Composable
 internal fun PlaylistHeader(
@@ -90,19 +92,7 @@ internal fun PlaylistHeader(
     if (order != null) OrderBar(order, folder != null)
     else Row(Modifier.fillMaxWidth().padding(start = if (compact) 12.dp else 18.dp, end = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)) {
-            for (choice in PlaylistFilter.entries) {
-                val selected = filter == choice
-                Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).selectable(selected, role = Role.RadioButton) { onFilter(choice) },
-                    contentAlignment = Alignment.Center) {
-                    Text(choice.label, Modifier.background(if (selected) Color(0xFF233E34) else Color(0xFF242A2B), CircleShape)
-                        .padding(vertical = 8.dp, horizontal = if (compact) 11.dp else 13.dp),
-                        color = if (selected) colors.primary else Color(0xFFCCD4DC),
-                        style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                }
-            }
-        }
+        FilterPills(playlistFilters, filter, PlaylistFilter.ALL, onFilter, Modifier.weight(1f).padding(end = 6.dp))
         IconButton(onSort) {
             SpofifyIcon(SpofifyGlyph.Sort, "Sort by: ${sort.label}", Modifier.size(22.dp),
                 if (sort == PlaylistSort.NAME) Color(0xFFCBD4DA) else colors.primary)
