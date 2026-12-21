@@ -62,14 +62,14 @@ internal fun LyricCueRail(list: LazyListState, scale: LyricCueScale, active: Int
     val playedThrough = railCue?.let(scale::playedThrough)
     val hasThumb = railCue != null && railCue in scale
     val colors = MaterialTheme.colorScheme
-    val rail = colors.onSurfaceVariant.copy(alpha = .44f)
+    val rail = colors.onSurfaceVariant.copy(alpha = .32f)
     val accented = enabled && (focused || previewCue != null)
     val thumb = when {
         !enabled -> colors.onSurfaceVariant
         accented -> colors.tertiary
         else -> colors.primary
     }
-    val fill = thumb.copy(alpha = if (accented) 1f else .78f)
+    val fill = if (enabled) thumb else thumb.copy(alpha = .78f)
     Canvas(modifier.clipToBounds()) {
         val layout = list.layoutInfo
         val rows = layout.visibleItemsInfo
@@ -83,13 +83,13 @@ internal fun LyricCueRail(list: LazyListState, scale: LyricCueScale, active: Int
         val start = position(first)
         val end = position(last)
         fun segment(color: Color, from: Float, to: Float) {
-            if (from != to) drawLine(color, Offset(x, from), Offset(x, to), 3.dp.toPx(), StrokeCap.Round)
+            if (from != to) drawLine(color, Offset(x, from), Offset(x, to), 2.dp.toPx(), StrokeCap.Round)
         }
         segment(rail, start, end)
         if (playedThrough != null) segment(fill, start, position(playedThrough))
         // Never clamp an off-screen playhead to the edge of the viewport.
         if (hasThumb) rows.firstOrNull { it.index == railCue }?.let { row ->
-            drawCircle(thumb, 5.5.dp.toPx(), Offset(x, row.center(layout)))
+            drawCircle(thumb, (if (previewCue != null) 8.dp else 6.dp).toPx(), Offset(x, row.center(layout)))
         }
     }
 }

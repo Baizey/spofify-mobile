@@ -1,9 +1,11 @@
 package dev.spofify.mobile.playback
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -11,22 +13,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -79,12 +86,18 @@ internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
 
 private data class TransportState(val ready: Boolean, val wantsPause: Boolean, val shuffle: Boolean, val repeat: String)
 
-private sealed interface PlayerOverlay {
+private sealed interface PlayerOverlay : Serializable {
     data object Queue : PlayerOverlay
     data object Devices : PlayerOverlay
     data class Lyrics(val trackId: String, val binding: String) : PlayerOverlay {
         fun matches(selection: PlayerTrackSelection) = trackId == selection.track.id && binding == selection.binding
     }
+}
+
+private fun PlayerCreditReturn?.overlayFor(selection: PlayerTrackSelection): PlayerOverlay? = when (this?.placeFor(selection)) {
+    PlayerCreditPlace.QUEUE -> PlayerOverlay.Queue
+    PlayerCreditPlace.LYRICS -> PlayerOverlay.Lyrics(selection.track.id, selection.binding)
+    else -> null
 }
 
 // Keep each read with its exact download as it moves from next/previous to current.
@@ -163,21 +176,25 @@ internal fun FullPlayer(
             } else null, expanded = expanded, retainedRecording = retainedRecording.takeIf { hasContent },
             durationSeconds = duration)
     }
-    if (!expanded) return
+    val motion = rememberBloomMotion(expanded)
+    // Keep the queue anchor when opening a credit and returning to this same player.
+    val queueList = rememberLazyListState()
+    if (!expanded && !motion.visible) return
 
     val content = contentModel.state.collectAsStateWithLifecycle()
     fun TrackContentState.matchesCurrent(): Boolean = contentApi.isCurrent && trackId == track.id && this.binding == binding && this.recording == recording
     val currentContent = content.project { it.takeIf { value -> value.matchesCurrent() }
         ?: TrackContentState(trackId = track.id, binding = binding, recording = recording) }
 
-    var overlay by remember(controller, contentApi) {
-        mutableStateOf(when (creditReturn?.placeFor(selection)) {
-            PlayerCreditPlace.QUEUE -> PlayerOverlay.Queue
-            PlayerCreditPlace.LYRICS -> PlayerOverlay.Lyrics(track.id, binding)
-            else -> null
-        })
+    var overlay by rememberSaveable(controller, contentApi) { mutableStateOf(creditReturn.overlayFor(selection)) }
+    LaunchedEffect(expanded, creditReturn) {
+        if (!expanded) overlay = null
+        else if (creditReturn != null) {
+            // A fast Back can arrive while the exit animation still owns the dialog.
+            overlay = creditReturn.overlayFor(selection)
+            onCreditReturnUsed()
+        }
     }
-    LaunchedEffect(creditReturn) { if (creditReturn != null) onCreditReturnUsed() }
     fun creditNavigation(place: PlayerCreditPlace): NavigateMusic = { onNavigate(it, selection.creditReturn(place)) }
     val headerNavigation = creditNavigation(PlayerCreditPlace.NOW_PLAYING)
     LaunchedEffect(binding, track.id) {
@@ -187,82 +204,91 @@ internal fun FullPlayer(
     val dismissWithoutScrolling by remember(scroll) {
         derivedStateOf { scroll.maxValue == 0 && scroll.value == 0 }
     }
-    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        SpofifyDialogSystemBars()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                val density = LocalDensity.current
-                val largeText = density.fontScale >= 1.5f
-                val horizontal = if (largeText) 16.dp else 20.dp
-                val dismissGesture = Modifier.playerDismissGesture(binding, dismissWithoutScrolling, onDismiss)
-                PlayerBodyLayout(
-                    availableHeight = (maxHeight - 34.dp).coerceAtLeast(0.dp),
-                    largeText = largeText,
-                    modifier = Modifier.fillMaxWidth().verticalScroll(scroll)
-                        .padding(start = horizontal, end = horizontal, top = 16.dp, bottom = 18.dp)
-                        .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { onDismiss(); true }) },
-                    header = {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            val header = Modifier.weight(1f).heightIn(min = 48.dp)
-                            val album = albumCredit(track.albumName, track.albumId, fallbackLabel = "Open album")
-                            if (album == null) Spacer(header)
-                            else MusicCreditLabel(album, headerNavigation, header,
-                                style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
-                            IconButton(onDismiss, Modifier.size(48.dp)) {
-                                SpofifyIcon(SpofifyGlyph.Down, "Collapse player")
+    val cover = playback.project { it.playingCover }.value
+    val art = rememberBloomArt(loader, track.id, cover)
+    BloomDialog({ if (expanded) onDismiss() }) {
+        val dismissGesture = Modifier.playerDismissGesture(binding, expanded && dismissWithoutScrolling, motion, onDismiss)
+        val closing = if (expanded) Modifier else Modifier.clearAndSetSemantics { }.onPreviewKeyEvent { true }
+        BoxWithConstraints(Modifier.fillMaxSize().then(closing).then(motion.frame).bloomBackdrop(art, BloomSurface.PLAYER)) {
+            val metrics = remember(maxWidth, maxHeight) { PlayerMetrics(maxWidth, maxHeight) }
+            val safe = WindowInsets.safeDrawing.union(WindowInsets(top = metrics.statusClearance))
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safe).padding(bottom = metrics.bottom)) {
+                val height = maxHeight
+                Box(Modifier.fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
+                    PlayerBodyLayout(
+                        metrics = metrics, availableHeight = height, largeText = LocalDensity.current.fontScale >= 1.5f,
+                        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = metrics.gutter)
+                            .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { onDismiss(); true }) },
+                        header = { PlayerHeader(track, metrics, headerNavigation, onDismiss) },
+                        artwork = { size ->
+                            Box(Modifier.size(size).then(motion.coverBounds).then(dismissGesture)) {
+                                MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.fillMaxSize().then(motion.coverTransform)
+                                    .shadow(24.dp, RoundedCornerShape(16.dp), clip = true),
+                                    cue = TrackRowCue.NONE, cover = cover, onImage = art.onImage)
                             }
-                        }
-                    },
-                    artwork = { size ->
-                        // Keep the swipe region's original corners; MusicArtwork paints the shared tile.
-                        MusicArtwork(MusicKind.TRACK, track.id, loader,
-                            Modifier.size(size).clip(RoundedCornerShape(7.dp)).then(dismissGesture),
-                            cue = TrackRowCue.NONE, cover = playback.project { it.playingCover }.value)
-                    },
-                    gap = { height ->
-                        FullPlayerLyricEntry(playback, currentContent, height, dismissGesture) {
-                            overlay = PlayerOverlay.Lyrics(track.id, binding)
-                        }
-                    },
-                    controls = { Column(Modifier.fillMaxWidth()) {
-                        val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
-                        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(track.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.5.sp,
-                                lineHeight = 26.1.sp, fontWeight = FontWeight.Bold))
-                            if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, headerNavigation, Modifier.fillMaxWidth().padding(top = 2.dp),
-                                style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle))
-                        }
-                        val seekContext = playback.project { it.gestureContext }.value
-                        val preview = if (contentApi.isCurrent && (recording == null || retainedRecording == recording)) nearby?.waveform else null
-                        PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
-                            controller.seek(seekContext, seconds, source)
-                        }
-                        FullPlayerTransport(playback, controller)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                PlayerOutputButton(playback) { overlay = PlayerOverlay.Devices }
+                        },
+                        gap = { gap ->
+                            FullPlayerLyricEntry(playback, currentContent, gap, dismissGesture) {
+                                overlay = PlayerOverlay.Lyrics(track.id, binding)
                             }
-                            Spacer(Modifier.weight(3f))
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                IconButton({ overlay = PlayerOverlay.Queue }, Modifier.size(48.dp)) { SpofifyIcon(SpofifyGlyph.Queue, "See queue") }
+                        },
+                        controls = {
+                            Column(Modifier.fillMaxWidth()) {
+                                PlayerIdentity(track, metrics, headerNavigation)
+                                val seekContext = playback.project { it.gestureContext }.value
+                                val preview = if (contentApi.isCurrent && (recording == null || retainedRecording == recording)) nearby?.waveform else null
+                                PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
+                                    controller.seek(seekContext, seconds, source)
+                                }
+                                FullPlayerTransport(playback, controller, metrics)
+                                PlayerFooter(playback, metrics, { overlay = PlayerOverlay.Devices }, { overlay = PlayerOverlay.Queue })
+                                FullPlayerNotice(playback)
                             }
-                        }
-                        FullPlayerNotice(playback)
-                    }
-                })
+                        },
+                    )
+                }
             }
+            // A closing dialog must not issue another transport command before it leaves the window.
+            if (!expanded) Box(Modifier.matchParentSize().pointerInput(Unit) {
+                awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() }
+            }.clearAndSetSemantics { })
         }
-        when (val panel = overlay) {
-            PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE)) { overlay = null }
+        if (expanded) when (val panel = overlay) {
+            PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE),
+                onDismiss = { overlay = null }, list = queueList)
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
                 PlayerLyricsSheet(track, currentContent, playback, controller, {
                     contentModel.liveLyrics()?.takeIf { it.matchesCurrent() }
-                },
-                    creditNavigation(PlayerCreditPlace.LYRICS)) { overlay = null }
+                }, creditNavigation(PlayerCreditPlace.LYRICS), art) { overlay = null }
             }
             null -> Unit
         }
+    }
+}
+
+@Composable
+private fun PlayerHeader(track: PlaybackTrack, metrics: PlayerMetrics, navigate: NavigateMusic, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = metrics.headerHeight), verticalAlignment = Alignment.CenterVertically) {
+        val header = Modifier.weight(1f).heightIn(min = Spacing.target)
+        val album = albumCredit(track.albumName, track.albumId, fallbackLabel = "Open album")
+        if (album == null) Spacer(header)
+        else MusicCreditLabel(album, navigate, header,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+        IconButton(onDismiss, Modifier.offset(x = 10.dp).size(Spacing.target)) {
+            SpofifyIcon(SpofifyGlyph.Down, "Collapse player", Modifier.size(26.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerIdentity(track: PlaybackTrack, metrics: PlayerMetrics, navigate: NavigateMusic) {
+    val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
+    Column(Modifier.fillMaxWidth().padding(bottom = metrics.identityGap).heightIn(min = metrics.identityHeight)) {
+        Text(track.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium.copy(
+            fontSize = metrics.titleSize, lineHeight = metrics.titleSize * 1.19f, letterSpacing = (-.05).em))
+        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, navigate, Modifier.fillMaxWidth().padding(top = 5.dp),
+            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.5.sp))
     }
 }
 
@@ -283,28 +309,27 @@ private fun FullPlayerLyricEntry(
     }
     val currentLine = line
     when {
-        currentLine != null -> Column(Modifier.fillMaxWidth().height(height)) {
-            PlayerLyricViewport(currentLine, (height - 8.dp).coerceAtLeast(0.dp), onOpen)
-            Spacer(Modifier.height(8.dp))
-        }
+        currentLine != null -> PlayerLyricViewport(currentLine, height, onOpen)
         entry == LyricEntry.HIDDEN -> Spacer(Modifier.fillMaxWidth().height(height).then(dismissGesture))
         else -> Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
-            if (entry == LyricEntry.AVAILABLE) TextButton(onOpen) { Text("View lyrics") }
-            else Text("Lyrics unavailable", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            val style = MaterialTheme.typography.bodyLarge.merge(playerSupportingTextStyle)
+            if (entry == LyricEntry.AVAILABLE) TextButton(onOpen) { Text("View lyrics", style = style) }
+            else Text("Lyrics unavailable", color = MaterialTheme.colorScheme.onSurfaceVariant, style = style)
         }
     }
 }
 
 @Composable
-private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller: AppPlayback) {
+private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller: AppPlayback, metrics: PlayerMetrics) {
     val state by playback.project { TransportState(it.ready, it.wantsPause, it.queue?.shuffle == true, it.queue?.repeat ?: "off") }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = metrics.timesGap).heightIn(min = metrics.transportHeight),
+        verticalAlignment = Alignment.CenterVertically) {
         TransportSlot(Modifier.weight(1f), "Shuffle", SpofifyGlyph.Shuffle, state.ready, active = state.shuffle) { controller.toggleShuffle() }
         TransportSlot(Modifier.weight(1f), "Previous song", SpofifyGlyph.Previous, state.ready) { controller.previous() }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            FilledIconButton({ controller.toggle() }, Modifier.size(64.dp), enabled = state.ready, shape = CircleShape) {
+            FilledIconButton({ controller.toggle() }, Modifier.size(metrics.playDiameter).aspectRatio(1f), enabled = state.ready, shape = CircleShape) {
                 SpofifyIcon(if (state.wantsPause) SpofifyGlyph.Pause else SpofifyGlyph.Play,
-                    if (state.wantsPause) "Pause" else "Play")
+                    if (state.wantsPause) "Pause" else "Play", Modifier.size(30.dp))
             }
         }
         TransportSlot(Modifier.weight(1f), "Next song", SpofifyGlyph.Next, state.ready) { controller.next() }
@@ -312,6 +337,38 @@ private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller:
         TransportSlot(Modifier.weight(1f), "Repeat ${if (repeat == "all") "queue" else repeat}",
             if (repeat == "one") SpofifyGlyph.RepeatOne else SpofifyGlyph.Repeat, state.ready,
             active = repeat != "off") { controller.cycleRepeat() }
+    }
+}
+
+internal fun PlayerPresentation.outputCaption(): String = when {
+    view.offlineConfirmed -> "Offline"
+    view.localOutput -> "This phone"
+    else -> outputState().name?.takeIf { it.isNotBlank() } ?: "Devices"
+}
+
+@Composable
+private fun PlayerFooter(playback: State<PlayerPresentation>, metrics: PlayerMetrics, devices: () -> Unit, queue: () -> Unit) {
+    val state by playback.project { it.outputState() }
+    val label by playback.project { it.outputCaption() }
+    val colors = MaterialTheme.colorScheme
+    val space = if (metrics.narrow) 6.dp else 9.dp
+    val padding = if (metrics.narrow) 4.dp else 6.dp
+    val style = MaterialTheme.typography.bodyMedium
+    Row(Modifier.fillMaxWidth().padding(top = metrics.footerGap).heightIn(min = metrics.footerHeight),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        val button = Modifier.heightIn(min = Spacing.target)
+        Row(button.weight(1f, fill = false).semantics { contentDescription = state.description }
+            .clickable(enabled = state.enabled, role = Role.Button, onClick = devices).padding(horizontal = padding),
+            horizontalArrangement = Arrangement.spacedBy(space), verticalAlignment = Alignment.CenterVertically) {
+            val tint = if (state.remote) colors.primary else colors.onSurfaceVariant
+            CompositionLocalProvider(LocalContentColor provides tint) { PlayerOutputGlyph(state) }
+            Text(label, Modifier.clearAndSetSemantics { }, color = tint, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(button.semantics { contentDescription = "See queue" }.clickable(role = Role.Button, onClick = queue)
+            .padding(horizontal = padding), horizontalArrangement = Arrangement.spacedBy(space), verticalAlignment = Alignment.CenterVertically) {
+            SpofifyIcon(SpofifyGlyph.Queue, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+            Text("Queue", Modifier.clearAndSetSemantics { }, style = style, color = colors.onSurfaceVariant)
+        }
     }
 }
 
@@ -334,33 +391,45 @@ private fun TransportSlot(modifier: Modifier, label: String, glyph: SpofifyGlyph
                     active -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurface
                 }
-                SpofifyIcon(glyph, label, tint = tint)
+                val size = if (glyph == SpofifyGlyph.Previous || glyph == SpofifyGlyph.Next) 28.dp else 23.dp
+                SpofifyIcon(glyph, label, Modifier.size(size), tint)
                 if (active) Box(Modifier.align(Alignment.BottomCenter).size(4.dp).background(tint, CircleShape))
             }
         }
     }
 }
 
-private fun Modifier.playerDismissGesture(binding: String, eligible: Boolean, onDismiss: () -> Unit): Modifier =
-    pointerInput(binding, eligible) {
+private fun Modifier.playerDismissGesture(binding: String, eligible: Boolean, motion: BloomMotion, onDismiss: () -> Unit): Modifier =
+    pointerInput(binding, eligible, motion) {
         if (!eligible) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var peak = 0f
-            while (true) {
-                val event = awaitPointerEvent()
-                val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                val dx = pointer.position.x - down.position.x
-                val dy = pointer.position.y - down.position.y
-                if (pointer.isConsumed || event.changes.count { it.pressed } > 1 || dy < -12.dp.toPx() ||
-                    (abs(dx) > 12.dp.toPx() && abs(dx) > abs(dy) / 1.5f) ||
-                    (peak > 24.dp.toPx() && dy < peak - 20.dp.toPx())) break
-                peak = max(peak, dy)
-                if (dy > 16.dp.toPx() && dy > abs(dx) * 1.5f) pointer.consume()
-                if (!pointer.pressed) {
-                    if (dy >= 72.dp.toPx() && peak - dy <= 20.dp.toPx() && abs(dx) < 40.dp.toPx() && dy > abs(dx) * 1.5f) onDismiss()
-                    break
+            var dragging = false
+            var dismissed = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pointer = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
+                    val dx = pointer.position.x - down.position.x
+                    val dy = pointer.position.y - down.position.y
+                    if (pointer.isConsumed || dy < -12.dp.toPx() ||
+                        (abs(dx) > 12.dp.toPx() && abs(dx) > abs(dy) / 1.5f) ||
+                        (peak > 24.dp.toPx() && dy < peak - 20.dp.toPx())) break
+                    peak = max(peak, dy)
+                    if (dy > 16.dp.toPx() && dy > abs(dx) * 1.5f) {
+                        dragging = true
+                        motion.drag(dy)
+                        pointer.consume()
+                    }
+                    if (!pointer.pressed) {
+                        dismissed = dragging && dy >= 72.dp.toPx() && abs(dx) < 40.dp.toPx()
+                        if (dismissed) onDismiss()
+                        break
+                    }
                 }
+            } finally {
+                if (dragging && !dismissed) motion.cancelDrag()
             }
         }
     }

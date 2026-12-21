@@ -4,23 +4,32 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,7 +37,6 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
-import kotlinx.coroutines.delay
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
@@ -36,8 +44,10 @@ import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.QuickAddPicker
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
+import kotlinx.coroutines.delay
 
-private val PlayerTouchTarget = 48.dp
+private val PlayerTouchTarget = Spacing.target
+private val BloomCardShape = RoundedCornerShape(16.dp)
 
 /** Only the visible identity and its swipe neighbours affect the mini-player layout. */
 internal data class MiniPlayerState(
@@ -83,62 +93,76 @@ internal fun MiniPlayer(
     var actions by remember(controller) { mutableStateOf(false) }
     LaunchedEffect(binding) { actions = false }
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainerLow) {
-        Column(Modifier.drawWithContent {
-            drawContent()
-            // Read clock samples in draw only, without recomposing the artwork, links or swipe targets.
-            val frame = playback.value
-            val progress = frame.queue?.current?.let { miniPlayerProgress(frame.elapsed, frame.duration) }
-            if (progress != null) {
-                val height = 2.dp.toPx()
-                val bottomEdge = Offset(0f, size.height - height)
-                drawRect(colors.outlineVariant, bottomEdge, Size(size.width, height))
-                drawRect(colors.primary, bottomEdge, Size(size.width * progress, height))
-            }
-        }) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (track == null) {
-                    Text("No song selected", Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    SwipeActionSurface(binding,
-                        onRight = previousSwipe,
-                        onLeft = nextSwipe,
-                        modifier = Modifier.weight(1f), excludeEnd = 0.dp, slideOutOnCommit = true,
-                        background = { offset, width ->
-                            val neighbour = if (offset > 0) previous else next
-                            if (neighbour != null) Box(Modifier.matchParentSize().clearAndSetSemantics { }.graphicsLayer {
-                                translationX = if (offset > 0) -width + offset else width + offset
-                            }) { MiniIdentity(neighbour, loader, Modifier.fillMaxSize(),
-                                cover = TrackCoverPreference.Retained(state.cover.downloadOnly)) }
-                        }) {
-                        MiniIdentity(track, loader, Modifier.fillMaxWidth()
-                            .semantics {
-                                contentDescription = "Open player for ${track.name}"
-                            }
-                            .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
-                            .combinedClickable(role = Role.Button, onClick = onExpand,
-                                onLongClickLabel = "Playback actions", onLongClick = { actions = true }), onNavigate,
-                            cover = state.cover)
+    val origin = LocalBloomOrigin.current
+    DisposableEffect(origin) { onDispose { origin?.card = null; origin?.cover = null } }
+    val art = rememberBloomArt(loader, track?.id, state.cover, mini = true)
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val minimum = if (windowHeight < 780.dp) 60.dp else 66.dp
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 1.dp)) {
+        val narrow = maxWidth < 364.dp
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = minimum).onGloballyPositioned { origin?.card = it.screenRect() }
+                .shadow(5.dp, BloomCardShape).clip(BloomCardShape)
+                .bloomBackdrop(art, BloomSurface.MINI)
+                .drawWithContent {
+                    drawContent()
+                    // Read clock samples in draw only, without recomposing the artwork, links or swipe targets.
+                    val frame = playback.value
+                    val progress = frame.queue?.current?.let { miniPlayerProgress(frame.elapsed, frame.duration) }
+                    if (progress != null) {
+                        val height = 2.dp.toPx()
+                        val inset = 12.dp.toPx()
+                        val width = (size.width - 2 * inset).coerceAtLeast(0f)
+                        val bottomEdge = Offset(inset, size.height - height)
+                        drawRect(colors.onSurface.copy(alpha = .13f), bottomEdge, Size(width, height))
+                        drawRect(colors.primary, bottomEdge, Size(width * progress, height))
                     }
+                }.padding(start = 10.dp, end = if (narrow) 6.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 1.dp),
+        ) {
+            if (track == null) {
+                Text("No song selected", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            } else {
+                SwipeActionSurface(binding,
+                    onRight = previousSwipe,
+                    onLeft = nextSwipe,
+                    modifier = Modifier.weight(1f), excludeEnd = 0.dp, slideOutOnCommit = true,
+                    background = { offset, width ->
+                        val neighbour = if (offset > 0) previous else next
+                        if (neighbour != null) Box(Modifier.matchParentSize().clearAndSetSemantics { }.graphicsLayer {
+                            translationX = if (offset > 0) -width + offset else width + offset
+                        }) {
+                            MiniIdentity(neighbour, loader, Modifier.fillMaxSize(), minimum, narrow,
+                                cover = TrackCoverPreference.Retained(state.cover.downloadOnly))
+                        }
+                    }) {
+                    MiniIdentity(track, loader, Modifier.fillMaxWidth()
+                        .semantics { contentDescription = "Open player for ${track.name}" }
+                        .miniPlayerDirectionKeys(previousSwipe, nextSwipe)
+                        .combinedClickable(role = Role.Button, onClick = onExpand,
+                            onLongClickLabel = "Playback actions", onLongClick = { actions = true }),
+                        minimum, narrow, state.cover, onNavigate, art, origin)
                 }
-                if (quickAdd != null && track != null) key(quickAdd, track.key, track.id) {
-                    MiniAddButton(quickAdd, track)
-                }
-                PlayerOutputButton(playback, onDevices)
-                IconButton({ controller.toggle() }, enabled = ready && track != null, modifier = Modifier.size(PlayerTouchTarget)) {
+            }
+            if (quickAdd != null && track != null) key(quickAdd, track.key, track.id) {
+                MiniAddButton(quickAdd, track)
+            }
+            PlayerOutputButton(playback, onDevices)
+            val canToggle = ready && track != null
+            IconButton({ controller.toggle() }, enabled = canToggle, modifier = Modifier.size(PlayerTouchTarget)) {
+                Box(Modifier.size(42.dp).background(if (canToggle) colors.primary else colors.surfaceVariant, CircleShape),
+                    contentAlignment = Alignment.Center) {
                     SpofifyIcon(if (state.wantsPause) SpofifyGlyph.Pause else SpofifyGlyph.Play,
-                        if (state.wantsPause) "Pause" else "Play")
+                        if (state.wantsPause) "Pause" else "Play", Modifier.size(23.dp),
+                        tint = if (canToggle) colors.onPrimary else colors.onSurfaceVariant)
                 }
             }
         }
     }
     if (actions && track != null) SpofifySheet({ actions = false }) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(track.name)
             SheetAction("Next", SpofifyGlyph.Next, nextSwipe != null) { actions = false; nextSwipe?.invoke() }
             SheetAction("Previous", SpofifyGlyph.Previous, previousSwipe != null) { actions = false; previousSwipe?.invoke() }
@@ -193,22 +217,26 @@ internal fun miniPlayerProgress(elapsed: Double, duration: Double): Float? =
     } else null
 
 @Composable
-private fun MiniIdentity(track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, onNavigate: NavigateMusic? = null,
-    cover: TrackCoverPreference? = null) {
-    // The identity stays tappable when large text hides artwork, and can grow with the text.
-    Row(
-        modifier.heightIn(min = PlayerTouchTarget).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (LocalDensity.current.fontScale < 1.5f) MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.size(40.dp),
-            cue = TrackRowCue.NONE, cover = cover)
-        Column(Modifier.weight(1f)) {
-            Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 12.9.sp, lineHeight = 16.77.sp, fontWeight = FontWeight.SemiBold))
+private fun MiniIdentity(
+    track: PlaybackTrack, loader: ImageLoader, modifier: Modifier, minimum: Dp, narrow: Boolean,
+    cover: TrackCoverPreference, onNavigate: NavigateMusic? = null, art: BloomArt? = null, origin: BloomOrigin? = null,
+) {
+    // A scaled identity can grow; don't squeeze the last readable characters out of a narrow card.
+    Row(modifier.heightIn(min = minimum).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 11.dp)) {
+        if (!narrow || LocalDensity.current.fontScale < 1.5f) {
+            DisposableEffect(origin) { onDispose { origin?.cover = null } }
+            MusicArtwork(MusicKind.TRACK, track.id, loader,
+                Modifier.size(if (narrow) 40.dp else 43.dp).onGloballyPositioned { origin?.cover = it.screenRect() },
+                cue = TrackRowCue.NONE, cover = cover, onImage = art?.onImage)
+        }
+        Column(Modifier.weight(1f).padding(end = 3.dp)) {
+            Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = if (narrow) 13.5.sp else 14.sp,
+                    lineHeight = 18.sp, fontWeight = FontWeight.SemiBold))
             val credits = remember(track.artists, track.albumArtist) { track.artistCredits() }
-            MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp), maxLines = 1,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.95.sp, lineHeight = 15.33.sp))
+            if (credits.isNotEmpty()) MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp), maxLines = 1,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = if (narrow) 11.5.sp else 12.sp, lineHeight = 16.sp))
         }
     }
 }
@@ -226,17 +254,29 @@ internal fun PlayerPresentation.outputState(): PlayerOutputState {
     return PlayerOutputState(onlineReady, remote, isPlaying && name != null, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)
 }
 
+internal val PlayerOutputState.description: String
+    get() = if (name == null) "Playback devices: no output selected"
+        else "Playback devices: ${if (playing) "playing" else "paused"} on $name"
+
+@Composable
+internal fun PlayerOutputGlyph(state: PlayerOutputState) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        SpofifyIcon(outputGlyph(state.kind), null, tint = when {
+            state.remote -> colors.primary
+            !state.enabled -> colors.onSurfaceVariant
+            else -> LocalContentColor.current
+        })
+        if (state.remote) Text("↗", Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-7).dp).clearAndSetSemantics { },
+            style = MaterialTheme.typography.labelSmall, color = colors.primary)
+    }
+}
+
 @Composable
 internal fun PlayerOutputButton(playback: State<PlayerPresentation>, onClick: () -> Unit) {
     val state by playback.project { it.outputState() }
-    IconButton(onClick, enabled = state.enabled, modifier = Modifier.size(PlayerTouchTarget)) {
-        Box(contentAlignment = Alignment.Center) {
-            SpofifyIcon(outputGlyph(state.kind),
-                if (state.name == null) "Playback devices: no output selected"
-                else "Playback devices: ${if (state.playing) "playing" else "paused"} on ${state.name}",
-                tint = if (state.remote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.remote) Text("↗", Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        }
+    IconButton(onClick, enabled = state.enabled, modifier = Modifier.size(PlayerTouchTarget)
+        .semantics { contentDescription = state.description }) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) { PlayerOutputGlyph(state) }
     }
 }

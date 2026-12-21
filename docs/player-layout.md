@@ -1,31 +1,48 @@
-# Player layout: approved native revision
+# Bloom player layout
 
-`docs/reference/index.html` now includes the approved native refinements below.
-This note records their layout and ownership constraints alongside that
-interactive visual reference.
+## Dock and expansion
 
-- Actual album name sits above the artwork and opens a known album through
-  the existing navigation callback. The redundant full-player More menu is removed.
-- Song title and artist remain below the lyric area, immediately before seek.
-  The artist text no longer reserves its own 48dp-high layout gap. Artist
-  navigation remains available through the compact identity block.
-- Timed inline lyrics use the same supporting text style as album and artist:
-  **13.2sp / 17.82sp line height, normal weight**, with native font scaling.
-  The decorative lyric icon is removed and horizontal text padding is 8dp
-  rather than 26dp.
-  The viewport still has a fixed height for a given layout, independent of the
-  current line's length. Full text wraps and scrolls vertically without
-  ellipsis, shortening, or per-line font shrinking.
-- There is no visible “Scroll lyrics” hint, arrow row, or reserved hint space.
-  Tap opens the existing full lyrics sheet; vertical dragging reads the text,
-  never invokes the player-dismiss gesture. Plain lyrics and timed silent gaps
-  retain a direct “View lyrics” entry. Loading-only states do not add a
-  flashing placeholder. Accessibility scroll semantics and
-  keyboard arrows/Page Up/Page Down/Home/End are available.
-- Elapsed and total time labels are centered in the first and fifth equal
-  transport columns, directly above Shuffle and Repeat. The seek target remains
-  full width. The wireframe lays the identities and controls directly on the
-  player canvas, without a backing card.
+The shell places the mini player above navigation on phones and beside it on
+wide displays. The rounded player has its own 5dp top and 1dp bottom spacing,
+a 60dp or 66dp minimum height and an inset 2dp progress line. Playback samples
+invalidate that line at draw time, not the artwork or gesture binding. The
+identity expands the player; a linked credit navigates independently. Swipe
+left for next or right for previous, use the same arrow directions with focus,
+or long-press for the two actions. The selected output, quick add (when
+available) and play/pause have separate touch targets.
+
+`MusicArtwork` supplies the exact decoded image it displayed, including
+retained-recording and offline fallback decisions. Bloom averages a square
+crop down to an 8×8 color field off the UI thread, then filters it over the
+shell, player and lyric backgrounds. These washes make no additional requests
+and require no device-specific blur API. The full lyrics header reuses the
+player bitmap. Missing art uses the shared glyph and neutral theme colors.
+
+`LocalBloomOrigin` connects the measured dock and thumbnail to the full-screen
+dialog in **screen** coordinates. One Compose animation reveals the player
+from the card and moves the cover into place (310ms open, 238ms close). A
+cancelled pull settles in 160ms. Without an origin or with motion disabled,
+expansion does not require the transition. The playback owner, queue, clocks
+and content reads outlive the dialog. Opening a panel or closing the player
+never restarts the recording.
+
+## Controls and queue
+
+- The known album sits above the cover. The song and linked artist credits sit
+  immediately before seek. The trailing chevron and system Back collapse the
+  player; there is no top-left Back button.
+- Elapsed and total time align with Shuffle and Repeat in five equal
+  transport columns. The entire 56dp-high seek target remains available.
+  The footer aligns the named output and Queue to opposite edges of that
+  target. Local, remote, unselected and offline outputs stay distinct.
+- Every occurrence of the current recording shares its title highlight. Only
+  the current occurrence has the playback marker. Jump, move and remove bind
+  to upcoming entry keys, not recording IDs. The queue retains its list anchor
+  across the action sheet and credit navigation. One-step moves remain
+  available; Play next and Move to end shortcut longer moves. Right swipe
+  appends a copy, left swipe removes the exact entry. Both have menu actions.
+- Credit navigation returns to the player, queue or lyrics only for the same
+  occurrence. A changed content binding invalidates the lyrics panel.
 
 ## Waveform seek
 
@@ -49,18 +66,25 @@ over the decoder clock or seek authority.
 
 ## Height budget
 
-The body measures the top album header and all lower controls in the same
-layout pass. Safe insets and the existing 16dp top / 18dp bottom padding are
-outside that body. Inside it, the header-to-art gap is 8dp.
+The player measures the album header and lower controls in the same pass,
+including wrapped titles, linked credits, time labels and playback errors.
+The body is centered up to 560dp wide. Safe drawing insets, status clearance
+and bottom spacing sit outside it. The window height determines these budgets:
 
-Artwork is capped at 330dp (164dp for large text) and at available width. It
-can shrink toward 164dp to protect the controls and lyric viewport. The lyric
-viewport uses the residual gap, retaining at least one natively scaled line,
-24dp vertical text padding and an 8dp gap before identity.
-Its base minimum is 96dp before that final gap. Pending reads reserve the
-same space as timed lines, clearing lines, and unavailable lyrics, without
-showing a placeholder or retaining stale text. Arrival of metadata alone no
-longer changes the artwork size or controls layout.
+| Height | Cover cap (also bounded by available width and 385dp) | Header gap | Inline minimum | Title |
+| --- | --- | --- | --- | --- |
+| Below 780dp | 81% width / 37% height | 5dp | 67dp | 24sp |
+| 780–859dp | 85% width / 38% height | 8dp | 84dp | 25sp |
+| 860dp and up | 41% height | 12dp | 84dp | 29sp |
+
+Artwork shrinks first to protect controls and lyrics, down to 164dp or the
+available width if narrower. At 1.5× text and above it stays at that floor.
+Inline lyrics take the residual gap and retain one scaled 14sp / 20.3sp line
+plus 24dp of vertical padding. Each line wraps and scrolls without shrinking or
+ellipsis. Touch, accessibility scroll, arrows, Page Up/Down and Home/End work
+inside this fixed viewport. Tap opens lyrics; plain text and timed silent gaps
+retain a direct “View lyrics” entry. Loading, gaps and missing lyrics reserve
+the same space, so metadata alone does not move the controls.
 
 When that budget cannot fit, the body retains the readable viewport and
 artwork floor and scrolls as a whole. The bounded lyric scroller nests inside
@@ -86,8 +110,10 @@ has no Refresh action. The mini player starts the same independent reads as the 
 A saved timed lyric needs no request. Plain text stays visible while checking for timing.
 There is no automatic polling or acquisition.
 
-The full sheet uses JetBrains Mono and reserves one fixed start-side lane for
-its timed seek rail. The rail runs between the first and last eligible cue
+The full lyrics dialog enters over the player in 180ms. Its fixed cover,
+identity, trailing close control and following indicator surround a scrollable
+JetBrains Mono list. The timed seek rail occupies a separate 48dp start-side
+lane, outside the highlighted row. The rail runs between the first and last eligible cue
 centers, using the measured lyric rows, not a time-linear physical scale. Its
 thumb follows the verified playback cue while browsing. A rail drag previews a
 cue on the thumb and fill without changing the current lyric highlight; leaving

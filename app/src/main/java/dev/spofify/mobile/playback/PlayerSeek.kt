@@ -9,6 +9,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.spofify.mobile.core.content.TrackWaveform
@@ -108,14 +109,15 @@ internal fun PlaybackSeek(
                     SeekTrack(style, bins,
                         value / state.axisEnd, preview != null, active)
                 })
+            val timeStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp,
+                letterSpacing = (-.25).sp, fontWeight = FontWeight.Normal)
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f).playerTimeLabelColumn(end = false)) {
-                    Text(duration(((preview?.toDouble() ?: seconds) * 1000).toLong()),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.95.sp), color = inactive)
+                    Text(duration(((preview?.toDouble() ?: seconds) * 1000).toLong()), style = timeStyle,
+                        color = if (preview == null) inactive else active)
                 }
                 Box(Modifier.weight(1f).playerTimeLabelColumn(end = true)) {
-                    Text(duration((total * 1000).toLong()),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.95.sp), color = inactive)
+                    Text(duration((total * 1000).toLong()), style = timeStyle, color = inactive)
                 }
             }
         }

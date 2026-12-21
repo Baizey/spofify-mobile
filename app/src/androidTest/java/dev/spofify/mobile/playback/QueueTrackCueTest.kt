@@ -45,7 +45,17 @@ class QueueTrackCueTest {
             val menuBounds = menu.fetchSemanticsNode().boundsInWindow
             assertTrue(rowBounds.right <= menuBounds.left)
             assertEquals(rowBounds.center.y, menuBounds.center.y, 1f)
-            val secondKey = compose.runOnIdle { controller.presentation.queue!!.queue[1].key }
+            fun keys() = compose.runOnIdle { controller.presentation.queue!!.queue.map { it.key } }
+            val original = keys()
+            val menus = compose.onAllNodesWithContentDescription("More actions for Repeated song")
+            menus[1].performClick()
+            compose.onNodeWithText("Play next").performClick()
+            assertEquals(listOf(original[0], original[3], original[1], original[2]), keys())
+            menus[0].performClick()
+            compose.onNodeWithText("Move to end").performClick()
+            assertEquals(original, keys())
+            compose.onAllNodes(copies).assertCountEquals(2)
+            val secondKey = original[1]
             compose.onAllNodes(copies)[0].performClick()
             compose.onAllNodes(copies).assertCountEquals(1)
             compose.runOnIdle { assertEquals(secondKey, controller.presentation.queue!!.current!!.key) }

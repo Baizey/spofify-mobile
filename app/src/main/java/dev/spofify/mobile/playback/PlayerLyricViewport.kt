@@ -27,7 +27,8 @@ internal fun lyricEntry(content: TrackContentState): LyricEntry = when {
     content.lyricsFailure != null -> LyricEntry.UNAVAILABLE
     else -> when (content.lyrics?.state) {
         LyricsState.PLAIN, LyricsState.TIMED -> LyricEntry.AVAILABLE
-        null -> LyricEntry.HIDDEN
+        // An offline lookup can finish without a retained file or a server response.
+        null -> if (content.lyricsRead > 0 && !content.loadingLyrics) LyricEntry.UNAVAILABLE else LyricEntry.HIDDEN
         else -> LyricEntry.UNAVAILABLE
     }
 }

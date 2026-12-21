@@ -82,6 +82,9 @@ class LyricsTimelineTest {
         save("lyrics-compact-320dp.png")
         val headerBounds = heading.fetchSemanticsNode().boundsInWindow
         val viewportBounds = viewport.fetchSemanticsNode().boundsInWindow
+        val closeBounds = compose.onNodeWithContentDescription("Close lyrics").fetchSemanticsNode().boundsInWindow
+        assertTrue("Collapse belongs at the trailing edge", closeBounds.left >= headerBounds.right)
+        assertTrue(closeBounds.bottom <= viewportBounds.top)
         val row = compose.onNode(hasText(lines[5].text) and hasClickAction())
         row.performTouchInput {
             down(center)
@@ -432,9 +435,16 @@ class LyricsTimelineTest {
         val queueCenter = center(queue)
         val playCenter = center(play)
         assertEquals(outputCenter.y, queueCenter.y, 1f)
-        assertEquals((outputCenter.x + queueCenter.x) / 2f, playCenter.x, 1f)
-        assertEquals(center(compose.onNodeWithContentDescription("Shuffle")).x, outputCenter.x, 1f)
-        assertEquals(center(compose.onNodeWithContentDescription("Repeat off")).x, queueCenter.x, 1f)
+        // The captioned footer aligns to the edges of the seek area, not to the icon-only slots.
+        val seekBounds = seek.fetchSemanticsNode().boundsInWindow
+        val outputBounds = output.fetchSemanticsNode().boundsInWindow
+        val queueBounds = queue.fetchSemanticsNode().boundsInWindow
+        assertEquals(seekBounds.left, outputBounds.left, 1f)
+        assertEquals(seekBounds.right, queueBounds.right, 1f)
+        assertTrue(outputBounds.right <= queueBounds.left)
+        assertEquals(seekBounds.center.x, playCenter.x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Shuffle")).x, center(compose.onNodeWithText("0:59")).x, 1f)
+        assertEquals(center(compose.onNodeWithContentDescription("Repeat off")).x, center(compose.onNodeWithText("4:10")).x, 1f)
 
         assertNoCommands()
         seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(20f)) }

@@ -1,5 +1,9 @@
 package dev.spofify.mobile.playback
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -11,14 +15,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -26,6 +40,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -37,12 +52,11 @@ import androidx.compose.ui.semantics.scrollToIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.spofify.mobile.core.content.LyricLine
 import dev.spofify.mobile.core.content.LyricsState
 import dev.spofify.mobile.core.content.TrackLyrics
@@ -55,22 +69,26 @@ import dev.spofify.mobile.feature.library.duration
 import kotlinx.coroutines.launch
 
 @Composable
-private fun LyricsHeading(track: PlaybackTrack, onNavigate: NavigateMusic, onDismiss: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp).padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onDismiss, Modifier.size(48.dp)) {
-            SpofifyIcon(SpofifyGlyph.Back, "Close lyrics", Modifier.scale(
-                scaleX = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f, scaleY = 1f),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun LyricsHeading(track: PlaybackTrack, art: BloomArt?, onNavigate: NavigateMusic, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = Spacing.page, end = 12.dp, top = 4.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(48.dp).clip(SpofifySurfaces.artwork).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center) {
+            val bitmap = art?.bitmap
+            if (bitmap == null) SpofifyIcon(SpofifyGlyph.Note, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            else Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         Column(Modifier.weight(1f)) {
             Text(track.name, Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp,
+                    lineHeight = 25.sp, letterSpacing = (-.8).sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val credits = track.artistCredits()
-            if (credits.isNotEmpty()) MusicCredits(credits, onNavigate,
+            if (credits.isNotEmpty()) MusicCredits(credits, onNavigate, Modifier.padding(top = 3.dp),
                 maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+        }
+        IconButton(onDismiss, Modifier.size(Spacing.target)) {
+            SpofifyIcon(SpofifyGlyph.Down, "Close lyrics", Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -87,17 +105,23 @@ internal fun PlayerLyricsSheet(
     controller: AppPlayback,
     liveContent: () -> TrackContentState?,
     onNavigate: NavigateMusic,
+    art: BloomArt? = null,
     onDismiss: () -> Unit,
 ) {
     val owner = remember(controller) { LyricsOverlayLifetime() }
     DisposableEffect(owner) { onDispose { owner.active = false } }
     val dismiss = { owner.active = false; onDismiss() }
     // Same modal/credit owner through loading and through the exact-occurrence return from artist.
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        SpofifyDialogSystemBars()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                LyricsHeading(track, { if (owner.active) { owner.active = false; onNavigate(it) } }, dismiss)
+    BloomDialog(dismiss) {
+        val entry = remember { Animatable(0f) }
+        LaunchedEffect(entry) { entry.animateTo(1f, tween(180, easing = CubicBezierEasing(.22f, .75f, .2f, 1f))) }
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            alpha = .5f + .5f * entry.value
+            translationY = 17.dp.toPx() * (1f - entry.value)
+        }.bloomBackdrop(art, BloomSurface.LYRICS).windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 660.dp).fillMaxSize()) {
+                LyricsHeading(track, art, { if (owner.active) { owner.active = false; onNavigate(it) } }, dismiss)
                 val bound = content.value
                 val lyrics = bound.lyrics
                 when {
@@ -160,7 +184,7 @@ private fun LyricsViewport(
     val railPreview = railPress?.cue?.takeIf { seekEnabled }
     var focusedCue by remember { mutableStateOf<LyricSeek?>(null) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    var following by remember { mutableStateOf(true) }
+    var following by rememberSaveable { mutableStateOf(true) }
     var browseEpoch by remember { mutableIntStateOf(0) }
     val manual = { browseEpoch++; following = false }
     val scroll = remember {
@@ -177,7 +201,16 @@ private fun LyricsViewport(
     val currentScale by rememberUpdatedState(scale)
     val density = LocalDensity.current
     Column(modifier) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }.drawWithCache {
+            val fade = Brush.verticalGradient(0f to Color.Transparent, .05f to Color.Black,
+                .95f to Color.Black, 1f to Color.Transparent)
+            onDrawWithContent {
+                drawContent()
+                drawRect(fade, blendMode = BlendMode.DstIn)
+            }
+        }) {
             val railPressed = railPress != null
             LaunchedEffect(active, following, extent, constraints, density, railPressed) {
                 if (extent != null && following && active != null && !railPressed) list.centerLyric(active)
@@ -201,10 +234,10 @@ private fun LyricsViewport(
                         if (index !in 0 until list.layoutInfo.totalItemsCount) false
                         else { manual(); scope.launch { list.scrollToItem(index) }; true }
                     }
-                }, contentPadding = PaddingValues(horizontal = lyricHorizontalInset, vertical = 6.dp)) {
+                }, contentPadding = PaddingValues(start = lyricHorizontalInset, end = 14.dp, top = 15.dp, bottom = 15.dp)) {
                 if (lyrics.state == LyricsState.PLAIN) item("plain") {
-                    Text(lyrics.plainText, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                        style = lyricBodyStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(lyrics.plainText, Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 36.dp),
+                        style = lyricBodyStyle().copy(lineHeight = 27.2.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else itemsIndexed(lyrics.lines, key = { i, _ -> i }) { i, line ->
                     val target = if (scale != null && i in scale) seekTarget(i) else null
                     val tap = if (target != null) Modifier.lyricTap(target,
@@ -239,19 +272,20 @@ private suspend fun LazyListState.centerLyric(index: Int) {
 
 @Composable
 private fun LyricsFollowRail(following: Boolean, onResume: () -> Unit) {
-    val style = MaterialTheme.typography.labelMedium
+    val style = MaterialTheme.typography.bodyMedium
     val height = maxOf(48.dp, with(LocalDensity.current) { style.lineHeight.toDp() } + 16.dp)
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterEnd) {
-        if (following) Row(Modifier.padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).height(height), contentAlignment = Alignment.CenterEnd) {
+        if (following) Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             FollowDot()
-            Text("Following", style = style, fontWeight = FontWeight.Normal, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else FilledTonalButton(onResume, Modifier.fillMaxHeight(), shape = SpofifySurfaces.control,
-            colors = ButtonDefaults.filledTonalButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-            contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Text("Following", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else FilledTonalButton(onResume, Modifier.fillMaxHeight(), shape = CircleShape,
+            colors = ButtonDefaults.filledTonalButtonColors(contentColor = MaterialTheme.colorScheme.onSurface,
+                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .16f)),
+            contentPadding = PaddingValues(horizontal = 16.dp)) {
             FollowDot(target = true)
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(9.dp))
             Text("Current line", maxLines = 1, style = style, fontWeight = FontWeight.SemiBold)
         }
     }
@@ -270,14 +304,15 @@ private fun FollowDot(target: Boolean = false) {
 private fun LyricRow(line: LyricLine, hasRail: Boolean, timestamped: Boolean, active: Boolean,
     previewed: Boolean, tap: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val background = if (active) Modifier.background(colors.primary.copy(alpha = .12f), SpofifySurfaces.control) else Modifier
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(background).then(tap)
+    val background = if (active) Modifier.background(colors.primary.copy(alpha = .12f), RoundedCornerShape(10.dp)) else Modifier
+    Row(Modifier.fillMaxWidth().padding(start = if (hasRail) lyricCueLaneWidth else 10.dp)
+        .heightIn(min = 54.dp).then(background).then(tap)
         .semantics(mergeDescendants = true) {
             if (timestamped) stateDescription = (if (active) "Current lyric, " else "") + duration(line.startMs)
         }
-        .padding(start = if (hasRail) lyricCueLaneWidth else 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(line.text, Modifier.weight(1f), style = lyricBodyStyle(),
+        Text(line.text, Modifier.weight(1f), style = lyricBodyStyle().copy(lineBreak = LineBreak.Heading),
             color = when {
                 previewed -> colors.tertiary
                 active -> colors.onSurface
@@ -288,7 +323,7 @@ private fun LyricRow(line: LyricLine, hasRail: Boolean, timestamped: Boolean, ac
 
 @Composable
 private fun lyricBodyStyle() = MaterialTheme.typography.bodyLarge.copy(
-    fontSize = 16.sp, lineHeight = 20.sp,
+    fontSize = 16.sp, lineHeight = 22.72.sp,
 )
 
 /** A press binds exactly one rendered row, before any scroll, and rechecks its live fences on release. */
