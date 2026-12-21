@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.library
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApi
+import dev.spofify.mobile.core.http.loopbackServer
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.AccountBasis
 import dev.spofify.mobile.core.playback.AccountCursor
@@ -29,7 +30,7 @@ class LibraryClientTest {
     }
 
     private suspend fun fixture(role: String = "user", block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
-        MockWebServer().use { server ->
+        loopbackServer().use { server ->
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val cookie = "spofify_session=fixture-token; Path=/; HttpOnly; Expires=Tue, 01 Jan 2030 00:00:00 GMT"

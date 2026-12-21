@@ -5,9 +5,12 @@ import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.http.OkHttpAuthApi
 import dev.spofify.mobile.core.http.TransientAudioLoadFailure
 import dev.spofify.mobile.core.http.VersionedAudioTimeouts
+import dev.spofify.mobile.core.http.loopbackServer
 import dev.spofify.mobile.core.origin.ServerOrigin
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
@@ -25,7 +28,7 @@ class OfflineClientTest {
     }
 
     private suspend fun fixture(block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
-        MockWebServer().use { server ->
+        loopbackServer().use { server ->
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")
@@ -39,7 +42,8 @@ class OfflineClientTest {
             server.enqueue(json("""{"accountId":"account","username":"fixture-user","role":"user","csrfToken":"fixture-csrf"}"""))
             try {
                 sessions.start()
-                val grant = withTimeout(3000) { sessions.onlineGrant.first { it != null } }!!
+                // Grant acquisition talks to a real server even when retry delays use virtual time.
+                val grant = withContext(Dispatchers.IO) { withTimeout(3000) { sessions.onlineGrant.first { it != null } } }!!
                 server.takeRequest(2, TimeUnit.SECONDS)
                 block(server, sessions, grant.identity)
             } finally {
@@ -212,7 +216,8 @@ class OfflineClientTest {
         }
     }
 
-    @Test fun mediaPreparationAndVersionedAudioEachRecoverFromAdmissionBackpressure() = runBlocking {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun mediaPreparationAndVersionedAudioEachRecoverFromAdmissionBackpressure() = runTest {
         fixture { server, sessions, identity ->
             server.enqueue(busy("MEDIA_BUSY"))
             server.enqueue(json(OfflineTestData.media("one")))
@@ -221,7 +226,9 @@ class OfflineClientTest {
             server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
             server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"")
                 .setHeader("Content-Type", media.contentType).setBody("x".repeat(123)))
+            val beforeAudio = currentTime
             assertEquals(123, sessions.versionedAudio(identity, media).use { it.input.readBytes().size })
+            assertEquals(2_000L, currentTime - beforeAudio)
             val paths = List(4) {
                 val request = server.takeRequest(2, TimeUnit.SECONDS)!!
                 assertEquals("GET", request.method)
@@ -234,7 +241,8 @@ class OfflineClientTest {
         }
     }
 
-    @Test fun versionedAudioRecoversFromExactGoMediaTimeoutBeforeDeliveringBytes() = runBlocking {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun versionedAudioRecoversFromExactGoMediaTimeoutBeforeDeliveringBytes() = runTest {
         fixture { server, sessions, identity ->
             val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
             val audio = "x".repeat(123)
@@ -242,7 +250,9 @@ class OfflineClientTest {
             server.enqueue(MockResponse().setHeader("ETag", "\"${media.mediaVersion}\"")
                 .setHeader("Content-Type", media.contentType).setBody(audio))
 
+            val beforeAudio = currentTime
             assertEquals(audio, sessions.versionedAudio(identity, media).use { it.input.readBytes().decodeToString() })
+            assertEquals(2_000L, currentTime - beforeAudio)
             val requests = List(2) { server.takeRequest(2, TimeUnit.SECONDS)!! }
             for (request in requests) {
                 assertEquals("GET", request.method)
@@ -278,8 +288,15 @@ class OfflineClientTest {
         }
     }
 
-    @Test fun versionedAudioAllowsSlowHeadersButRestoresStreamStallTimeoutOnBothProtocols() = runBlocking {
-        for (protocol in listOf(Protocol.HTTP_1_1, Protocol.H2_PRIOR_KNOWLEDGE)) {
+    // Overlap real socket waits, never the requests within a protocol's own client/server pair.
+    private fun bothProtocols(check: suspend (Protocol) -> Unit) = runBlocking<Unit> {
+        listOf(Protocol.HTTP_1_1, Protocol.H2_PRIOR_KNOWLEDGE).map { protocol ->
+            async(Dispatchers.IO) { check(protocol) }
+        }.awaitAll()
+    }
+
+    @Test fun versionedAudioAllowsSlowHeadersButRestoresStreamStallTimeoutOnBothProtocols() =
+        bothProtocols { protocol ->
             versionedAudioFixture(protocol, VersionedAudioTimeouts(headersMs = 4_000)) { server, open ->
                 val tag = "\"sha256:${OfflineTestData.hash}\""
                 val body = "x".repeat(123)
@@ -295,10 +312,9 @@ class OfflineClientTest {
                 assertEquals(2, server.requestCount)
             }
         }
-    }
 
-    @Test fun versioned503ErrorTrickleCannotOutliveItsAbsoluteDeadlineOnEitherProtocol() = runBlocking {
-        for (protocol in listOf(Protocol.HTTP_1_1, Protocol.H2_PRIOR_KNOWLEDGE)) {
+    @Test fun versioned503ErrorTrickleCannotOutliveItsAbsoluteDeadlineOnEitherProtocol() =
+        bothProtocols { protocol ->
             versionedAudioFixture(protocol, VersionedAudioTimeouts(errorBodyMs = 200)) { server, open ->
                 server.enqueue(json(goMediaTimeout, 503).throttleBody(16, 100, TimeUnit.MILLISECONDS))
                 // A missing deadline would preserve the entire timeout envelope as an OfflineException.
@@ -308,7 +324,6 @@ class OfflineClientTest {
                 assertEquals(1, server.requestCount)
             }
         }
-    }
 
     @Test fun genericAndOversize503MissingAndChangedVersionedAudioDoNotReplay() = runBlocking {
         fixture { server, sessions, identity ->

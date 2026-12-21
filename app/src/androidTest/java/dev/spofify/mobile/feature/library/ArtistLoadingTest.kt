@@ -25,6 +25,7 @@ import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.library.MusicPage
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -169,7 +170,7 @@ class ArtistLoadingTest {
 
     private fun showArtist(api: GatedLibrary, compact: Boolean = false, fontScale: Float = 1f): DetailViewModel {
         val loader = ImageLoader.Builder(compose.activity).build()
-        val model = compose.runOnIdle {
+        val model = compose.runBeforeContent {
             DetailViewModel(api, MusicKind.ARTIST, ARTIST_ID).also { store.put("artist", it) }
         }
         compose.setContent {

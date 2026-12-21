@@ -22,6 +22,7 @@ import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.library.MusicNavigationBar
 import dev.spofify.mobile.feature.library.MusicTab
 import dev.spofify.mobile.playback.*
+import dev.spofify.mobile.runBeforeContent
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
@@ -60,7 +61,7 @@ class PlaylistHorizonTest {
             override fun watch(id: String) = AutoCloseable {}
             override fun refreshAccount() = Unit
         }
-        val fixture = compose.runOnIdle {
+        val fixture = compose.runBeforeContent {
             OfflineHistoryPlayback(ids, rows.map { PlaybackTrackReference(it.track.id, entryId = it.id) })
         }
         val loader = ImageLoader.Builder(compose.activity).build()

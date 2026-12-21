@@ -2,6 +2,7 @@ package dev.spofify.mobile.core.personal
 
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
+import dev.spofify.mobile.core.http.loopbackServer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -41,7 +42,7 @@ class ApiTokenClientTest {
     }
 
     private fun fixture(block: suspend MockWebServer.(ApiTokenClient, SessionRepository) -> Unit) = runBlocking {
-        MockWebServer().use { server ->
+        loopbackServer().use { server ->
             server.start()
             server.enqueue(json(summary))
             val stored = StoredSession(server.url("/").toString(), "spofify_session=synthetic; Path=/; HttpOnly",
