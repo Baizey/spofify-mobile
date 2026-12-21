@@ -175,6 +175,8 @@ data class PlaybackView(
     val failureReportPending: Boolean = false,
     /** Last compatible measurement or command position. Never extrapolate it from the display clock. */
     private val sharedPreviousPositionMs: Long? = null,
+    /** A projected queue entry may be published before its new visit can receive commands. */
+    val speculativeVisit: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
 

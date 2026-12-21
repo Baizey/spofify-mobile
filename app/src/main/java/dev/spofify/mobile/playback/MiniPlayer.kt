@@ -68,7 +68,7 @@ internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
     val track = queue?.current
     val privateQueue = view.offline || view.isolatedOutput
     // Resume can recover a detached output. Next/Previous cannot, and a pending Add is not yet a destination.
-    val navigable = ready && (view.localOutput || selectedOutput() != null) && track != null &&
+    val navigable = ready && !view.speculativeVisit && (view.localOutput || selectedOutput() != null) && track != null &&
         (privateQueue || isPublishedQueueKey(track.key))
     fun target(row: PlaybackTrack?) = row?.takeIf { navigable && (privateQueue || isPublishedQueueKey(it.key)) }
     return MiniPlayerState(miniSwipeBinding(), track, target(view.previousTarget()), target(view.nextTarget),

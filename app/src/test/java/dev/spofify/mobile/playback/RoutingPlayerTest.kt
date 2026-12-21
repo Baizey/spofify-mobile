@@ -100,6 +100,48 @@ class RoutingPlayerTest {
         }
     }
 
+    @Test fun miniNavigationWaitsForTheSharedVisitEvenWhenAllQueueKeysArePublished() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            h.frame("""{"type":"state","generation":1,"revision":2,"delta":{"queue":{"kind":"insert","rows":[
+                {"id":"middle","name":"B","artists":[],"albumId":"album","albumName":"Album","duration":120,"key":2,"order":2,"intent":"low"},
+                {"id":"tail","name":"C","artists":[],"albumId":"album","albumName":"Album","duration":120,"key":3,"order":3,"intent":"low"}]}}}""")
+            val first = h.target.presentation.miniPlayerState()
+            h.target.commitMiniSwipe(first.binding, previous = false, first.next?.key)
+            val pending = h.target.presentation.miniPlayerState()
+            assertEquals("middle", pending.track?.id)
+            assertTrue(h.target.presentation.view.queue.all { isPublishedQueueKey(it.key) })
+            assertTrue(pending.ready)
+            assertFalse(h.controller.next()) // The projection cannot address a second command yet.
+            assertNull(pending.next)
+            assertNull(pending.previous)
+            assertEquals(listOf("next"), h.commands)
+            h.frame("""{"type":"state","generation":1,"revision":3,"command":${h.lastCommand},
+                "delta":{"cursor":{"key":2,"occurrence":"visit-b","positionMs":0,"desiredPlaying":true}}}""")
+            val confirmed = h.target.presentation.miniPlayerState()
+            assertEquals("track", confirmed.previous?.id)
+            assertEquals("tail", confirmed.next?.id)
+            h.target.commitMiniSwipe(confirmed.binding, previous = false, confirmed.next?.key)
+            assertEquals(listOf("next", "next"), h.commands)
+        }
+    }
+
+    @Test fun pendingRestartChangesTheVisitButPendingSeekDoesNot() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            val initial = h.target.presentation.miniPlayerState()
+            assertEquals(initial.track, initial.previous)
+            h.target.previous()
+            val restarting = h.target.presentation.miniPlayerState()
+            assertEquals(initial.track, restarting.track)
+            assertNull(restarting.previous)
+            h.settleLastCommand()
+            assertEquals(initial, h.target.presentation.miniPlayerState())
+            h.target.seek(8.0)
+            assertEquals(initial.track, h.target.presentation.miniPlayerState().previous)
+        }
+    }
+
     @Test fun miniPlayerNeverNavigatesToAnUnpublishedAppendOrPlayNextEntry() = runTest {
         Harness(this).use { h ->
             h.remotePlaying()
@@ -406,6 +448,7 @@ class RoutingPlayerTest {
         val player = RoutingPlayer(native, target) { controllerRequest }
         private val envelopes get() = sent.map { Json.parseToJsonElement(it).jsonObject }
             .filter { it.getValue("type").jsonPrimitive.content == "command" }
+        val lastCommand get() = envelopes.last()
         private val actions get() = envelopes.map { it.getValue("action").jsonObject }
         val commands: List<String> get() = actions.map { it.getValue("type").jsonPrimitive.content }
         val seekPositionsMs: List<Long> get() = actions.filter { it.getValue("type").jsonPrimitive.content == "seek" }

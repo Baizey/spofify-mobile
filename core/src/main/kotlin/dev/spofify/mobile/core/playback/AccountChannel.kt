@@ -225,6 +225,7 @@ class AccountChannel(
     private fun boundOwner() = owner.deviceId?.takeIf { online && owner.generation >= witnessedGeneration && playable(it) }
     private fun isOwner() = !retainedLocal && boundOwner() == deviceId
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
+    private fun commandCursor() = if (nativeAhead() && isOwner()) nativeCursor else confirmed.cursor
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
         confirmed.copy(cursor = nativeCursor) else confirmed
 
@@ -319,7 +320,8 @@ class AccountChannel(
             offlineConfirmed = manual || connectionFailed, localDisplay = display,
             preparingDownload = (!online || retainedLocal) && display == null && visit != null && engine.preparing(visit),
             failureReportPending = isOwner() && nativeFact.isFailure() && nativeFact !== reportedFailure,
-            sharedPreviousPositionMs = previousPosition)
+            sharedPreviousPositionMs = previousPosition,
+            speculativeVisit = displayedCursor?.sameVisit(commandCursor()) == false)
         if (next != v) view.value = next
     }
 
@@ -1352,7 +1354,7 @@ class AccountChannel(
             if (context.kind != "playlist" || track == null || !canRevalidateManualOccurrence(context.id, track.entryId, track.id)) return false
         }
         if (desynced || pending.size >= MAX_PENDING) return false
-        val c = (nativeCursor.takeIf { isOwner() && nativeAhead() } ?: confirmed.cursor)
+        val c = commandCursor()
         var previousPosition: Long? = null
         val successor = if (action.kind in OCCURRENCE_ACTIONS) {
             val display = projection.project(displayBasis(), pending.values)
