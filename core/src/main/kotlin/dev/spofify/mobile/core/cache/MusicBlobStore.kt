@@ -2,6 +2,8 @@ package dev.spofify.mobile.core.cache
 
 import dev.spofify.mobile.core.offline.OfflineAttemptTrace
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage.*
+import dev.spofify.mobile.core.offline.OfflineException
+import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.offline.OfflineManifest
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import dev.spofify.mobile.core.offline.OfflineTrackAdmission
@@ -10,6 +12,7 @@ import dev.spofify.mobile.core.offline.OfflineBundleContent
 import dev.spofify.mobile.core.offline.OFFLINE_BUNDLE_BYTES
 import dev.spofify.mobile.core.offline.RetainedTrackContent
 import dev.spofify.mobile.core.offline.PlaylistFiles
+import dev.spofify.mobile.core.offline.offlineCooldownMs
 import dev.spofify.mobile.core.offline.trackKeys
 import dev.spofify.mobile.core.offline.syncPlaylistDirectory
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +33,9 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +43,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+
+class InsufficientMusicSpace : IOException("Insufficient space for music")
 
 @Serializable
 data class MusicOwner(val origin: String, val accountId: String)
@@ -70,10 +78,12 @@ data class MusicStorageUsage(
  * Only .playlist files publish playlist membership; download holds never authorize playback.
  */
 class MusicBlobStore internal constructor(private val dir: File, private val freeBytes: () -> Long,
-    private val unlink: (Path) -> Boolean, syncDirectory: (File) -> Unit) {
+    private val unlink: (Path) -> Boolean, private val cooldownClock: TimeSource = TimeSource.Monotonic, syncDirectory: (File) -> Unit) {
     internal constructor(dir: File, freeBytes: () -> Long, unlink: (Path) -> Boolean) :
-        this(dir, freeBytes, unlink, ::syncPlaylistDirectory)
+        this(dir, freeBytes, unlink, syncDirectory = ::syncPlaylistDirectory)
     constructor(dir: File, freeBytes: () -> Long = { dir.usableSpace }) : this(dir, freeBytes, Files::deleteIfExists)
+    constructor(dir: File, cooldownClock: TimeSource) :
+        this(dir, { dir.usableSpace }, Files::deleteIfExists, cooldownClock, ::syncPlaylistDirectory)
 
     @Serializable
     private data class Row(val key: SongKey, val title: String, val size: Long, val sha: String,
@@ -96,9 +106,12 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val playlists = PlaylistFiles(dir, syncDirectory)
     private class Ticket(val auto: Boolean) {
         @Volatile var cleared = false
-        val finished = CompletableDeferred<Unit>()
+        // A joined fill may take over after cancellation, but not during Retry-After.
+        val finished = CompletableDeferred<Exception?>()
     }
     private val pending = mutableMapOf<SongKey, Ticket>()
+    // Queued playlists can enter after a rejected ticket has already retired.
+    private val mediaCooldowns = mutableMapOf<SongKey, TimeMark>()
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
@@ -615,6 +628,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                         return
                     }
                 }
+                // A verified local hit above needs no admission. Otherwise respect the
+                // remaining server floor before taking a new ticket, across all fill owners.
+                mediaCooldowns[key]?.let { deadline ->
+                    val left = -deadline.elapsedNow()
+                    if (left.isPositive()) {
+                        val ms = left.inWholeMilliseconds
+                        throw OfflineException(OfflineFailure.BUSY, retryAfterMs = if (left > ms.milliseconds) ms + 1 else ms)
+                    }
+                    mediaCooldowns.remove(key)
+                }
                 pending[key].also {
                     if (it == null) pending[key] = ticket
                     else if (auto) {
@@ -636,16 +659,17 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             }
             trace?.step(MEDIA_JOIN)
             if (joined) throw IOException("Concurrent fill superseded")
-            existing.finished.await()
+            existing.finished.await()?.let { throw it }
             joined = true
         }
         var stage: File? = null
+        var cooldown: Exception? = null
         try {
             val admission = prepare()
             val media = admission.media
             trace?.step(MEDIA_SETUP)
             require(media.trackId == key.id && media.byteLength > 0)
-            if (media.byteLength > freeBytes() - RESERVE) throw IOException("Insufficient space for recording")
+            if (media.byteLength > freeBytes() - RESERVE) throw InsufficientMusicSpace()
             if (!live()) return
             var verified = false
             val tmp = File.createTempFile("fill", ".tmp", dir).also { stage = it }
@@ -665,7 +689,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                         firstWriteTrace?.step(MEDIA_WRITE_WAIT)
                         diskWrites.withLock {
                             firstWriteTrace?.step(MEDIA_WRITE)
-                            if (!live() || n > freeBytes() - RESERVE) throw IOException("Fill interrupted")
+                            if (!live()) throw IOException("Fill interrupted")
+                            if (n > freeBytes() - RESERVE) throw InsufficientMusicSpace()
                             out.write(buffer, 0, n)
                         }
                         firstWriteTrace?.step(MEDIA_BODY)
@@ -721,10 +746,19 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                 if (auto) try { trim(key.owner, cap, priority) } finally { refresh() }
                 else publishStage(entry)
             }
+        } catch (e: Exception) {
+            if (e.offlineCooldownMs() > 0) cooldown = e
+            throw e
         } finally {
             stage?.delete()
-            lock.withLock { pending.remove(key, ticket) }
-            ticket.finished.complete(Unit)
+            lock.withLock {
+                cooldown?.let {
+                    mediaCooldowns.entries.removeAll { (_, deadline) -> deadline.hasPassedNow() }
+                    mediaCooldowns[key] = cooldownClock.markNow() + it.offlineCooldownMs().milliseconds
+                }
+                pending.remove(key, ticket)
+            }
+            ticket.finished.complete(cooldown)
         }
     }
 

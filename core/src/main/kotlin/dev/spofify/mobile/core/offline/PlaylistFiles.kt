@@ -1,10 +1,10 @@
 package dev.spofify.mobile.core.offline
 
+import dev.spofify.mobile.core.cache.InsufficientMusicSpace
 import dev.spofify.mobile.core.cache.MusicOwner
 import dev.spofify.mobile.core.cache.SongKey
 import dev.spofify.mobile.core.personal.PersonalTrack
 import java.io.File
-import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption.READ
@@ -101,7 +101,7 @@ internal class PlaylistFiles(private val dir: File, private val forceDirectory: 
         val tmp = File.createTempFile("manifest", ".tmp", dir)
         try {
             val bytes = Json.encodeToString(doc).toByteArray()
-            if (bytes.size > available) throw IOException("Insufficient manifest space")
+            if (bytes.size > available) throw InsufficientMusicSpace()
             tmp.outputStream().use { it.write(bytes); it.fd.sync() }
             syncDirectory() // Make the verified .blob and synced .meta names durable first.
             if (!commit {

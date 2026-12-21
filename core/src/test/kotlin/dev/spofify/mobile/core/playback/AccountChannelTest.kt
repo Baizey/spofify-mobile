@@ -125,6 +125,76 @@ class AccountChannelTest {
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
     }
 
+    @Test fun previousUsesTheMeasuredPositionNotTheCommandCursorOrExtrapolatedDisplayClock() = runTest {
+        for (reported in listOf(3_000L, 3_001L, 12_000L)) {
+            val f = Fixture(this)
+            f.connect()
+            val cursor = first.copy(positionMs = if (reported == 3_000L) 12_000 else 3_000)
+            f.snapshot(AccountState(rows, cursor, "all", false), owner = "other",
+                observation = AccountObservation(first.key, first.occurrence, reported, f.clock.wallTimeMs(), "playing"))
+            advanceTimeBy(500); runCurrent()
+            assertTrue(f.view.snapshot!!.state.elapsed > 3.0)
+            val preview = f.view.previousTarget()
+            assertEquals(if (reported == 3_000L) rows.last() else rows.first(), preview)
+            assertTrue(f.channel.previous())
+            assertEquals("previous", f.socket.commands().single().action.kind)
+            assertEquals(preview, f.view.current)
+            assertNotEquals(first.occurrence, f.view.snapshot!!.state.occurrence?.eventId)
+            // An observation for the outgoing visit can arrive before the state echo.
+            f.socket.frame("type" to "observation", "generation" to 1L, "revision" to 1L,
+                "observation" to encode(AccountObservation(1, "first", cursor.positionMs, f.clock.wallTimeMs(), "playing")))
+            runCurrent()
+            assertEquals(preview, f.view.current)
+            f.channel.close()
+        }
+    }
+
+    @Test fun previousKeepsOnlyCompatibleMeasurementsUntilTheNextTransportIntent() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        val state = AccountState(rows, first, "all", false)
+        f.snapshot(state, owner = "other", observation = AccountObservation(1, "first", 8_000, WALL, "loading"))
+        fun report(position: Long, status: String, time: Long, visit: String = "first", revision: Long = 1) {
+            f.socket.frame("type" to "observation", "generation" to 1L, "revision" to revision,
+                "observation" to encode(AccountObservation(1, visit, position, WALL + time, status)))
+            runCurrent()
+        }
+        assertEquals(rows.last(), f.view.previousTarget())
+        report(3_000, "playing", 10)
+        assertEquals(rows.last(), f.view.previousTarget())
+        report(3_001, "buffering", 20)
+        assertEquals(rows.first(), f.view.previousTarget())
+        report(0, "paused", 15)
+        report(0, "stopped", 21, visit = "old")
+        report(0, "loading", 22)
+        report(0, "failed", 23)
+        assertEquals(rows.first(), f.view.previousTarget())
+        // Seeking to the very same cursor must still retire the old measurement.
+        assertTrue(f.channel.seek(0.0))
+        assertEquals(rows.last(), f.view.previousTarget())
+        f.delta(2, AccountDelta(cursor = first), f.socket.commands().single())
+        report(12_000, "playing", 24, revision = 1)
+        assertEquals(rows.last(), f.view.previousTarget())
+        report(12_000, "paused", 25, revision = 2)
+        assertEquals(rows.first(), f.view.previousTarget())
+        f.snapshot(state, owner = "other", generation = 2, revision = 2)
+        assertEquals(rows.last(), f.view.previousTarget())
+    }
+
+    @Test fun ownerPreviousPreviewFollowsTheSentDecoderMeasurementAcrossThreeSeconds() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot(cursor = AccountCursor(2, "second", 0, true))
+        for (position in listOf(3.0, 3.001)) {
+            f.audio.facts = f.audio.facts.copy(elapsed = position)
+            assertTrue(f.audio.observations.tryEmit(AudioObservation(f.audio.starts.single(), f.audio.facts)))
+            runCurrent()
+            assertEquals(if (position == 3.0) rows.first() else rows.last(), f.view.previousTarget())
+        }
+        assertTrue(f.channel.previous())
+        assertEquals(rows.last(), f.view.current)
+        assertNotEquals("second", f.view.snapshot!!.state.occurrence?.eventId)
+    }
+
     @Test fun deviceProjectionKeepsKindIndependentOfRenamesAndAcceptsLegacyRoster() = runTest {
         val f = Fixture(this)
         f.connect()

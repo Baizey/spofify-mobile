@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -110,8 +112,8 @@ class PlaylistMixTest {
         text(next).performClick()
         icon("Sort by: $next").assertIsDisplayed()
     }
-    private fun capture(name: String) {
-        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+    private fun capture(name: String, sheet: Boolean = false) {
+        val image = if (sheet) captureSettledWindow() else compose.onRoot().captureToImage().asAndroidBitmap()
         File(compose.activity.cacheDir, "playlist-mix-$name.png").outputStream().use {
             check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
@@ -170,8 +172,11 @@ class PlaylistMixTest {
             assertEquals(PlaylistSort.RECENT, PlaylistSortPreferences(context, account.copy(incarnation = 2)).read())
             assertEquals(PlaylistSort.NAME, PlaylistSortPreferences(context, account.copy(accountId = "b")).read())
             assertTrue(text("Focus").fetchSemanticsNode().boundsInRoot.top > text("After Hours").fetchSemanticsNode().boundsInRoot.bottom)
-            text("Rules").performClick()
+            text("All").assertDoesNotExist()
+            text("Saved").assertIsNotSelected()
+            text("Rules").assertIsNotSelected().performClick().assertIsSelected()
             text("After Hours").assertDoesNotExist()
+            capture("rules")
             icon("Filter playlists").performClick()
             icon("Filter playlists").performTextInput("week")
             icon("Filter playlists").performImeAction()
@@ -182,8 +187,12 @@ class PlaylistMixTest {
             text("Rules").assertIsSelected()
             icon("Filter playlists").assertTextContains("week")
             icon("Close filter").performClick()
-            text("Saved").performClick()
+            text("Saved").performClick().assertIsSelected()
+            text("Rules").assertIsNotSelected()
             text("No matches").assertIsDisplayed()
+            text("Saved").performClick().assertIsNotSelected()
+            text("After Hours").assertIsDisplayed()
+            icon("Sort by: Recently played").assertIsDisplayed()
             compose.runOnIdle { assertTrue(commands.isEmpty()) }
         } finally { compose.activity.deleteSharedPreferences(store) }
     }
@@ -219,6 +228,30 @@ class PlaylistMixTest {
         }
     }
 
+    @Test fun cancelLeavesTheLibraryUntouchedEvenWhenEditingBecomesUnavailable() {
+        render()
+        icon("New playlist or folder").performClick()
+        text("Manual playlist").performClick()
+        icon("Playlist name").performTextReplacement("Night drive")
+        text("Create").assertIsEnabled()
+        capture("new-playlist", sheet = true)
+        text("Cancel").performClick()
+        icon("Playlist name").assertDoesNotExist()
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Focus"))
+        icon("More actions for Focus").performClick()
+        text("Dissolve folder").performClick()
+        text("Dissolve").assertIsEnabled()
+        capture("dissolve", sheet = true)
+        compose.runOnIdle { source.replica.disconnected() }
+        text("Dissolve").assertIsNotEnabled().performTouchInput { click() }
+        text("Folder editing unavailable.").assertIsDisplayed()
+        text("Cancel").assertIsEnabled().performClick()
+        text("Dissolve").assertDoesNotExist()
+        text("Focus").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(commands.isEmpty()) }
+    }
+
     @Test fun folderActionsCreateTrimRenameAndDissolveWithoutDeletingChildren() {
         render(viewport = Modifier.wrapContentHeight().height(720.dp))
         icon("New playlist or folder").performClick()
@@ -251,6 +284,12 @@ class PlaylistMixTest {
     @Test fun keyboardAndAccessibilityLiftAimCancelAndPlaceWithoutAMoveSheet() {
         render(keyboard = true)
         sort("Name", "Custom order")
+        val rules = text("Rules").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        rules.requestFocus().performKeyInput { pressKey(Key.Enter) }
+        rules.assertIsFocused().assertIsSelected()
+        text("Edit order").assertDoesNotExist()
+        rules.performKeyInput { pressKey(Key.Enter) }
+        rules.assertIsFocused().assertIsNotSelected()
         text("Edit order").performClick()
         fun lift() = text("After Hours").requestFocus().assertIsFocused().performKeyInput { pressKey(Key.Spacebar) }
         lift()

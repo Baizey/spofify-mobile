@@ -1,6 +1,13 @@
 package dev.spofify.mobile.playback
 
+import dev.spofify.mobile.core.library.MusicItem
+import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.feature.library.canQueue
+import dev.spofify.mobile.feature.library.forRows
+import dev.spofify.mobile.feature.library.queueMusicItem
+import dev.spofify.mobile.feature.personal.HistoryTrackAccess
+import dev.spofify.mobile.feature.personal.queueHistoryTrack
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -189,6 +196,46 @@ class PlaybackLifetimeTest {
             assertTrue(h.audio.actual.isPlaying)
             assertEquals(12.0, h.audio.actual.elapsed, 0.0)
             assertTrue(h.controller.state.value.isPlaying)
+        }
+    }
+
+    @Test fun reconnectedBrowseAndHistoryCanPlayOnlineButOnlyAppendDownloadsToThePrivateQueue() = runTest {
+        Harness(this).use { h ->
+            h.start()
+            val playback = AppPlayback(h.controller) { true }
+            val saved = MusicItem(MusicKind.TRACK, "track", "Song", emptyList(), "album", "Album", "", 120_000, 1, true, 1, 1)
+            val remote = saved.copy(id = "other")
+            val ids = setOf(saved.id)
+            val history = HistoryTrackAccess(verifiedDownloads = ids)
+            assertTrue(playback.playTrack(PlaybackTrackReference(saved.id)))
+            runCurrent()
+            h.snapshot(local = false)
+            val player = playback.presentation.forRows()
+            assertTrue(player.onlineReady && player.isolatedOutput)
+            assertTrue(history.canPlay(remote.id, remote.hasAudio, player))
+            assertFalse(history.canQueue(remote.id, remote.hasAudio, player))
+            assertFalse(remote.canQueue(player, ids))
+            assertFalse(saved.canQueue(player, null))
+            assertTrue(saved.canQueue(player, ids))
+            assertTrue(history.canQueue(saved.id, saved.hasAudio, player))
+
+            val notices = mutableListOf<String?>()
+            queueMusicItem(remote, playback, ids, notices::add, next = true)
+            queueHistoryTrack(remote, playback, history, notices::add)
+            // An action can still be refused by a retired target after being offered.
+            val retired = AppPlayback(h.controller) { false }
+            queueMusicItem(saved, retired, ids, notices::add)
+            runCurrent()
+            assertEquals(List(3) { PLAYBACK_ACTION_UNAVAILABLE }, notices)
+            assertEquals(listOf(saved.id), h.controller.state.value.queue.map { it.id })
+            queueMusicItem(saved, playback, ids, notices::add, next = true)
+            runCurrent()
+            assertNull(notices.last())
+            assertEquals(listOf(saved.id, saved.id), h.controller.state.value.queue.map { it.id })
+            assertTrue(h.transport.sockets.single().commands().isEmpty())
+            assertTrue(playback.playTrack(PlaybackTrackReference(remote.id), preview = remote))
+            assertFalse(playback.presentation.view.isolatedOutput)
+            assertTrue(remote.canQueue(playback.presentation.forRows(), null))
         }
     }
 

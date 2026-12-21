@@ -44,52 +44,62 @@ import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.QuickAddPicker
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private val PlayerTouchTarget = Spacing.target
 private val BloomCardShape = RoundedCornerShape(16.dp)
 
-/** Only the visible identity and its swipe neighbours affect the mini-player layout. */
+/** Crossing the restart threshold may change the preview, but never retarget a gesture to another queue entry. */
+internal data class MiniSwipeBinding(
+    val context: PlaybackGestureContext, val position: Int?, val previousKey: Long?, val nextKey: Long?,
+)
+
+private fun PlayerPresentation.miniSwipeBinding() = MiniSwipeBinding(
+    gestureContext, queue?.position, view.previousTarget(atStart = true)?.key, view.nextTarget?.key,
+)
+
 internal data class MiniPlayerState(
-    val context: PlaybackGestureContext, val position: Int, val track: PlaybackTrack?,
-    val previous: PlaybackTrack?, val next: PlaybackTrack?, val ready: Boolean, val wantsPause: Boolean,
-    val cover: TrackCoverPreference.Installed,
+    val binding: MiniSwipeBinding, val track: PlaybackTrack?, val previous: PlaybackTrack?, val next: PlaybackTrack?,
+    val ready: Boolean, val wantsPause: Boolean, val cover: TrackCoverPreference.Installed,
 )
 
 internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
-    val queue = this.queue
-    val position = queue?.position ?: -1
-    return MiniPlayerState(gestureContext, position, queue?.current, queue?.queue?.getOrNull(position - 1),
-        queue?.queue?.getOrNull(position + 1), ready, wantsPause, playingCover)
+    val track = queue?.current
+    val privateQueue = view.offline || view.isolatedOutput
+    // Resume can recover a detached output. Next/Previous cannot, and a pending Add is not yet a destination.
+    val navigable = ready && !view.speculativeVisit && (view.localOutput || selectedOutput() != null) && track != null &&
+        (privateQueue || isPublishedQueueKey(track.key))
+    fun target(row: PlaybackTrack?) = row?.takeIf { navigable && (privateQueue || isPublishedQueueKey(it.key)) }
+    return MiniPlayerState(miniSwipeBinding(), track, target(view.previousTarget()), target(view.nextTarget),
+        ready, wantsPause, playingCover)
+}
+
+internal fun AppPlayback.commitMiniSwipe(binding: MiniSwipeBinding, previous: Boolean, shownKey: Long?) {
+    val latest = presentation.miniPlayerState()
+    if (shownKey == null || latest.binding != binding) return
+    if (previous) {
+        if (latest.previous?.key == shownKey) previousIfPreviewed(shownKey)
+    } else if (latest.next?.key == shownKey) next()
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
-    quickAdd: PlaylistQuickAdd? = null,
+    quickAdd: MiniPlaylistAdd? = null,
 ) {
     val playback = controller.observeState()
     val state = playback.project { it.miniPlayerState() }.value
-    val actionContext = state.context
     val track = state.track
     val ready = state.ready
-    val position = state.position
     val previous = state.previous
     val next = state.next
-    fun swipe(neighbour: PlaybackTrack?, step: Int): (() -> Unit)? {
-        if (!ready || neighbour == null) return null
-        return {
-            val latest = controller.presentation
-            if (latest.ready && latest.gestureContext == actionContext &&
-                latest.queue?.queue?.getOrNull(position + step)?.key == neighbour.key) {
-                if (step < 0) controller.previous() else controller.next()
-            }
-        }
-    }
-    val previousSwipe = swipe(previous, -1)
-    val nextSwipe = swipe(next, 1)
-    val binding = listOf(controller, actionContext, previous?.key, next?.key)
+    // A swipe owns its original queue binding, but the displayed target can become Restart during the drag.
+    val shownPrevious by rememberUpdatedState(previous?.key)
+    val previousSwipe = previous?.let { { controller.commitMiniSwipe(state.binding, previous = true, shownPrevious) } }
+    val nextSwipe = next?.let { { controller.commitMiniSwipe(state.binding, previous = false, it.key) } }
+    val binding = controller to state.binding
     var actions by remember(controller) { mutableStateOf(false) }
     LaunchedEffect(binding) { actions = false }
     val colors = MaterialTheme.colorScheme
@@ -106,7 +116,7 @@ internal fun MiniPlayer(
                 .bloomBackdrop(art, BloomSurface.MINI)
                 .drawWithContent {
                     drawContent()
-                    // Read clock samples in draw only, without recomposing the artwork, links or swipe targets.
+                    // Continuous progress is draw-only. The projected preview changes just at the restart boundary.
                     val frame = playback.value
                     val progress = frame.queue?.current?.let { miniPlayerProgress(frame.elapsed, frame.duration) }
                     if (progress != null) {
@@ -131,11 +141,20 @@ internal fun MiniPlayer(
                     modifier = Modifier.weight(1f), excludeEnd = 0.dp, slideOutOnCommit = true,
                     background = { offset, width ->
                         val neighbour = if (offset > 0) previous else next
-                        if (neighbour != null) Box(Modifier.matchParentSize().clearAndSetSemantics { }.graphicsLayer {
-                            translationX = if (offset > 0) -width + offset else width + offset
-                        }) {
-                            MiniIdentity(neighbour, loader, Modifier.fillMaxSize(), minimum, narrow,
-                                cover = TrackCoverPreference.Retained(state.cover.downloadOnly))
+                        if (neighbour != null && offset != 0f) {
+                            val preview = Modifier.matchParentSize().clearAndSetSemantics { }
+                            if (neighbour.key == track.key) {
+                                Box(preview, contentAlignment = if (offset > 0) Alignment.CenterStart else Alignment.CenterEnd) {
+                                    Box(Modifier.fillMaxWidth(abs(offset) / width), contentAlignment = Alignment.Center) {
+                                        SpofifyIcon(SpofifyGlyph.Repeat, null, Modifier.size(28.dp), tint = colors.onSurface)
+                                    }
+                                }
+                            } else Box(preview.graphicsLayer {
+                                translationX = if (offset > 0) -width + offset else width + offset
+                            }) {
+                                MiniIdentity(neighbour, loader, Modifier.fillMaxSize(), minimum, narrow,
+                                    cover = TrackCoverPreference.Retained(state.cover.downloadOnly))
+                            }
                         }
                     }) {
                     MiniIdentity(track, loader, Modifier.fillMaxWidth()
@@ -165,25 +184,49 @@ internal fun MiniPlayer(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(track.name)
             SheetAction("Next", SpofifyGlyph.Next, nextSwipe != null) { actions = false; nextSwipe?.invoke() }
-            SheetAction("Previous", SpofifyGlyph.Previous, previousSwipe != null) { actions = false; previousSwipe?.invoke() }
+            val restart = previous?.key == track.key
+            SheetAction(if (restart) "Restart" else "Previous", if (restart) SpofifyGlyph.Repeat else SpofifyGlyph.Previous,
+                previousSwipe != null) { actions = false; previousSwipe?.invoke() }
+        }
+    }
+}
+
+/** The picker outlives the dock (hidden for the IME), but never its account or screen. */
+internal class MiniPlaylistAdd(val quick: PlaylistQuickAdd) {
+    var selection by mutableStateOf<PlaybackTrack?>(null)
+    var sent by mutableStateOf<Receipt?>(null)
+
+    class Receipt(val song: PlaybackTrack, val playlist: PersonalPlaylistSummary) {
+        var status by mutableStateOf(AddStatus.PENDING)
+    }
+}
+
+@Composable
+internal fun MiniAddPicker(add: MiniPlaylistAdd, enabled: Boolean = true) {
+    key(add) {
+        add.selection?.let { song ->
+            QuickAddPicker(add.quick, song, enabled = enabled, onSent = { add.sent = MiniPlaylistAdd.Receipt(song, it) }) {
+                add.selection = null
+            }
+        }
+        add.sent?.let { receipt ->
+            LaunchedEffect(receipt) {
+                receipt.status = add.quick.receipt(receipt.playlist.id, receipt.song.id)
+                delay(2_000)
+                if (add.sent === receipt) add.sent = null
+            }
         }
     }
 }
 
 @Composable
-private fun MiniAddButton(quick: PlaylistQuickAdd, track: PlaybackTrack) {
-    var choosing by remember { mutableStateOf(false) }
-    var sent by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
-    val target = sent
-    var status by remember(target) { mutableStateOf(if (target == null) AddStatus.READY else AddStatus.PENDING) }
-    val online by quick.state.collectAsStateWithLifecycle().project { it.online }
-    if (target != null) LaunchedEffect(target) {
-        status = quick.receipt(target.id, track.id)
-        delay(2_000)
-        sent = null
-    }
+private fun MiniAddButton(add: MiniPlaylistAdd, track: PlaybackTrack) {
+    val receipt = add.sent?.takeIf { it.song.key == track.key && it.song.id == track.id }
+    val target = receipt?.playlist
+    val status = receipt?.status ?: AddStatus.READY
+    val online by add.quick.state.collectAsStateWithLifecycle().project { it.online }
     val colors = MaterialTheme.colorScheme
-    IconButton({ choosing = true }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
+    IconButton({ add.selection = track }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
         when (status) {
             AddStatus.PENDING -> CircularProgressIndicator(Modifier.size(18.dp).semantics {
                 contentDescription = "Adding ${track.name} to ${target?.name}"
@@ -194,7 +237,6 @@ private fun MiniAddButton(quick: PlaylistQuickAdd, track: PlaybackTrack) {
                 tint = if (online) colors.primary else colors.onSurfaceVariant)
         }
     }
-    if (choosing) QuickAddPicker(quick, track, onSent = { sent = it }) { choosing = false }
 }
 
 /** Install immediately before the miniplayer's own focusable click target. */
@@ -245,10 +287,12 @@ internal data class PlayerOutputState(
     val enabled: Boolean, val remote: Boolean, val playing: Boolean, val name: String?, val kind: PlaybackDeviceKind,
 )
 
+private fun PlayerPresentation.selectedOutput() = if (onlineReady && !view.isolatedOutput) view.devices.firstOrNull {
+    it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
+} else null
+
 internal fun PlayerPresentation.outputState(): PlayerOutputState {
-    val selected = if (onlineReady && !view.isolatedOutput) view.devices.firstOrNull {
-        it.deviceId == view.snapshot?.selectedDeviceId && it.available && it.canPlay
-    } else null
+    val selected = selectedOutput()
     val remote = isPlaying && selected != null && !view.localOutput
     val name = selected?.name ?: if (view.localOutput) "this phone" else null
     return PlayerOutputState(onlineReady, remote, isPlaying && name != null, name, selected?.kind ?: PlaybackDeviceKind.NEUTRAL)

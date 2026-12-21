@@ -80,13 +80,22 @@ check_device() {
     fi
 }
 
-# One binary-safe shell per batch. With pipefail, a missing frame or a broken
-# transport fails the batch; tar still saves available images for diagnostics.
+# Drain adb to a regular file before extracting. A truncated transfer can be
+# reread from the same cache, without rerunning instrumentation or combining
+# partial batches. Keep available frames for diagnostics on the final failure.
 pull_renders() {
-    local name
-    "$adb" -s "$serial" shell -T run-as dev.spofify.mobile tar -C cache -cf - "$@" \
-        | tar -C "$outputs" -xf - -- "$@" || return 1
-    for name in "$@"; do test -s "$outputs/$name" || return 1; done
+    local name attempt status archive="$state/renders.tar"
+    for attempt in 1 2; do
+        status=0
+        "$adb" -s "$serial" shell -T run-as dev.spofify.mobile tar -C cache -cf - "$@" > "$archive" || status=1
+        tar -C "$outputs" -xf "$archive" -- "$@" || status=1
+        if (( status == 0 )); then
+            for name in "$@"; do test -s "$outputs/$name" || return 1; done
+            return 0
+        fi
+        if (( attempt == 1 )); then echo 'Render transfer failed; reading the same captures once more' >&2; fi
+    done
+    return 1
 }
 
 # SwiftShader crashes on Horizon and wide lyric captures. Each parallel job
@@ -113,12 +122,14 @@ if [[ $suite != playback ]]; then
         | tee "$outputs/instrumentation.txt" || status=$?
     check_device
     renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
+        mini-previous.png mini-restart.png mini-wrap-previous.png mini-wrap-next.png
         search-stream-results.png search-stream-typing.png search-stream-empty.png search-stream-large.png
         settings-overview.png settings-playback.png settings-usage.png settings-tablet.png
-        playlist-credit-sheet.png track-credit-dropdown-large-text.png
+        playlist-credit-sheet.png track-credit-sheet-large-text.png history-song-sheet.png
         settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
         music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
         playlist-overview.png playlist-banner.png
+        playlist-mix-gallery.png playlist-mix-rules.png playlist-mix-new-playlist.png playlist-mix-dissolve.png
         library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
         playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
         settings-version-normal.png settings-version-large-text.png

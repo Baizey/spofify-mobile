@@ -43,6 +43,40 @@ class FullPlayerSelectionTest {
         assertNotEquals(initial, state(queue.copy(position = 1)))
     }
 
+    @Test fun miniPlayerUsesQueueEntriesNotRecordingIdsAndOnlyRecomposesAtTheRestartBoundary() {
+        val view = view()
+        val snapshot = requireNotNull(view.snapshot).copy(devices = listOf(PlaybackDevice("device", "Phone", true, true)))
+        val track = requireNotNull(snapshot.state.current)
+        val rows = (1L..3L).map { track.copy(key = it, order = it) }
+        fun state(position: Int, elapsed: Double, repeat: String = "off", queue: List<PlaybackTrack> = rows): MiniPlayerState {
+            val state = snapshot.state.copy(queue = queue, position = position, elapsed = elapsed, repeat = repeat,
+                occurrence = requireNotNull(snapshot.state.occurrence).copy(key = queue[position].key))
+            return PlayerPresentation(view.copy(snapshot = snapshot.copy(state = state))).miniPlayerState()
+        }
+        val early = state(1, 3.0, "one")
+        assertEquals(rows[0], early.previous)
+        assertEquals(rows[2], early.next)
+        assertEquals(early, state(1, 0.1, "one"))
+        val restart = state(1, 3.001, "one")
+        assertEquals(restart.track, restart.previous)
+        assertEquals(restart, state(1, 30.0, "one"))
+        assertEquals(early.binding, restart.binding)
+        assertEquals(rows.first(), state(0, 0.0).previous)
+        assertNull(state(2, 0.0, "one").next)
+        val wrapped = state(0, 3.0, "all")
+        assertEquals(rows.last(), wrapped.previous)
+        assertEquals(rows.first(), state(0, 3.001, "all").previous)
+        assertEquals(rows.first(), state(2, 20.0, "all").next)
+        assertNotEquals(wrapped.binding, state(0, 3.0, "off").binding)
+        assertNotEquals(wrapped.binding, state(0, 3.0, "all", rows.dropLast(1)).binding)
+        val only = state(0, 1.0, "all", rows.take(1))
+        assertEquals(only.track, only.previous)
+        assertEquals(only.track, only.next)
+        val empty = PlayerPresentation(PlaybackView()).miniPlayerState()
+        assertNull(empty.previous)
+        assertNull(empty.next)
+    }
+
     @Test fun clockSamplesAndTransportChangesLeaveTheSongAndContentSelectionAlone() {
         val view = view()
         val snapshot = requireNotNull(view.snapshot)

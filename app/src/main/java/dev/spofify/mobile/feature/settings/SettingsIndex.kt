@@ -4,11 +4,11 @@ import dev.spofify.mobile.core.cache.CacheOptions
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.playback.SeekbarStyle
 
-internal enum class SettingsSection(val title: String, val icon: SpofifyGlyph) {
+internal enum class SettingsSection(val title: String, val icon: SpofifyGlyph, val aliases: String = "") {
     ACCOUNT("Account", SpofifyGlyph.Artist),
     TOKENS("MCP tokens", SpofifyGlyph.Key),
     ABOUT("About", SpofifyGlyph.Info),
-    PLAYBACK("Playback", SpofifyGlyph.Headphones),
+    PLAYBACK("Customization", SpofifyGlyph.Headphones, "playback"),
     STORAGE("Music storage", SpofifyGlyph.Storage),
     CREDITS("Credits", SpofifyGlyph.Info),
     LICENSE("Font license", SpofifyGlyph.Info);
@@ -78,7 +78,7 @@ internal fun queryWords(query: String) = query.lowercase().trim().split(spaces).
 internal fun List<SettingsEntry>.matches(words: List<String>): List<SettingsEntry> {
     val phrase = words.joinToString(" ")
     return filter { entry ->
-        val searchable = "${entry.title} ${entry.section.title} ${entry.aliases} ${entry.value.orEmpty()}".lowercase()
+        val searchable = "${entry.title} ${entry.section.title} ${entry.section.aliases} ${entry.aliases} ${entry.value.orEmpty()}".lowercase()
         // A category search shouldn't bury the actual controls beneath six style samples.
         words.all { it in searchable } && (!entry.styleOption ||
             words.any { entry.title.contains(it, ignoreCase = true) })

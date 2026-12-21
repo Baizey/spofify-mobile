@@ -173,8 +173,24 @@ data class PlaybackView(
     val preparingDownload: Boolean = false,
     /** A local execution failed, but its canonical report is not yet queued for this binding. */
     val failureReportPending: Boolean = false,
+    /** Last compatible measurement or command position. Never extrapolate it from the display clock. */
+    private val sharedPreviousPositionMs: Long? = null,
+    /** A projected queue entry may be published before its new visit can receive commands. */
+    val speculativeVisit: Boolean = false,
 ) {
     val current: PlaybackTrack? get() = snapshot?.state?.current
+
+    /** Manual transport targets. Returning the current queue entry means restart, not a duplicate song. */
+    fun previousTarget(atStart: Boolean = false): PlaybackTrack? {
+        val state = snapshot?.state?.takeIf { it.current != null } ?: return null
+        val elapsed = if (atStart) 0.0 else sharedPreviousPositionMs?.seconds() ?: localDecodedElapsedSeconds ?: state.elapsed
+        return state.queue[LocalPlaybackQueue.predecessor(state, elapsed)]
+    }
+
+    val nextTarget: PlaybackTrack? get() = snapshot?.state?.let { state ->
+        LocalPlaybackQueue.successor(state, naturalEnd = false)?.let(state.queue::get)
+    }
+
     val queue: List<PlaybackTrack> get() = snapshot?.state?.queue.orEmpty()
     val desiredPlaying: Boolean get() = snapshot?.state?.desiredPlaying == true
     /** Loading is cancellable, but a detached remote output can only be resumed. */

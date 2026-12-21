@@ -15,9 +15,17 @@ import dev.spofify.mobile.core.playback.AudioFacts
 import dev.spofify.mobile.core.playback.PlaybackConnectionState
 import dev.spofify.mobile.core.playback.PlaybackView
 import java.io.File
+import kotlin.time.AbstractLongTimeSource
+import kotlin.time.DurationUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
+
+/** Server cooldowns elapse during deep sleep, just like the prefetch owner's clock. */
+internal fun openMusicBlobStore(dir: File, elapsedMs: () -> Long = SystemClock::elapsedRealtime) =
+    MusicBlobStore(dir, object : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+        override fun read() = elapsedMs()
+    })
 
 /** App lifetime, shared even when the same account authenticates again before an old reader closes. */
 internal class MusicStorage(app: Application, private val scope: CoroutineScope) {
@@ -28,7 +36,7 @@ internal class MusicStorage(app: Application, private val scope: CoroutineScope)
         val diagnostics = playlistDownloadDiagnostics
         val start = diagnostics?.let { SystemClock.elapsedRealtime() }
         diagnostics?.event(OfflineDiagnosticEvent.CACHE_RECOVERY_START)
-        ready.value = try { MusicBlobStore(File(app.noBackupFilesDir, "music-blobs-v2")) }
+        ready.value = try { openMusicBlobStore(File(app.noBackupFilesDir, "music-blobs-v2")) }
         catch (e: Exception) {
             diagnostics?.event(OfflineDiagnosticEvent.CACHE_RECOVERY_UNAVAILABLE,
                 elapsedMs = start?.let { SystemClock.elapsedRealtime() - it }, error = e)

@@ -7,7 +7,7 @@ internal enum class PlaylistSort(val label: String) {
     NAME("Name"), RECENT("Recently played"), CUSTOM("Custom order"),
 }
 
-internal enum class PlaylistFilter(val label: String) { ALL("All"), SAVED("Saved"), RULES("Rules") }
+internal enum class PlaylistFilter { ALL, SAVED, RULES }
 
 internal data class PlaylistNode(
     val key: String,

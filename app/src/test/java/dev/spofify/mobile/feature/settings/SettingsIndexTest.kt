@@ -30,7 +30,11 @@ class SettingsIndexTest {
             assertEquals(SettingsSection.PLAYBACK, match.section)
             assertEquals(style.label, match.target)
         }
-        assertEquals(listOf("Playback", "Seekbar style", "Crossfade"), search("playback").map { it.title })
+        val customization = search("customization")
+        assertEquals(listOf("Customization", "Seekbar style", "Crossfade"), customization.map { it.title })
+        assertEquals(customization, search("Playback"))
+        assertEquals(Setting.CROSSFADE.label, search("playback fade").single().target)
+        assertEquals("Sparse peaks", search("playback sparse").single().target)
         assertEquals("Threaded ribbon", search("waveform threaded").single().target)
         assertEquals(SettingsSection.LICENSE, search("ofl").single().section)
     }

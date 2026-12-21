@@ -76,7 +76,7 @@ revoke it and create another.
   the same account, or transfer playback with **Playback devices**.
 - The player uses saved artwork, waveforms and lyrics first. While online, it fills gaps
   and looks for timed lyrics when only plain text is saved. Local playback
-  supports Android media controls and **Settings → Playback → Crossfade**.
+  supports Android media controls and **Settings → Customization → Crossfade**.
 
 ### Offline listening
 

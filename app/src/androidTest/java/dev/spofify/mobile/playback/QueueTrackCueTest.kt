@@ -2,6 +2,7 @@ package dev.spofify.mobile.playback
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -23,6 +24,7 @@ class QueueTrackCueTest {
         val playback = compose.runBeforeContent { OfflineHistoryPlayback(setOf("Repeated song", "Other song")) }
         val controller = playback.playback
         val order = listOf("Repeated song", "Repeated song", "Other song", "Repeated song")
+        val verified = mutableStateOf<Set<String>?>(null)
         val loader = ImageLoader.Builder(compose.activity).build()
         try {
             compose.runBeforeContent {
@@ -33,7 +35,7 @@ class QueueTrackCueTest {
                 SpofifyTheme {
                     val current = controller.observeState().project { it.currentTrackCue }.value
                     CompositionLocalProvider(LocalCurrentTrackCue provides current) {
-                        QueueSheet(controller, loader, {}, {})
+                        QueueSheet(controller, loader, {}, verified.value) {}
                     }
                 }
             }
@@ -50,6 +52,7 @@ class QueueTrackCueTest {
             val original = keys()
             val menus = compose.onAllNodesWithContentDescription("More actions for Repeated song")
             menus[1].performClick()
+            compose.onNodeWithText("Add to queue").assertIsNotEnabled()
             compose.onNodeWithText("Play next").performClick()
             assertEquals(listOf(original[0], original[3], original[1], original[2]), keys())
             menus[0].performClick()
@@ -63,6 +66,19 @@ class QueueTrackCueTest {
             compose.onNode(hasText("Other song") and hasClickAction()).performClick()
             compose.onAllNodes(duplicate).assertCountEquals(0)
             compose.onNodeWithText("Repeated song").assertIsDisplayed()
+            val beforeAdd = keys()
+            menus[0].performClick()
+            compose.runOnIdle { verified.value = setOf("Other song") }
+            compose.onNodeWithText("Add to queue").assertIsNotEnabled()
+            compose.runOnIdle { verified.value = order.toSet() }
+            compose.onNodeWithText("Add to queue").assertIsEnabled().performClick()
+            val afterAdd = keys()
+            assertEquals(beforeAdd, afterAdd.dropLast(1))
+            assertFalse(afterAdd.last() in beforeAdd)
+            compose.runOnIdle {
+                assertEquals("Repeated song", controller.presentation.queue!!.queue.last().id)
+                assertEquals("Other song", controller.presentation.queue!!.current!!.id)
+            }
         } finally {
             compose.runOnIdle { playback.close(); loader.shutdown() }
         }

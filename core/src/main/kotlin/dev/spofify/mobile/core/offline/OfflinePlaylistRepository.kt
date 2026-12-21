@@ -33,7 +33,7 @@ class OfflinePlaylistRepository(
 
     suspend fun refresh(id: String, cap: Int, onProgress: (OfflinePlaylistProgress) -> Unit = {},
         trace: OfflineAttemptTrace? = null, commit: (() -> Unit) -> Boolean = { it(); true },
-        current: () -> Boolean): OfflineManifest = withContext(Dispatchers.IO) {
+        current: () -> Boolean): OfflineManifest = withContext(Dispatchers.IO + PlaylistRefresh()) {
         val ref = OfflineCollectionRef(OfflineCollectionKind.PLAYLIST, id)
         require(cap in CacheOptions.caps && OfflineParser.validReference(ref))
         val job = currentCoroutineContext().job
@@ -118,7 +118,7 @@ class OfflinePlaylistRepository(
         val waitMs = 250L
         checkCurrent()
         try { return read() } catch (e: OfflineException) {
-            if (e.isBackpressure || e.failure !in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT)) throw e
+            if (e.isBackpressure || !e.isTransientRead) throw e
             trace?.metadataRetry(e, waitMs)
         }
         delay(waitMs)

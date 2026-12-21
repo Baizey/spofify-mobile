@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -21,6 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -55,9 +57,30 @@ fun SheetHeading(title: String, modifier: Modifier = Modifier, color: Color = Co
 }
 
 @Composable
+internal fun SheetFormActions(
+    label: String, enabled: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier,
+    destructive: Boolean = false, onConfirm: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onDismiss, Modifier.weight(1f).heightIn(min = 52.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurface)) { Text("Cancel") }
+        Button(onConfirm, Modifier.weight(1f).heightIn(min = 52.dp), enabled = enabled, shape = SpofifySurfaces.control,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            colors = if (destructive) ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
+                else ButtonDefaults.buttonColors()) {
+            Text(label, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
 fun SheetAction(label: String, glyph: SpofifyGlyph, enabled: Boolean = true, onClick: () -> Unit) {
+    val color = if (glyph == SpofifyGlyph.Trash) MaterialTheme.colorScheme.error else LocalContentColor.current
     Column {
-        SheetActionContent(label, glyph, enabled, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick))
+        CompositionLocalProvider(LocalContentColor provides color) {
+            SheetActionContent(label, glyph, enabled, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick))
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

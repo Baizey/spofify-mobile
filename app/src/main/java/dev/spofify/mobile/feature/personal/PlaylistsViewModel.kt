@@ -112,7 +112,11 @@ internal class PlaylistsViewModel(private val source: LivePersonal, private val 
         source.command(PersonalIntent("createPlaylist", name = name, description = description))
 
     fun add(trackId: String, summary: PersonalPlaylistSummary) {
-        if (summary.capabilities.addTracks && source.command(PersonalIntent("addEntry", playlistId = summary.id, trackId = trackId))) {
+        val live = source.replica.view.value
+        val target = live.playlists.firstOrNull { it.id == summary.id } ?: return
+        if (!live.connected || !summary.capabilities.addTracks || target.kind != PersonalPlaylistKind.MANUAL ||
+            !target.capabilities.addTracks) return
+        if (source.command(PersonalIntent("addEntry", playlistId = summary.id, trackId = trackId))) {
             mutable.value = mutable.value.copy(addSent = mutable.value.addSent + 1)
         }
     }

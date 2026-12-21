@@ -62,7 +62,7 @@ internal fun PlaylistCollectionSheet(
             }
             if (state.rows.isNotEmpty() || summary?.trackCount?.let { it > 0 } == true) {
                 item("play") { SheetAction("Play now", SpofifyGlyph.Play, playable, onPlay) }
-                item("queue") { SheetAction("Queue", SpofifyGlyph.Queue, playable, onQueue) }
+                item("queue") { SheetAction("Add to queue", SpofifyGlyph.Queue, playable, onQueue) }
             }
             if (summary != null) {
                 item("library") { SheetGroup("Library") }

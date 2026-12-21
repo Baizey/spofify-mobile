@@ -13,7 +13,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.spofify.mobile.core.personal.TokenPermission
 import dev.spofify.mobile.core.personal.validTokenName
+import dev.spofify.mobile.designsystem.SheetFormActions
 import dev.spofify.mobile.designsystem.SheetHeading
+import dev.spofify.mobile.designsystem.Spacing
 import dev.spofify.mobile.designsystem.SpofifySheet
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import java.time.Instant
@@ -47,7 +49,7 @@ internal fun CreateTokenSheet(dismiss: () -> Unit, create: (String, Set<TokenPer
     val valid = validTokenName(name)
     SpofifySheet(dismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+            .padding(start = Spacing.page, end = Spacing.page, bottom = 22.dp)) {
             SheetHeading("Create token")
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Name") }, shape = SpofifySurfaces.control, isError = name.isNotEmpty() && !valid)
@@ -85,17 +87,11 @@ internal fun CreateTokenSheet(dismiss: () -> Unit, create: (String, Set<TokenPer
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(dismiss, Modifier.weight(1f).heightIn(min = 52.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancel") }
-                Button({
-                    val now = ZonedDateTime.now()
-                    val expiry = lifetime.expiry(now, custom)
-                    if (expiry != null && expiry <= now.toEpochSecond()) picking = true
-                    else create(name.trim(), permissions, expiry)
-                }, Modifier.weight(1f).heightIn(min = 52.dp), enabled = valid && permissions.isNotEmpty(),
-                    shape = SpofifySurfaces.control) { Text("Create") }
+            SheetFormActions("Create", valid && permissions.isNotEmpty(), dismiss, Modifier.padding(top = 20.dp)) {
+                val now = ZonedDateTime.now()
+                val expiry = lifetime.expiry(now, custom)
+                if (expiry != null && expiry <= now.toEpochSecond()) picking = true
+                else create(name.trim(), permissions, expiry)
             }
         }
     }

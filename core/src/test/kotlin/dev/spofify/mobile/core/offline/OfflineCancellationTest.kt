@@ -4,10 +4,14 @@ import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.AudioStream
 import dev.spofify.mobile.core.http.FeatureResponse
 import dev.spofify.mobile.core.http.FeatureTransport
+import dev.spofify.mobile.core.http.OkHttpAuthApi
 import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.playback.PlaybackConnection
 import java.io.IOException
+import java.net.Proxy
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -65,6 +69,23 @@ class OfflineCancellationTest {
             assertTrue(observed.await() is CancellationException)
             pending.join()
             assertTrue(f.sessions.isCurrent(f.identity))
+            assertEquals(1, f.transport.reads.get())
+        }
+    }
+
+    @Test fun metadataPreservesTlsRejectionAndRecoverableRouteLossThroughTheHttpClassifier() = runTest {
+        for (failure in listOf(SSLHandshakeException("fixture"), UnknownHostException("fixture"))) {
+            val f = fixture()
+            // Inject at OkHttp's first network boundary. No DNS, sockets or actual credentials.
+            val http = OkHttpAuthApi(f.transport.origin, OkHttpAuthApi.defaultClient().newBuilder()
+                .proxy(Proxy.NO_PROXY).dns { throw failure }.build())
+            f.transport.exchange = {
+                http.get(listOf("api", "me", "offline", "v1", "tracks", "one", "media"), emptyList(),
+                    "spofify_session=fixture-cookie; Path=/; HttpOnly", false) { _, _ -> }
+            }
+            val error = runCatching { f.client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.UNAVAILABLE, error.failure)
+            assertEquals(failure is UnknownHostException, error.isTransientRead)
             assertEquals(1, f.transport.reads.get())
         }
     }

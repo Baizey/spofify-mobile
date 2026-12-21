@@ -27,13 +27,16 @@ class OfflineClientTest {
         override fun write(value: StoredSession?) { this.value = value }
     }
 
-    private suspend fun fixture(block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
+    private suspend fun fixture(protocol: Protocol? = null, block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
         loopbackServer().use { server ->
+            if (protocol != null) server.protocols = listOf(protocol)
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")
             val cookie = "spofify_session=fixture-token; Path=/; HttpOnly; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
-            val transport = OkHttpAuthApi.defaultClient()
+            val transport = OkHttpAuthApi.defaultClient().newBuilder().apply {
+                if (protocol != null) protocols(listOf(protocol))
+            }.build()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val sessions = SessionRepository(Sessions(StoredSession(origin.value, cookie, summary)), object : LoginStore {
                 override fun read(): RememberedLogin? = null
@@ -140,6 +143,72 @@ class OfflineClientTest {
             assertEquals(listOf("api", "me", "offline", "v1", "tracks", id, "media"), request.requestUrl!!.pathSegments)
             assertNull(request.requestUrl!!.query)
             assertEquals(4, server.requestCount) // auth, two manifests, descriptor; NO audio download
+        }
+    }
+
+    @Test fun interruptedChunkedMetadataIsRecoverableButMalformedDataAndDenialAreNot() = runBlocking {
+        fixture(Protocol.HTTP_1_1) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            val body = OfflineTestData.media()
+            server.enqueue(json("").setChunkedBody(body, 4096).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val interrupted = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.UNAVAILABLE, interrupted.failure)
+            assertTrue(interrupted.isTransientRead)
+            server.enqueue(json(body))
+            assertEquals("one", client.prepareMedia("one").trackId)
+            for ((response, expected) in listOf(json("{") to OfflineFailure.INVALID_RESPONSE, json("{}", 403) to OfflineFailure.FORBIDDEN)) {
+                server.enqueue(response)
+                val failure = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+                assertEquals(expected, failure.failure)
+                assertFalse(failure.isTransientRead)
+            }
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun fullyDeliveredMalformedGzipIsNotAnInterruptedMetadataRead() = bothProtocols { protocol ->
+        fixture(protocol) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            // A bad gzip magic number and an incomplete gzip header fail in different ways.
+            for (body in listOf("not a gzip payload", "x")) {
+                server.enqueue(json(body).setHeader("Content-Encoding", "gzip"))
+                val error = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+                assertEquals(OfflineFailure.INVALID_RESPONSE, error.failure)
+                assertFalse("$protocol decoder failure must not trigger reconciliation", error.isTransientRead)
+            }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun interruptedGzipOnTheWireRemainsRecoverable() = runBlocking {
+        fixture(Protocol.HTTP_1_1) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            fun compressed() = json("").setHeader("Content-Encoding", "gzip").setBody(okio.Buffer().apply {
+                java.util.zip.GZIPOutputStream(outputStream()).use { it.write(OfflineTestData.media().toByteArray()) }
+            })
+            server.enqueue(compressed().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val interrupted = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertTrue(interrupted.isTransientRead)
+            server.enqueue(compressed())
+            assertEquals("one", client.prepareMedia("one").trackId)
+        }
+    }
+
+    @Test fun peerResetOfAnOfflineHttp2StreamIsRecoverable() = runBlocking {
+        fixture(Protocol.H2_PRIOR_KNOWLEDGE) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            server.enqueue(json("{"))
+            fails(OfflineFailure.INVALID_RESPONSE) { client.prepareMedia("one") }
+            server.enqueue(json("{}", 403))
+            fails(OfflineFailure.FORBIDDEN) { client.prepareMedia("one") }
+            // Also reset any fresh route OkHttp tries after losing the pooled connection.
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun peek() = MockResponse().setSocketPolicy(SocketPolicy.RESET_STREAM_AT_START).setHttp2ErrorCode(8) // CANCEL
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = peek()
+            }
+            val interrupted = runCatching { withTimeout(3_000) { client.prepareMedia("one") } }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.UNAVAILABLE, interrupted.failure)
+            assertTrue(interrupted.isTransientRead)
         }
     }
 
@@ -341,6 +410,48 @@ class OfflineClientTest {
                 assertTrue(failure is AuthFailure && failure.kind == AuthFailure.Kind.UNAVAILABLE)
                 assertEquals(i + 2, server.requestCount) // Session plus one call per rejection.
             }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun playlistServerCooldownSurvivesActualManifestAndAudioTransportsWithoutImmediateReplay() = runTest {
+        fixture { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val start = currentTime
+            withContext(PlaylistRefresh()) {
+                server.enqueue(busy("EVALUATION_BUSY", "90"))
+                val manifest = runCatching { client.manifest(OfflineTestData.playlist) }.exceptionOrNull() as OfflineException
+                assertEquals(429, manifest.status); assertEquals(90_000L, manifest.retryAfterMs)
+                server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "45"))
+                val audio = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull() as OfflineException
+                assertEquals(503, audio.status); assertEquals(45_000L, audio.retryAfterMs)
+            }
+            assertEquals(3, server.requestCount)
+            assertEquals(start, currentTime)
+        }
+    }
+
+    @Test fun versionedAudioDistinguishesTemporaryRejectionsFromMissingOrMalformedAudio() = runBlocking {
+        fixture { server, sessions, identity ->
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val responses = listOf(408, 500, 502, 503, 504, 409, 403, 404, 410, 200)
+            for ((i, status) in responses.withIndex()) {
+                server.enqueue(MockResponse().setResponseCode(status).apply {
+                    if (status == 500 || status == 403) setHeader("Retry-After", "900")
+                    if (status == 200) setHeader("Connection", "close") // Fresh socket for the disconnect below.
+                })
+                val result = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull()
+                assertTrue("status=$status", result is AuthFailure)
+                val error = result as AuthFailure
+                assertEquals("status=$status", status in setOf(408, 500, 502, 503, 504, 409), error.transient)
+                if (status == 500) assertEquals(900_000L, error.retryAfterMs)
+                assertEquals(i + 2, server.requestCount)
+            }
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            val interrupted = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull()
+            assertTrue(interrupted is AuthFailure && interrupted.transient)
+            assertEquals(responses.size + 2, server.requestCount)
         }
     }
 

@@ -31,7 +31,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
-import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.CivilClockEffect
 import dev.spofify.mobile.designsystem.ListRowDivider
 import dev.spofify.mobile.designsystem.LocalActionNotice
@@ -45,7 +44,6 @@ import dev.spofify.mobile.feature.library.observeRows
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.HistoryTab
 import dev.spofify.mobile.playback.LivePersonal
-import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -64,21 +62,15 @@ internal fun RecentScreen(
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: RecentViewModel = viewModel(owner, key = "recent-${System.identityHashCode(api)}",
         factory = viewModelFactory { initializer { RecentViewModel(api) } })
-    val state by model.state.collectAsStateWithLifecycle()
+    val state by key(model) { model.state.collectAsStateWithLifecycle() }
     val player = playback?.observeRows()
-    var menu by remember(model, state.items) { mutableStateOf<PersonalHistoryEntry?>(null) }
+    var menu by remember(model) { mutableStateOf<PersonalHistoryEntry?>(null) }
     val notice = LocalActionNotice.current
     val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
     val play: (PersonalHistoryEntry) -> Unit = { entry ->
         playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
             notice = notice, access = access, shownPlayer = player)
-    }
-    fun queue(entry: PersonalHistoryEntry, next: Boolean = false) {
-        if (access.canPlay(entry.track.id, entry.track.hasAudio, playback?.presentation?.forRows())) {
-            notice(if (playback?.queueTrack(PlaybackTrackReference(entry.track.id), next = next, preview = entry.track.musicItem()) == true) null
-                else PLAYBACK_ACTION_UNAVAILABLE)
-        }
     }
     LifecycleResumeEffect(model) {
         val watch = model.watch()
@@ -111,8 +103,9 @@ internal fun RecentScreen(
             }
             if (rows.isNotEmpty()) RecentList(rows, today, list) { row ->
                 val entry = row.entry
-                MusicRow(entry.track.musicItem(), loader, onNavigate = onNavigate, onOpen = { play(entry) }, onMore = { menu = entry },
-                    onQueue = if (access.canPlay(entry.track.id, entry.track.hasAudio, player)) ({ queue(entry) }) else null,
+                val item = entry.track.musicItem()
+                MusicRow(item, loader, onNavigate = onNavigate, onOpen = { play(entry) }, onMore = { menu = entry },
+                    onQueue = if (access.canQueue(item.id, item.hasAudio, player)) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
                     gestureBinding = playback to personalGestureBinding(entry, null, player),
                     cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
                     availability = row.time, stackAvailability = largeText,
@@ -120,10 +113,10 @@ internal fun RecentScreen(
             }
         }
     }
-    menu?.let { entry ->
-        PersonalSongActions(api, entry.track, loader, access.canPlay(entry.track.id, entry.track.hasAudio, player),
-            metadataMissing = entry.metadataMissing, onPlay = { play(entry) }, onQueue = { queue(entry) },
-            onNavigate = onNavigate, onDismiss = { menu = null }, onPlayNext = { queue(entry, next = true) })
+    menu?.let { selected ->
+        val current = state.items?.firstOrNull { it.track.id == selected.track.id }
+        HistorySongActions(api, selected.track.musicItem(), current?.track?.musicItem(),
+            current?.metadataMissing ?: selected.metadataMissing, trackIds, loader, playback, access, onNavigate) { menu = null }
     }
 }
 

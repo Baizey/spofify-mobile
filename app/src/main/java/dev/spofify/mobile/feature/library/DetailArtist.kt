@@ -23,6 +23,8 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.feature.personal.HistoryTrackAccess
 import dev.spofify.mobile.feature.personal.RankedMusicRow
+import dev.spofify.mobile.feature.personal.RankedSongActions
+import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.AccountMusic
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.CalendarHistoryView
@@ -35,7 +37,8 @@ internal fun artistRanking(artistId: String, music: AccountMusic): CalendarHisto
     val history = music.personal.calendarHistory
     val selection = remember { MutableStateFlow(TopSelection(artistId = artistId)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val view by remember { history.view(selection) }.collectAsStateWithLifecycle(history.snapshot(selection.value))
+    val initial = remember { history.snapshot(selection.value) }
+    val view by remember { history.view(selection) }.collectAsStateWithLifecycle(initial)
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { history.watch(selection) }
     }
@@ -46,20 +49,22 @@ internal fun artistRanking(artistId: String, music: AccountMusic): CalendarHisto
 internal fun ArtistVista(
     state: DetailState, ranking: CalendarHistoryView?, access: HistoryTrackAccess,
     loader: ImageLoader, playback: AppPlayback?, onNavigate: NavigateMusic, onOpen: (MusicItem) -> Unit,
-    onToggleRank: () -> Unit, onPlay: () -> Unit, onMore: () -> Unit, loadState: @Composable () -> Unit,
+    personal: LivePersonal?, onToggleRank: () -> Unit, onPlay: () -> Unit, onMore: () -> Unit, loadState: @Composable () -> Unit,
 ) {
     val artist = requireNotNull(state.item)
+    var song by remember(personal, artist.id, state.rankMode) { mutableStateOf<MusicItem?>(null) }
     CollectionVista(state, loader, playback, onNavigate, onPlay, onMore) { grid, width ->
         ArtistDiscographyGrid(artist.id, state.rows, loader, onOpen, grid, width,
             topTracks = {
                 DetailTopTracks(state.rankMode, onToggleRank)
                 if (state.rankMode == DetailRankMode.PERSONAL && ranking != null) {
-                    ArtistPlays(ranking, access, loader, onNavigate, playback)
+                    ArtistPlays(ranking, access, loader, onNavigate, playback) { song = it }
                 } else RankStatus(if (access.workOffline) "Rankings unavailable offline" else DETAIL_RANKINGS_UNAVAILABLE)
             },
             loadState = loadState,
         )
     }
+    song?.let { RankedSongActions(personal, it, ranking?.result, loader, playback, access, onNavigate) { song = null } }
 }
 
 @Composable
@@ -100,7 +105,7 @@ private fun DetailTopTracks(mode: DetailRankMode, onToggle: () -> Unit) {
 @Composable
 private fun ArtistPlays(
     view: CalendarHistoryView, access: HistoryTrackAccess, loader: ImageLoader,
-    onNavigate: NavigateMusic, playback: AppPlayback?,
+    onNavigate: NavigateMusic, playback: AppPlayback?, onMore: (MusicItem) -> Unit,
 ) {
     when (view.status) {
         TopStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -115,7 +120,7 @@ private fun ArtistPlays(
     val largeText = LocalDensity.current.fontScale > 1.3f
     result.items.forEach { row ->
         key(row.id) {
-            RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player, largeText, notice = notice)
+            RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player, largeText, notice = notice, onMore = onMore)
         }
     }
 }

@@ -59,9 +59,24 @@ internal class OkHttpAuthApi(
 
     // Ordinary GET connection recovery is safe; HTTP status responses are never replayed.
     private enum class UnavailableBodyPolicy { DISCARD, BOUNDED_JSON }
+    // Only the raw exchange reports failures here. Transparent gzip decoding can
+    // throw IOException (even EOFException) after a perfectly complete response.
+    private class OfflineRead : EventListener() {
+        private var multiplexed = false
+        var wireFailure: IOException? = null
+            private set
+
+        override fun connectionAcquired(call: Call, connection: Connection) {
+            multiplexed = connection.protocol() in setOf(Protocol.HTTP_2, Protocol.H2_PRIOR_KNOWLEDGE)
+        }
+        override fun requestFailed(call: Call, ioe: IOException) { wireFailure = ioe }
+        override fun responseFailed(call: Call, ioe: IOException) { wireFailure = ioe }
+        fun streamFailed(error: IOException) = multiplexed && wireFailure === error
+    }
     internal class ReadStatus(val response: FeatureResponse) : ProtocolException("Read status received")
     private val readClient = client.newBuilder()
         .retryOnConnectionFailure(true)
+        .eventListenerFactory { call -> call.request().tag(OfflineRead::class.java) ?: client.eventListenerFactory.create(call) }
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
             if (response.code in NO_FOLLOW_UP) {
@@ -112,9 +127,11 @@ internal class OkHttpAuthApi(
         onHeaders: (Int, String?) -> Unit,
     ): FeatureResponse {
         val policy = if (preserveUnavailableBody) UnavailableBodyPolicy.BOUNDED_JSON else UnavailableBodyPolicy.DISCARD
+        val offline = segments.take(4) == listOf("api", "me", "offline", "v1")
         val request = featureRequest(segments, query, cookie, artwork)
+            .tag(OfflineRead::class.java, if (offline) OfflineRead() else null)
             .tag(UnavailableBodyPolicy::class.java, policy).get().build()
-        val bundle = segments.size == 7 && segments.take(5) == listOf("api", "me", "offline", "v1", "tracks") && segments.last() == "bundle"
+        val bundle = offline && segments.size == 7 && segments[4] == "tracks" && segments.last() == "bundle"
         return try {
             execute(request, readClient) { featureResponse(it, artwork, onHeaders, bundle) }
         } catch (status: ReadStatus) {
@@ -296,8 +313,9 @@ internal class OkHttpAuthApi(
         consume: (Response) -> T,
     ): T {
         check(origin.contains(request.url))
+        val offline = request.tag(OfflineRead::class.java)
+        val recoverRoute = transport === sessionClient || offline != null
         val call = transport.newCall(request)
-        val sessionProbe = transport === sessionClient
         calls.add(call)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -306,7 +324,7 @@ internal class OkHttpAuthApi(
                     calls.remove(call)
                     if (continuation.isActive) continuation.resumeWithException(
                         if (e is ReadStatus || e is AuthFailure) e
-                        else transportFailure(e, cancelled = call.isCanceled(), sessionProbe = sessionProbe),
+                        else transportFailure(e, call.isCanceled(), recoverRoute, streamFailed = offline?.streamFailed(e) == true),
                     )
                 }
                 override fun onResponse(call: Call, response: Response) {
@@ -321,12 +339,14 @@ internal class OkHttpAuthApi(
                         // Only a fully consumed, already closed value crosses the suspension.
                         continuation.resumeWith(Result.success(result))
                     } catch (error: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(
-                            if (error is IOException && error !is AuthFailure)
-                                transportFailure(error, call.isCanceled(), sessionProbe,
-                                    readingKnownLength = response.isSuccessful && response.body.contentLength() >= 0)
-                            else error,
-                        )
+                        if (continuation.isActive) continuation.resumeWithException(when {
+                            error !is IOException || error is AuthFailure -> error
+                            offline != null && response.isSuccessful && offline.wireFailure !== error && error !is InterruptedIOException ->
+                                AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
+                            else -> transportFailure(error, call.isCanceled(), recoverRoute,
+                                readingBody = response.isSuccessful && (offline != null || response.body.contentLength() >= 0),
+                                streamFailed = response.isSuccessful && offline?.streamFailed(error) == true)
+                        })
                     } finally {
                         calls.remove(call)
                     }
@@ -350,18 +370,17 @@ internal class OkHttpAuthApi(
     }
 
     private fun transportFailure(
-        error: IOException, cancelled: Boolean, sessionProbe: Boolean, readingKnownLength: Boolean = false,
+        error: IOException, cancelled: Boolean, recoverRoute: Boolean, readingBody: Boolean = false, streamFailed: Boolean = false,
     ) = AuthFailure(
         AuthFailure.Kind.UNAVAILABLE,
-        // A whole-call timeout cancels its own OkHttp Call. The validator is
-        // still live, unlike an explicitly cancelled coroutine or retired account.
-        transient = sessionProbe && error is InterruptedIOException || !cancelled && when (error) {
+        // A whole-call timeout cancels its own Call. Session probes and offline GETs
+        // can recover route loss and call timeouts, but never a rejected TLS peer.
+        transient = recoverRoute && error is InterruptedIOException || !cancelled && when (error) {
             is SSLException -> false
-            // Recovering network authority includes route and DNS failures, not just reads.
-            is UnknownHostException, is SocketException -> sessionProbe || error.cause is EOFException
+            is UnknownHostException, is SocketException -> recoverRoute || error.cause is EOFException
             is SocketTimeoutException, is EOFException -> true
-            is ProtocolException -> readingKnownLength && error.message == "unexpected end of stream"
-            else -> error.cause is EOFException // OkHttp can wrap an HTTP/1 header EOF.
+            is ProtocolException -> readingBody && error.message == "unexpected end of stream"
+            else -> streamFailed || error.cause is EOFException // Peer reset or wrapped HTTP/1 header EOF.
         },
     )
 

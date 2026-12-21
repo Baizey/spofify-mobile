@@ -431,7 +431,7 @@ class OfflinePlaylistRepositoryTest {
             assertEquals(other, withTimeout(5_000) { repository.save("q") })
             free.set(reserve + bytes.size - 1)
             resumeFirst.complete(Unit)
-            assertTrue(withTimeout(5_000) { worker.await() }.exceptionOrNull() is IOException)
+            assertTrue(withTimeout(5_000) { worker.await() }.exceptionOrNull() is InsufficientMusicSpace)
             assertEquals(setOf(old, other), repository.complete().toSet())
             assertEquals(2, blobCount(root.root))
             assertFalse(root.root.listFiles()!!.any { it.extension == "tmp" })
@@ -508,7 +508,9 @@ class OfflinePlaylistRepositoryTest {
         )
         for ((i, failing) in broken.withIndex()) {
             if (i == broken.lastIndex) free = 0
-            assertTrue(runCatching { failing.save() }.isFailure)
+            val failure = runCatching { failing.save() }.exceptionOrNull()
+            assertNotNull(failure)
+            if (i == broken.lastIndex) assertTrue(failure is InsufficientMusicSpace)
             assertEquals(old, failing.select("p")); assertEquals(if (i == 2) 2 else 1, blobCount(root.root))
             assertFalse(root.root.listFiles()!!.any { it.extension == "tmp" })
         }
@@ -532,6 +534,20 @@ class OfflinePlaylistRepositoryTest {
         assertEquals(0, blobCount(root.root))
     }
 
+    @Test fun explicitServerCooldownLeavesPlaylistPermitsWithoutInnerReplay() = runBlocking {
+        val store = MusicBlobStore(root.root)
+        val busy = OfflineException(OfflineFailure.BUSY, 429, 60_000)
+        var calls = 0
+        val repository = repo(store, manifest = {
+            retryOfflineBackpressure { calls++; throw busy }
+        })
+        val failure = runCatching { withTimeout(5_000) { repository.save() } }.exceptionOrNull()
+        assertSame(busy, failure)
+        assertEquals(1, calls)
+        val next = playlist("p", 2, "track")
+        assertEquals(next, withTimeout(5_000) { repo(store, manifest = { next }).save() })
+    }
+
     @Test fun laterRetirementFencesNoncooperativePrepareAndTransientFailureIsBounded() = runBlocking {
         val store = MusicBlobStore(root.root)
         val live = AtomicBoolean(true)
@@ -545,6 +561,13 @@ class OfflinePlaylistRepositoryTest {
         val busy = repo(store, manifest = { calls++; throw OfflineException(OfflineFailure.BUSY) })
         assertTrue(runCatching { busy.save() }.exceptionOrNull() is OfflineException)
         assertEquals(2, calls); assertTrue(root.root.listFiles()!!.isEmpty())
+        for (failure in listOf(OfflineException(OfflineFailure.UNAVAILABLE, 410),
+            OfflineException(OfflineFailure.UNAVAILABLE, transientTransport = false))) {
+            calls = 0
+            val gone = repo(store, manifest = { calls++; throw failure })
+            assertSame(failure, runCatching { gone.save() }.exceptionOrNull())
+            assertEquals(1, calls)
+        }
     }
 
     @Test fun joinsAutoFillAndAutoCanAdoptAnInFlightPlaylistFillWithoutDuplicateNetwork() = runBlocking {

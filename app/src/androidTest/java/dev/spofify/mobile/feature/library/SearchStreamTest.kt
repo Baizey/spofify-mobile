@@ -10,6 +10,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -22,7 +24,9 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.core.search.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import dev.spofify.mobile.feature.personal.SongActionSource
 import dev.spofify.mobile.playback.LocalCurrentTrackCue
+import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.playback.MiniPlayer
 import java.io.File
 import java.time.Instant
@@ -65,6 +69,7 @@ class SearchStreamTest {
     private var more: MusicItem? = null
     private lateinit var loader: ImageLoader
     private lateinit var player: OfflineHistoryPlayback
+    private val downloads = setOf(track.id, "In Bloom")
 
     @After fun finish() {
         compose.runOnIdle { if (::player.isInitialized) player.close() }
@@ -75,7 +80,7 @@ class SearchStreamTest {
         loader = ImageLoader(compose.activity)
         player = compose.runOnIdle {
             if (device) model.bind(api, device = true)
-            OfflineHistoryPlayback(setOf(track.id, "In Bloom")).also {
+            OfflineHistoryPlayback(downloads).also {
                 check(it.playback.playTrack(PlaybackTrackReference(track.id)))
             }
         }
@@ -90,7 +95,7 @@ class SearchStreamTest {
                             Box(Modifier.weight(1f)) {
                                 if (visible) pages.SaveableStateProvider("search") {
                                     SearchScreen(model, loader, focus, onOpen = { opened = it }, playback = player.playback,
-                                        onMore = { more = it }, onNavigate = {})
+                                        onMore = { more = it }, onNavigate = {}, verifiedDownloads = downloads)
                                 }
                             }
                             if (!large) {
@@ -107,6 +112,14 @@ class SearchStreamTest {
     private fun action(title: String) = compose.onNodeWithContentDescription("More actions for $title")
     private fun field(label: String = "Search music") = compose.onNodeWithContentDescription(label)
     private fun chip(label: String) = compose.onNode((hasText(label) or hasContentDescription(label)) and hasClickAction())
+    private fun filterButtons() = listOf("Tracks", "Albums", "Artists").map {
+        chip(it).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+    }
+    private fun assertUnfiltered() {
+        chip("All").assertDoesNotExist()
+        filterButtons().forEach { it.assertIsNotSelected() }
+        assertNull(model.state.value.filter)
+    }
     private fun back() = compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
     private fun capture(state: String) {
         val image = compose.onRoot().captureToImage().asAndroidBitmap()
@@ -117,9 +130,9 @@ class SearchStreamTest {
 
     @Test fun bestMatchIsByTheFieldAndFilterBackAndDetailReturnRestoreTheScrolledPrefix() {
         render()
-        val filters = listOf("All", "Tracks", "Albums", "Artists").map { chip(it) }
+        val filters = filterButtons()
         val bounds = filters.map { it.assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot }
-        filters.first().assertIsSelected()
+        assertUnfiltered()
         bounds.zipWithNext().forEach { (left, right) ->
             assertTrue(left.right <= right.left)
             assertEquals(left.center.y, right.center.y, 1f)
@@ -148,8 +161,12 @@ class SearchStreamTest {
         compose.runOnIdle { visible = true }
         chip("Albums").assertIsSelected()
         back()
-        chip("All").assertIsSelected()
+        assertUnfiltered()
         assertEquals(anchor, action("Song 26").fetchSemanticsNode().boundsInRoot)
+        chip("Albums").performClick().assertIsSelected().performClick()
+        assertUnfiltered()
+        field().assertTextContains("Vera North")
+        assertEquals(ranked, model.state.value.items)
         assertEquals(listOf("Vera North" to null, "Vera North" to MusicKind.ALBUM), calls)
         back()
         compose.onNodeWithText("Search your music").assertIsDisplayed()
@@ -163,7 +180,12 @@ class SearchStreamTest {
         compose.runOnIdle { assertTrue(calls.isEmpty()) }
         chip("Tracks").performClick().assertIsSelected()
         field("Search tracks").assertIsFocused().performTextInput("Vera")
+        chip("Tracks").performClick()
+        assertUnfiltered()
+        field().assertIsFocused().assertTextContains("Vera")
+        chip("Tracks").performClick().assertIsSelected()
         chip("Artists").performClick().assertIsSelected()
+        chip("Tracks").assertIsNotSelected()
         field("Search artists").assertIsFocused().assertTextContains("Vera")
         compose.waitUntil(5_000) { model.state.value.items.singleOrNull()?.kind == MusicKind.ARTIST }
         capture("typing")
@@ -174,10 +196,35 @@ class SearchStreamTest {
         field("Search artists").assertIsFocused().assertTextContains("North")
         field("Search artists").performImeAction()
         compose.onNode(hasText("Search") and hasClickAction()).performClick()
-        chip("All").assertIsSelected()
+        assertUnfiltered()
         field().assertIsFocused()
         compose.onNodeWithContentDescription("Clear search").assertDoesNotExist()
         compose.runOnIdle { assertEquals("", model.state.value.query) }
+    }
+
+    @Test fun queueActionsFollowVerifiedInventoryAndReportARejectedDispatch() {
+        loader = ImageLoader(compose.activity)
+        player = compose.runOnIdle { OfflineHistoryPlayback(emptySet()) }
+        val source = SongActionSource()
+        var verified by mutableStateOf<Set<String>?>(null)
+        val notices = mutableListOf<String?>()
+        compose.setContent {
+            SpofifyTheme {
+                if (visible) MusicActionsSheet(MusicActionSelection(track), player.playback, source, loader,
+                    {}, verified, notices::add) { visible = false }
+            }
+        }
+        compose.onNodeWithText("Add to queue").assertIsNotEnabled()
+        compose.onNodeWithText("Play next").assertIsNotEnabled()
+        // The resolver can still reject a download removed after the inventory snapshot.
+        compose.runOnIdle { verified = downloads }
+        compose.onNodeWithText("Add to queue").assertIsEnabled()
+        compose.onNodeWithText("Play next").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertFalse(visible)
+            assertEquals(PLAYBACK_ACTION_UNAVAILABLE, notices.single())
+            assertTrue(player.order().isEmpty())
+        }
     }
 
     @Test fun deviceQueueSwipeKeepsPlaybackAndRowActionsSeparate() {
@@ -204,9 +251,10 @@ class SearchStreamTest {
         compose.onNodeWithText("Search this device").assertIsDisplayed()
     }
 
-    @Test fun narrowLargeTextKeepsFourStableNamedTargetsAndAnErrorIsNotAMiss() {
+    @Test fun narrowLargeTextKeepsStableNamedFiltersAndAnErrorIsNotAMiss() {
         render(large = true)
-        val filters = listOf("All", "Tracks", "Albums", "Artists").map { chip(it) }
+        val filters = filterButtons()
+        assertUnfiltered()
         val before = filters.map { it.assertIsDisplayed().assertWidthIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot }
         chip("Albums").performClick().assertIsSelected()
         assertEquals(before, filters.map { it.fetchSemanticsNode().boundsInRoot })

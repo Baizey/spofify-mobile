@@ -5,6 +5,11 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 import dev.spofify.mobile.feature.library.RowPlayback
 
+/** Context labels and positions can change while a song's playlist picker is open. */
+internal data class PlaylistSongSelection(val identity: String, val trackId: String) {
+    fun resolve(rows: List<PlaylistSong>) = rows.firstOrNull { it.identity == identity && it.track.id == trackId }
+}
+
 private fun playlistRowFailure(state: PlaylistDetailState, row: PlaylistSong, player: RowPlayback, downloaded: Boolean?,
     offlineConfirmed: Boolean = false): String? {
     if (state.deleted || state.context == null) return PLAYBACK_ACTION_UNAVAILABLE
@@ -24,7 +29,7 @@ internal fun canQueuePlaylistRow(state: PlaylistDetailState, row: PlaylistSong, 
 // Lazy list items are already drawn from state.rows. Avoid scanning the playlist for every visible
 // song during a fling. Menu actions and gesture dispatch still verify membership at execution.
 internal fun canQueueVisibleRow(state: PlaylistDetailState, row: PlaylistSong, player: RowPlayback?, downloaded: Boolean?): Boolean =
-    player?.canLoadTrack == true && playlistRowFailure(state, row, player, downloaded) == null &&
+    player?.canQueueTrack(downloaded) == true && playlistRowFailure(state, row, player, downloaded) == null &&
         // An add cannot target Go's queue while the recovered socket retains a private queue.
         (!player.isolatedOutput || state.summary?.capabilities?.play == true)
 

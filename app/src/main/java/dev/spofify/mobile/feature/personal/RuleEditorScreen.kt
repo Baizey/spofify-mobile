@@ -260,7 +260,7 @@ internal fun RuleFilters(
                     }
                     if (draft.sources.size > 1) IconButton({
                         change(draft.copy(sources = draft.sources.filterIndexed { i, _ -> i != index }))
-                    }, enabled = enabled) {
+                    }, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                         SpofifyIcon(SpofifyGlyph.Close, "Remove $label", Modifier.size(18.dp))
                     }
                 }
@@ -329,7 +329,8 @@ private fun RuleGroup(
                                 change(loc.replace(draft, if (node is RulePredicate.Not) inner else RulePredicate.Not(inner)))
                             }
                             MatchMode(inner, enabled) { change(inside.replace(draft, it)) }
-                            IconButton({ change(loc.replace(draft, null)) }, enabled = enabled) {
+                            IconButton({ change(loc.replace(draft, null)) }, enabled = enabled,
+                                colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                                 SpofifyIcon(SpofifyGlyph.Close, "Remove group", Modifier.size(18.dp))
                             }
                         }

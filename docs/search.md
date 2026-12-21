@@ -8,21 +8,22 @@ existing endpoints. Device search uses the local catalog.
 
 ## Stream
 
-Selecting **Search** explicitly starts an empty **All** search and focuses the
+Selecting **Search** explicitly starts an empty, unfiltered search and focuses the
 field. Returning from a result restores the query, filter and list position.
 System Back dismisses editing first, then removes a kind filter, then clears the
 query. Clearing the field directly keeps the filter. The field stays mounted
 while changing filters, so the keyboard and text selection need not be recreated.
 
 The first, strongest match sits next to the filters and input. Weaker matches
-extend upward. **All** preserves mixed ranking; **Tracks**, **Albums** and
-**Artists** query the whole source, not just the loaded rows. Offline, the same
-filters query the device catalog immediately. There are no local type boosts,
+extend upward. **Tracks**, **Albums** and **Artists** query the whole source,
+not just the loaded rows. Tap the active filter again to return to mixed results
+without clearing the query. Offline, the same filters query the device catalog
+immediately. There are no local type boosts,
 per-kind quotas or client-side reordering of the returned pages.
 
 Tap a row to play or open it. Its byline uses the shared artist credits; known
-artist links are in **More**. Swipe a playable result right to append it to the
-queue, or use **More**. The recording highlight follows playback independently
+artist and album links are in **More**. Swipe a playable result right or choose
+**Add to queue** to append it. For songs, **Play next** inserts it next instead. The recording highlight follows playback independently
 of searching, filtering and navigation.
 
 **Quick add** pins an editable manual playlist. While typing, the pin control

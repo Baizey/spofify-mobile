@@ -40,8 +40,10 @@ import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.MusicRowGeometry
 import dev.spofify.mobile.feature.library.NavigateMusic
+import dev.spofify.mobile.feature.library.RowPlayback
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
+import dev.spofify.mobile.feature.library.forRows
 
 private data class DevicesView(
     val ready: Boolean, val devices: List<PlaybackDevice>, val deviceId: String,
@@ -159,10 +161,8 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary))
             if (problem != null) Text(problem, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onDismiss, Modifier.weight(1f), shape = SpofifySurfaces.control) { Text("Cancel") }
-                Button({ save() }, Modifier.weight(1f), shape = SpofifySurfaces.control, enabled = canSave) { Text("Save") }
-            }
+            SheetFormActions("Save", canSave, onDismiss,
+                Modifier.padding(start = Spacing.page, end = Spacing.page, top = 18.dp), onConfirm = ::save)
         }
     }
 }
@@ -170,21 +170,18 @@ private fun DeviceNameSheet(controller: AccountChannel, device: PlaybackDevice, 
 private const val REPEATED_CURRENT_TRACK = "Same song as the current track"
 
 private data class QueueView(
-    val ready: Boolean, val canLoadTrack: Boolean, val tracks: List<PlaybackTrack>, val position: Int,
-    val context: PlaybackGestureContext, val stateVersion: Long?,
+    val ready: Boolean, val player: RowPlayback, val tracks: List<PlaybackTrack>, val position: Int,
     val currentCover: TrackCoverPreference.Installed,
-)
-
-@Composable
-internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate: NavigateMusic, onDismiss: () -> Unit) =
-    QueueSheet(controller, loader, onNavigate, rememberLazyListState(), onDismiss)
+) {
+    val context get() = player.gestureContext
+    val stateVersion get() = player.stateVersion
+}
 
 @Composable
 internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate: NavigateMusic,
-    list: LazyListState, onDismiss: () -> Unit) {
+    verifiedDownloads: Set<String>?, list: LazyListState = rememberLazyListState(), onDismiss: () -> Unit) {
     val state = controller.observeState().project {
-        QueueView(it.ready, it.canLoadTrack, it.queue?.queue.orEmpty(), it.queue?.position ?: -1,
-            it.gestureContext, it.view.snapshot?.stateVersion, it.playingCover)
+        QueueView(it.ready, it.forRows(), it.queue?.queue.orEmpty(), it.queue?.position ?: -1, it.playingCover)
     }.value
     val ready = state.ready
     val upcoming = remember(state.tracks, state.position) {
@@ -194,11 +191,18 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
     fun editable(key: Long) = state.context.offline || isPublishedQueueKey(key)
     fun current() = controller.presentation.let { it.ready && it.gestureContext == state.context &&
         it.view.snapshot?.stateVersion == state.stateVersion && it.queue?.queue == state.tracks }
+    var notice by remember(controller, state.context) { mutableStateOf<String?>(null) }
+    fun canAdd(id: String) = state.player.canQueueTrack(verifiedDownloads?.contains(id))
+    fun add(id: String) {
+        if (!current()) return
+        val sent = controller.presentation.forRows().canQueueTrack(verifiedDownloads?.contains(id)) &&
+            controller.queueTrack(PlaybackTrackReference(id))
+        notice = if (sent) null else PLAYBACK_ACTION_UNAVAILABLE
+    }
     val selected = actions?.let { key -> upcoming.firstOrNull { it.key == key && editable(it.key) } }
     LaunchedEffect(state.context) { actions = null }
-    SpofifySheet(onDismiss) {
-        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), state = list,
-            contentPadding = PaddingValues(bottom = 22.dp)) {
+    val entries: @Composable () -> Unit = {
+        LazyColumn(Modifier.fillMaxWidth(), state = list, contentPadding = PaddingValues(bottom = 22.dp)) {
             item("heading") { PlayerSheetHeading("Queue", onDismiss) }
             state.tracks.getOrNull(state.position)?.let { current -> item("current") {
                 Box(Modifier.padding(horizontal = 20.dp)) { SheetGroup("Current song") }
@@ -216,7 +220,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                     // divider, measured swipe width, action exclusion, and translation clip.
                     ListRowDivider(Modifier.align(Alignment.BottomCenter))
                     SwipeActionSurface(binding = listOf(controller, state.context, state.stateVersion, upcoming, track.key),
-                        onRight = if (state.canLoadTrack) ({ if (current()) controller.queueTrack(PlaybackTrackReference(track.id)) }) else null,
+                        onRight = if (canAdd(track.id)) ({ add(track.id) }) else null,
                         modifier = Modifier.padding(horizontal = 20.dp),
                         onLeft = if (ready && editable(track.key)) ({ if (current()) controller.remove(track.key) }) else null,
                         slideOutOnLeft = true) {
@@ -229,6 +233,13 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
             if (upcoming.isEmpty()) item("empty") {
                 Text("Nothing up next", Modifier.padding(horizontal = 20.dp, vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+    SpofifySheet(onDismiss) {
+        Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            entries()
+            MusicNotices(syncIssue = null, playbackError = null, action = notice, clearAction = { notice = null },
+                bottomAnchoredList = false)
         }
     }
     if (selected != null) SpofifySheet({ actions = null }) {
@@ -253,9 +264,9 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                 actions = null
                 if (current()) controller.moveUpcoming(selected.key, upcoming[index + 1].key)
             }
-            SheetAction("Queue", SpofifyGlyph.Queue, state.canLoadTrack) {
+            SheetAction("Add to queue", SpofifyGlyph.Queue, canAdd(selected.id)) {
                 actions = null
-                if (current()) controller.queueTrack(PlaybackTrackReference(selected.id))
+                add(selected.id)
             }
             SheetAction("Remove from queue", SpofifyGlyph.Trash, ready) {
                 actions = null

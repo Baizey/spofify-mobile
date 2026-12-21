@@ -10,6 +10,8 @@ import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -71,23 +73,24 @@ class MusicPrefetchTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun replacingThePrefetchPlanDoesNotShortenTheServerCooldown() = runTest {
-        val store = MusicBlobStore(root.root)
+        val clock = TestTimeSource()
+        val start = clock.markNow()
+        val store = timedStore(root.root, clock)
         val plan = queue("one").cacheWindow().plan(CacheOptions(), CacheNetwork(1, false), true, ClearSuppression())
         val plans = MutableStateFlow(plan)
-        var now = 100L
         var attempts = 0
         backgroundScope.launch {
-            prefetchMusic(plans, owner, store, { true }, { now }, {
+            prefetchMusic(plans, owner, store, { true }, { 100L + start.elapsedNow().inWholeMilliseconds }, {
                 attempts++
                 throw OfflineException(OfflineFailure.BUSY, 429, 120_000L)
             }) { error("No download while busy") }
         }
         runCurrent()
         assertEquals(1, attempts)
-        now += 60_000
+        clock += 60_000.milliseconds
         plans.value = plan.copy(generation = 1); runCurrent()
         assertEquals(1, attempts)
-        now += 60_000
+        clock += 60_000.milliseconds
         plans.value = plan.copy(generation = 2); runCurrent()
         assertEquals(2, attempts)
     }

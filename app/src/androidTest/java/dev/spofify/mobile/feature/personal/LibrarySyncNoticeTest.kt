@@ -203,6 +203,9 @@ class LibrarySyncNoticeTest {
             compose.onNodeWithText("New playlist").performClick()
             val field = compose.onNodeWithContentDescription("Playlist name")
             field.performTextInput("Late walks")
+            val renamed = list.copy(name = "Moonlight", revision = list.revision + 1)
+            compose.runOnIdle { source.replica.receiveChange(PersonalChange(playlist = renamed)) }
+            field.assertTextContains("Late walks")
             compose.runOnIdle { source.replica.receiveUnavailable() }
             val create = compose.onNodeWithText("Create")
             create.assertIsNotEnabled()
@@ -213,7 +216,7 @@ class LibrarySyncNoticeTest {
             File(compose.activity.cacheDir, "library-sync-draft.png").outputStream().use {
                 check(screen.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
-            compose.runOnIdle { source.replica.receiveSnapshot(snapshot) }
+            compose.runOnIdle { source.replica.receiveSnapshot(snapshot.copy(playlists = listOf(renamed))) }
             create.assertIsEnabled().performClick()
             compose.onNodeWithText("Playlist couldn’t be sent.").assertIsDisplayed()
             compose.runOnIdle { assertEquals("Late walks", source.sent.single().name) }

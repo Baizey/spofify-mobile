@@ -29,6 +29,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -69,7 +70,7 @@ class PlaylistStorageRenderingTest {
                     Surface(Modifier.fillMaxSize()) {
                         CompositionLocalProvider(LocalCurrentTrackCue provides fixture.playback.observe().currentTrackCue) {
                             PlaylistDetailScreen(source, summary.id, loader, fixture.playback, music = null,
-                                onBack = {}, onNavigate = { destinations += it })
+                                onBack = {}, onNavigate = { destinations += it }, verifiedDownloads = setOf(track.id))
                         }
                     }
                 }
@@ -104,6 +105,14 @@ class PlaylistStorageRenderingTest {
                 assertEquals(1, fixture.resolved.size)
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, manualId)), destinations)
             }
+            (0..1).map { more[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }.performClick()
+            compose.onNodeWithText("Play next").performClick()
+            compose.runOnIdle {
+                assertEquals(2, fixture.resolved.size)
+                assertEquals(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary), fixture.resolved.last())
+                val queue = requireNotNull(fixture.playback.presentation.queue)
+                assertEquals("duplicate", queue.queue[queue.position + 1].entryId)
+            }
         } finally {
             compose.runOnIdle { fixture.close() }
             loader.shutdown()
@@ -118,14 +127,18 @@ class PlaylistStorageRenderingTest {
             override fun getNoBackupFilesDir() = files
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val identity = AccountIdentity("https://fixture.invalid", UUID.randomUUID().toString(), "Listener", 1)
+        val accountId = UUID.randomUUID().toString()
         val sessions = SessionRepository(object : SessionStore {
-            override fun read(): StoredSession? = null
+            override fun read() = StoredSession("https://fixture.invalid", "__Host-spofify_session=synthetic; Secure; HttpOnly; Path=/",
+                SessionSummary(accountId, "Listener", "user", "synthetic"))
             override fun write(value: StoredSession?) = error("Unexpected session write")
         }, object : LoginStore {
             override fun read(): RememberedLogin? = null
             override fun write(value: RememberedLogin) = error("Unexpected login write")
-        }, AuthApiFactory { error("Fixture must not use a network") }, scope)
+        }, AuthApiFactory { error("Fixture must not use a network") }, scope, manualOfflineStore = object : ManualOfflineStore {
+            override fun read() = true
+            override fun write(enabled: Boolean) = error("Unexpected policy write")
+        })
         val track = PersonalTrack("track", "available", "First song", true, PersonalCoverage(1, 1, 0),
             artists = listOf(PersonalArtist("aster", "Aster")))
         val waiting = track.copy(id = "waiting", name = "Second song")
@@ -149,6 +162,13 @@ class PlaylistStorageRenderingTest {
         }
         val loader = ImageLoader.Builder(activity).build()
         try {
+            // Pin persistence needs a current local identity, not an online grant.
+            sessions.start()
+            val identity = runBlocking {
+                withTimeout(5_000) { sessions.state.first { it is AuthState.Authenticated } as AuthState.Authenticated }.identity
+            }
+            assertEquals(accountId, identity.accountId)
+            assertNull(sessions.onlineGrant.value)
             val audio = "synthetic audio".toByteArray()
             runBlocking(Dispatchers.IO) {
                 val sha = MessageDigest.getInstance("SHA-256").digest(audio).joinToString("") { "%02x".format(it) }

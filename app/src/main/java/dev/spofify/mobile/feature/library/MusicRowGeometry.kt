@@ -8,6 +8,7 @@ internal data class MusicRowGeometry(val numbered: Boolean = false, val gutter: 
 
     companion object {
         const val EDGE_GUTTER = 20
+        const val RANK_GUTTER = 12
         const val ARTWORK_SLOT = 48
         const val ACTION_SLOT = 48
         const val IDENTITY_GAP = 13

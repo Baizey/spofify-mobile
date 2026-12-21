@@ -46,6 +46,28 @@ class PersonalViewModelsTest {
         assertFalse(model.state.value.syncing)
     }
 
+    @Test fun selectionSurvivesRemoteRenameButNotARemovedOrReplacedDuplicate() = runTest(dispatcher) {
+        val source = Source()
+        val model = keep(PlaylistDetailViewModel(source, summary.id))
+        val rows = listOf(PersonalManualEntry("first", 3, track), PersonalManualEntry("second", 8, track))
+        source.replica.availability(true, emptySet())
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary), emptyList()))
+        assertTrue(source.replica.replaceDetail(source.replica.version(summary.id), summary, rows))
+        runCurrent()
+        val original = model.state.value
+        val row = original.rows.last()
+        val selection = PlaylistSongSelection(row.identity, row.track.id)
+        val renamed = summary.copy(name = "New name", revision = 2)
+        source.replica.receiveChange(PersonalChange(playlist = renamed))
+        runCurrent()
+        val current = model.state.value
+        assertNotEquals(original.context, current.context)
+        assertEquals(playlistContext(renamed), current.context)
+        assertEquals("second", selection.resolve(current.rows)?.reference(current.context)?.entryId)
+        assertNull(selection.resolve(current.rows.take(1)))
+        assertNull(selection.resolve(listOf(row.copy(track = track.copy(id = "replacement")))))
+    }
+
     @Test fun sheetsCannotSendAgainstRetiredAuthorityOrAnOlderRevision() = runTest(dispatcher) {
         val source = Source()
         val model = keep(PlaylistDetailViewModel(source, summary.id))
@@ -88,6 +110,22 @@ class PersonalViewModelsTest {
         assertEquals(PersonalIntent("createPlaylist", name = "Not yet saved", description = ""), source.commands.single())
         model.add(track.id, summary)
         assertEquals(PersonalIntent("addEntry", playlistId = summary.id, trackId = track.id), source.commands.last())
+    }
+
+    @Test fun stalePickerCannotAddAfterAccessLossOrDisconnect() = runTest(dispatcher) {
+        val source = Source()
+        val snapshot = PersonalSnapshot(listOf(summary), emptyList())
+        source.replica.receiveSnapshot(snapshot)
+        val model = keep(PlaylistsViewModel(source, manualOnly = true))
+        runCurrent()
+        val shown = model.state.value.items.single()
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary.copy(
+            capabilities = summary.capabilities.copy(addTracks = false))), emptyList()))
+        model.add(track.id, shown)
+        source.replica.receiveSnapshot(snapshot)
+        source.replica.disconnected()
+        model.add(track.id, shown)
+        assertTrue(source.commands.isEmpty())
     }
 
     @Test fun onlyAcceptedDetailBecomesLoadedAndTheExactDerivedDuplicateHasPlaybackIdentity() = runTest(dispatcher) {

@@ -53,6 +53,7 @@ import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.albumCredit
 import dev.spofify.mobile.feature.library.artistCredits
+import dev.spofify.mobile.feature.library.observeVerifiedDownloads
 import java.io.Serializable
 import kotlin.math.abs
 import kotlin.math.max
@@ -278,7 +279,7 @@ internal fun FullPlayer(
         }
         if (interactive) when (val panel = overlay) {
             PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE),
-                onDismiss = { overlay = null }, list = queueList)
+                onDismiss = { overlay = null }, list = queueList, verifiedDownloads = accountMusic?.observeVerifiedDownloads())
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
             is PlayerOverlay.Lyrics -> if (panel.matches(selection)) {
                 PlayerLyricsSheet(track, currentContent, playback, controller, {
@@ -388,10 +389,8 @@ private fun PlayerFooter(playback: State<PlayerPresentation>, metrics: PlayerMet
             CompositionLocalProvider(LocalContentColor provides tint) { PlayerOutputGlyph(state) }
             Text(label, Modifier.clearAndSetSemantics { }, color = tint, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Row(button.semantics { contentDescription = "See queue" }.clickable(role = Role.Button, onClick = queue)
-            .padding(horizontal = padding), horizontalArrangement = Arrangement.spacedBy(space), verticalAlignment = Alignment.CenterVertically) {
-            SpofifyIcon(SpofifyGlyph.Queue, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
-            Text("Queue", Modifier.clearAndSetSemantics { }, style = style, color = colors.onSurfaceVariant)
+        IconButton(onClick = queue, modifier = Modifier.size(Spacing.target)) {
+            SpofifyIcon(SpofifyGlyph.Queue, "See queue", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
         }
     }
 }

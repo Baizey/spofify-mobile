@@ -17,14 +17,15 @@ actions. The count and duration describe the displayed sequence, not a coverage
 estimate. A missing duration suppresses the total time. Credits use the shared
 artist links, also available as full-size actions in More. Play/Pause follows
 the current queue entry’s collection, while **Play now** in More always starts
-the collection. Play and Queue still use the collection context and revision;
-these screens do not build a queue from a partially loaded page.
+the collection. **Play now**, **Add to queue** and a song’s **Play next** use
+the collection context and revision, not a partially loaded page.
 
 ## Artist rankings
 
 **Your plays** uses the account’s all-time artist-specific track ranking (up to
-five recordings). Track taps use that ordered set and the same playback and
-verified-download rules as [History](history.md). A cached result can remain
+five recordings). Track taps and **Play now** in the shared song sheet use
+that ordered set and the same playback and verified-download rules as
+[History](history.md). A cached result can remain
 visible offline. **Catalogue** reports unavailable rather than inferring
 popularity from the listener’s history or album order. Switching modes does not
 reload the discography. The rankings and releases scroll together.

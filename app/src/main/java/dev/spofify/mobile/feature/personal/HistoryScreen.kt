@@ -44,9 +44,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.*
-import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.*
 import dev.spofify.mobile.playback.*
@@ -80,34 +80,36 @@ internal fun HistoryScreen(
 ) {
     val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
     val selected by selection.collectAsStateWithLifecycle()
-    val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
-    val access = HistoryTrackAccess(workOffline, verified)
+    val access = HistoryTrackAccess(workOffline, music.observeVerifiedDownloads())
     val source = music.personal.calendarHistory
     if (selected.tab == HistoryTab.RECENT) {
         RecentScreen(music.personal, loader, playback, navigate, access, visible) {
             selection.value = selection.value.changeTab(it, source.snapshot(selection.value).currentMonth)
         }
-    } else CalendarTop(source, selection, loader, visible, navigate, playback, access)
+    } else CalendarTop(music.personal, selection, loader, visible, navigate, playback, access)
 }
 
 @Composable
 private fun CalendarTop(
-    source: CalendarHistorySource, selection: MutableStateFlow<TopSelection>, loader: ImageLoader,
+    personal: AccountPersonalSource, selection: MutableStateFlow<TopSelection>, loader: ImageLoader,
     visible: Boolean, navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
 ) {
+    val source = personal.calendarHistory
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     CivilClockEffect(visible, source::clockChanged)
-    val view by remember(source, selection) { source.view(selection) }
-        .collectAsStateWithLifecycle(initialValue = source.snapshot(selection.value))
+    val view by key(source, selection) {
+        val initial = remember { source.snapshot(selection.value) }
+        remember { source.view(selection) }.collectAsStateWithLifecycle(initial)
+    }
     LaunchedEffect(source, selection, lifecycle, visible) {
         if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { source.watch(selection) }
     }
-    CalendarTopContent(view, loader, choose = { selection.value = it }, navigate = navigate, playback = playback, access = access)
+    CalendarTopContent(view, loader, personal, choose = { selection.value = it }, navigate = navigate, playback = playback, access = access)
 }
 
 @Composable
 internal fun CalendarTopContent(
-    view: CalendarHistoryView, loader: ImageLoader, choose: (TopSelection) -> Unit,
+    view: CalendarHistoryView, loader: ImageLoader, personal: LivePersonal, choose: (TopSelection) -> Unit,
     navigate: NavigateMusic, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
 ) {
     val locale = LocalConfiguration.current.locales[0]
@@ -122,6 +124,7 @@ internal fun CalendarTopContent(
     var rankSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
     var dateSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
+    var song by remember(personal, selected) { mutableStateOf<MusicItem?>(null) }
     HistoryTabs(selected.tab, onSelect = { choose(selected.changeTab(it, view.currentMonth)) }, list = listState,
         totalPlays = result?.totalPlays, filters = {
             TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
@@ -146,13 +149,14 @@ internal fun CalendarTopContent(
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
                     contentPadding = PaddingValues(bottom = DaybookBottomPadding)) {
                     itemsIndexed(result.items, key = { _, row -> "row:${result.key.kind.wire}:${row.id}" }) { index, row ->
-                        RankedRow(row, result, trackIds, loader, navigate, playback, access, player, largeText,
-                            rowGutter = 12, rank = index + 1, notice = notice)
+                        RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText,
+                            rank = index + 1, notice = notice, onMore = { song = it })
                     }
                 }
             }
         }
     }
+    song?.let { RankedSongActions(personal, it, result, loader, playback, access, navigate) { song = null } }
     if (rankSheet) RankSheet(selected.kind, onDismiss = { rankSheet = false }) {
         rankSheet = false
         choose(selected.copy(kind = it))
@@ -316,19 +320,21 @@ private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale
 }
 
 @Composable
-internal fun RankedMusicRow(
-    row: HistoryTopRow, result: HistoryTopResult, trackIds: List<String>, loader: ImageLoader,
-    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: RowPlayback?,
-    largeText: Boolean, rowGutter: Int = MusicRowGeometry.EDGE_GUTTER, notice: (String?) -> Unit,
+internal fun RankedSongActions(
+    personal: LivePersonal?, selection: MusicItem, result: HistoryTopResult?, loader: ImageLoader,
+    playback: AppPlayback?, access: HistoryTrackAccess, navigate: NavigateMusic, onDismiss: () -> Unit,
 ) {
-    RankedRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, rowGutter, rank = null, notice = notice)
+    val rows = result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty()
+    val row = rows.firstOrNull { it.id == selection.id }
+    HistorySongActions(personal, selection, row?.item, row?.metadataMissing == true, rows.map { it.id },
+        loader, playback, access, navigate, onDismiss)
 }
 
 @Composable
-private fun RankedRow(
+internal fun RankedMusicRow(
     row: HistoryTopRow, result: HistoryTopResult, trackIds: List<String>, loader: ImageLoader,
     navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: RowPlayback?,
-    largeText: Boolean, rowGutter: Int, rank: Int?, notice: (String?) -> Unit,
+    largeText: Boolean, rank: Int? = null, notice: (String?) -> Unit, onMore: (MusicItem) -> Unit,
 ) {
     val plays = playCount(row.plays)
     val stack = largeText || plays.length > 13
@@ -336,34 +342,28 @@ private fun RankedRow(
     if (item != null && !row.metadataMissing) {
         val isTrack = item.kind == MusicKind.TRACK
         val details = { navigate(MusicDestination.Detail(item.kind, item.id)) }
-        val playable = isTrack && access.canPlay(row.id, item.hasAudio, player)
+        val queueable = isTrack && access.canQueue(item.id, item.hasAudio, player)
         val open: () -> Unit = if (isTrack) ({
             playHistoryTrack(item, trackIds, playback, details, notice, access, player)
         }) else details
-        fun queue(next: Boolean) {
-            if (access.canPlay(row.id, item.hasAudio, playback?.presentation?.forRows())) {
-                notice(if (playback?.queueTrack(PlaybackTrackReference(row.id), next = next, preview = item) == true) null
-                    else PLAYBACK_ACTION_UNAVAILABLE)
-            }
-        }
-        MusicRow(item, loader, gutter = rowGutter, rank = rank, availability = plays, onNavigate = navigate,
+        MusicRow(item, loader, rank = rank, availability = plays, onNavigate = navigate,
             availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = stack,
             cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
-            onQueue = if (playable) ({ queue(false) }) else null,
-            onPlayNext = if (playable) ({ queue(true) }) else null,
-            onMenuPlay = open.takeIf { playable },
+            onQueue = if (queueable) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
+            onMore = if (isTrack) ({ onMore(item) }) else null,
             menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player),
             onOpen = open)
     } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
-        plays, result.key.kind.musicKind, stack, rank, rowGutter)
+        plays, result.key.kind.musicKind, stack, rank)
 }
 
 @Composable
-private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean, rank: Int?, rowGutter: Int) {
+private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean, rank: Int?) {
     val cue = currentTrackCue(kind, id)
     val highlight = if (cue != TrackRowCue.NONE) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .11f)) else Modifier
     Row(Modifier.fillMaxWidth().then(highlight).trackRowCue(cue).heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
-        .padding(horizontal = rowGutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(start = if (rank == null) gutter else MusicRowGeometry.RANK_GUTTER.dp, end = gutter)
+        .padding(vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
         if (rank != null) MusicRank(rank)
         if (kind != null) {
             val glyph = when (kind) {

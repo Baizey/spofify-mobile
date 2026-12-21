@@ -39,6 +39,7 @@ internal class AppPlayback(val controller: AccountChannel,
     fun toggle() { dispatch { toggle() } }
     fun next() { dispatch { next() } }
     fun previous() { dispatch { previous() } }
+    fun previousIfPreviewed(key: Long) { dispatch { previousIfPreviewed(key) } }
     fun seek(seconds: Double) { dispatch { seek(seconds) } }
     fun seek(expected: PlaybackGestureContext, seconds: Double, source: SeekSource = SeekSource.Ordinary): Boolean {
         val currentPresentation = presentation

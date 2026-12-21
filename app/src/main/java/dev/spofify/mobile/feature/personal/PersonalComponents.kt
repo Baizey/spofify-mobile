@@ -31,6 +31,7 @@ import coil3.ImageLoader
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.playback.LivePersonal
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.core.personal.validFolderName
@@ -89,17 +90,8 @@ internal fun PersonalConfirmSheet(title: String, consequence: String, confirm: S
             Text(consequence, Modifier.padding(bottom = 20.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!enabled) PersonalStatus(false, unavailable)
-            PersonalSheetButtons(confirm, enabled, onDismiss, onConfirm)
+            SheetFormActions(confirm, enabled, onDismiss, destructive = true, onConfirm = onConfirm)
         }
-    }
-}
-
-@Composable
-private fun PersonalSheetButtons(label: String, enabled: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onDismiss, Modifier.weight(1f).heightIn(min = 52.dp), colors = ButtonDefaults.textButtonColors(
-            contentColor = MaterialTheme.colorScheme.onSurface)) { Text("Cancel") }
-        Button(onConfirm, Modifier.weight(1f).heightIn(min = 52.dp), enabled = enabled, shape = SpofifySurfaces.control) { Text(label) }
     }
 }
 
@@ -137,9 +129,10 @@ internal fun PlaylistNameSheet(
     val glow = colors.tertiary.copy(alpha = .16f * amount)
     SpofifySheet(onDismiss) {
         LaunchedEffect(requester) { requester.requestFocus() }
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 22.dp)) {
-            Box(Modifier.padding(horizontal = 20.dp)) { SheetHeading(title) }
-            Text("Name", Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 9.dp),
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+            .padding(start = Spacing.page, end = Spacing.page, bottom = 22.dp)) {
+            SheetHeading(title)
+            Text("Name", Modifier.padding(top = 18.dp, bottom = 9.dp),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.6.sp, fontWeight = FontWeight.Medium))
             BasicTextField(name, { name = it }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .focusRequester(requester).onFocusChanged { focused = it.isFocused }
@@ -156,49 +149,55 @@ internal fun PlaylistNameSheet(
                 refused -> "$subject couldn’t be sent."
                 else -> null
             }
-            if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            if (message != null) Text(message, Modifier.padding(vertical = 6.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = MaterialTheme.typography.bodySmall)
-            Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
-                PersonalSheetButtons(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss, ::submit)
-            }
+            SheetFormActions(if (initialName.isEmpty()) "Create" else "Save", valid, onDismiss,
+                Modifier.padding(top = 18.dp), onConfirm = ::submit)
         }
     }
 }
 
 @Composable
 internal fun PersonalSongActions(
-    api: LivePersonal,
-    track: PersonalTrack,
+    api: LivePersonal?,
+    track: MusicItem,
     loader: ImageLoader,
     playable: Boolean,
     metadataMissing: Boolean = false,
     onPlay: () -> Unit,
     onQueue: () -> Unit,
+    onPlayNext: () -> Unit,
     onNavigate: NavigateMusic,
     onRemove: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     downloadAction: Pair<String, () -> Unit>? = null,
     downloading: Boolean = false,
-    queueable: Boolean = playable,
-    onPlayNext: (() -> Unit)? = null,
+    queueable: Boolean,
+    cover: TrackCoverPreference? = TrackCoverPreference.Retained(),
+    linkCredits: Boolean = false,
+    closeAfterPicker: Boolean = false,
+    addable: Boolean = !metadataMissing && track.hasAudio,
 ) {
-    var adding by remember(track.id) { mutableStateOf(false) }
-    val connected by api.replica.view.collectAsStateWithLifecycle().project { it.connected }
-    val credits = track.musicItem().artistCredits()
+    var adding by remember(api, track.id) { mutableStateOf(false) }
+    val connected = api?.replica?.view?.collectAsStateWithLifecycle()?.project { it.connected }?.value == true
+    val credits = track.artistCredits()
     val album = albumCredit(track.albumName, track.albumId)
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
-    if (adding) {
-        AddTrackToPlaylistSheet(api, track.musicItem(), onDismiss = { adding = false })
+    if (adding && api != null) {
+        AddTrackToPlaylistSheet(api, track, enabled = addable) {
+            adding = false
+            if (closeAfterPicker) onDismiss()
+        }
     } else SpofifySheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             item("heading") {
                 Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                    MusicArtwork(track.musicItem(), loader, Modifier.size(48.dp), TrackCoverPreference.Retained())
+                    MusicArtwork(track, loader, Modifier.size(48.dp), cover)
                     Column(Modifier.weight(1f)) {
                         MusicItemHeading(MusicKind.TRACK, track.id, track.name.ifBlank { "Unavailable track" },
                             MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp))
-                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits)
+                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, openCredit.takeIf { linkCredits })
                     }
                 }
                 SheetGroup("Listen")
@@ -207,20 +206,20 @@ internal fun PersonalSongActions(
                 onDismiss()
                 onPlay()
             } }
-            item("queue") { SheetAction("Queue", SpofifyGlyph.Queue, queueable) {
+            item("queue") { SheetAction("Add to queue", SpofifyGlyph.Queue, queueable) {
                 onDismiss()
                 onQueue()
             } }
-            onPlayNext?.let { next -> item("play-next") { SheetAction("Play next", SpofifyGlyph.Next, queueable) {
+            item("play-next") { SheetAction("Play next", SpofifyGlyph.Next, queueable) {
                 onDismiss()
-                next()
-            } } }
+                onPlayNext()
+            } }
             item("library") { SheetGroup("Library") }
             if (downloading) item("downloading") { PersonalStatus(true, "Downloading…") }
             downloadAction?.let { (label, action) -> item("download") {
                 SheetAction(label, SpofifyGlyph.Down, !downloading) { action() }
             } }
-            item("add") { SheetAction("Add to playlist", SpofifyGlyph.Plus, connected && track.hasAudio) { adding = true } }
+            item("add") { SheetAction("Add to playlist", SpofifyGlyph.Plus, connected && addable) { adding = true } }
             onRemove?.let { remove -> item("remove") { SheetAction("Remove this entry", SpofifyGlyph.Trash) {
                 onDismiss()
                 remove()

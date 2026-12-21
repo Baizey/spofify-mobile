@@ -154,9 +154,9 @@ class DetailHorizonTest {
         more(album.name).assertDoesNotExist()
         grid().performScrollToIndex(0)
         more(album.name).assertIsDisplayed().performClick()
-        compose.onNodeWithText("Queue").assertIsDisplayed()
+        compose.onNodeWithText("Add to queue").assertIsDisplayed()
         compose.onNodeWithContentDescription("Dismiss sheet").performClick()
-        compose.onNodeWithText("Queue").assertDoesNotExist()
+        compose.onNodeWithText("Add to queue").assertDoesNotExist()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.runOnIdle { assertEquals(1, back) }
@@ -272,7 +272,7 @@ class DetailHorizonTest {
                                         DetailScreen(target, loader, onBack = { detail = null }, onOpen = {}, onNavigate = navigate,
                                             playback = fixture.playback, workOffline = true)
                                     } else ArtistVista(state, ranking, HistoryTrackAccess(true, saved), loader, fixture.playback,
-                                        onNavigate = navigate, onOpen = { opened += it },
+                                        onNavigate = navigate, onOpen = { opened += it }, personal = null,
                                         onToggleRank = { state = state.copy(rankMode = state.rankMode.next) },
                                         onPlay = {}, onMore = {}, loadState = {})
                                 }
@@ -290,6 +290,13 @@ class DetailHorizonTest {
             compose.onNodeWithText("Rankings unavailable offline").assertIsDisplayed()
             compose.onNodeWithText("Song 1").assertDoesNotExist()
             catalogue.performClick()
+            more("Song 3").performClick()
+            compose.onNodeWithText("Add to playlist").assertIsNotEnabled()
+            compose.onNodeWithText("Play now").performClick()
+            compose.runOnIdle { assertEquals(listOf("track-3", "track-4", "track-1"), fixture.order()) }
+            more("Song 1").performClick()
+            compose.onNodeWithText("Play next").performClick()
+            compose.runOnIdle { assertEquals(listOf("track-3", "track-1", "track-4", "track-1"), fixture.order()) }
             compose.onNodeWithText("Song 3").performClick()
             compose.onNode(hasText("Song 2") and hasText("Not downloaded")).performClick()
             compose.runOnIdle {

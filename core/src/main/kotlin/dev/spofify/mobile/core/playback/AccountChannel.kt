@@ -51,6 +51,9 @@ class AccountChannel(
     private var revision = 0L
     private var confirmed = AccountState.Empty
     private var actual: AccountObservation? = null
+    // Like the room reducer, keep the last measured position through loading, failure and loss
+    // of playing proof. It can predict Previous, never prove playback or authorize a seek.
+    private var measured: AccountObservation? = null
     // A disconnected owner's last sample can still position the visit, but cannot prove sound.
     private var detachedPosition: Long? = null
     private var nativeCursor = AccountCursor.Empty
@@ -222,8 +225,19 @@ class AccountChannel(
     private fun boundOwner() = owner.deviceId?.takeIf { online && owner.generation >= witnessedGeneration && playable(it) }
     private fun isOwner() = !retainedLocal && boundOwner() == deviceId
     private fun localQueue(): AccountState = AccountState.from(engine.state.value)
+    private fun commandCursor() = if (nativeAhead() && isOwner()) nativeCursor else confirmed.cursor
     private fun displayBasis(): AccountState = if (isOwner() && nativeAhead() && confirmed.queue.any { it.key == nativeCursor.key })
         confirmed.copy(cursor = nativeCursor) else confirmed
+
+    private fun pendingSeek(cursor: AccountCursor) = pending.values.any {
+        !it.reflected && it.command.action.kind == "seek" && it.command.basis.occurrence == cursor.occurrence
+    }
+
+    private fun previousPositionMs(cursor: AccountCursor, seeking: Boolean = pendingSeek(cursor)): Long {
+        val last = if (isOwner() && nativeAhead()) nativeFact else measured
+        return last?.takeIf { !seeking && !desynced && it.measuresPosition && it.matches(cursor) }
+            ?.positionMs ?: cursor.positionMs
+    }
 
     private fun publish() {
         val v = view.value
@@ -234,6 +248,7 @@ class AccountChannel(
         val q: PlaybackQueueState
         var fact: AccountObservation? = null
         var seeking = false
+        var previousPosition: Long? = null
         if (!online && !superseded || retainedLocal) {
             q = engine.state.value
             displayedCursor = null
@@ -253,8 +268,8 @@ class AccountChannel(
             // Play/pause can temporarily hide the report. An unchanged command cursor is
             // often at the beginning of the song, long behind the last observed position.
             val cursor = projected.cursor
-            seeking = pending.values.any { !it.reflected && it.command.action.kind == "seek" &&
-                it.command.basis.occurrence == cursor.occurrence }
+            seeking = pendingSeek(cursor)
+            previousPosition = previousPositionMs(cursor, seeking)
             val keepPosition = fact == null && !seeking && sameOutput && !desynced && !superseded &&
                 displayedCursor?.let { it.sameVisit(cursor) && it.positionMs == cursor.positionMs } == true
             val pos = when {
@@ -304,7 +319,9 @@ class AccountChannel(
             localRecording = displayAudio?.localRecording, localContentReady = displayAudio != null,
             offlineConfirmed = manual || connectionFailed, localDisplay = display,
             preparingDownload = (!online || retainedLocal) && display == null && visit != null && engine.preparing(visit),
-            failureReportPending = isOwner() && nativeFact.isFailure() && nativeFact !== reportedFailure)
+            failureReportPending = isOwner() && nativeFact.isFailure() && nativeFact !== reportedFailure,
+            sharedPreviousPositionMs = previousPosition,
+            speculativeVisit = displayedCursor?.sameVisit(commandCursor()) == false)
         if (next != v) view.value = next
     }
 
@@ -491,6 +508,7 @@ class AccountChannel(
         }
         online = false
         actual = null
+        measured = null
         detachedPosition = null
         retainedLocal = false
         superseded = replaced
@@ -628,6 +646,8 @@ class AccountChannel(
             exhaustedVisit = null
             if (nextSession != sessionId) projection.resetCollections()
         }
+        // A repair may have sought to the exact same cursor while this binding missed a delta.
+        if (!sameBinding || generationChanged || nextRevision != revision || old.cursor != next.cursor || desynced) measured = null
         devices = roster
         confirmed = next
         sessionId = nextSession
@@ -751,7 +771,15 @@ class AccountChannel(
         else if (!q.desiredPlaying) observed(AudioFacts(elapsed = q.elapsed))
     }
 
+    private fun acceptMeasurement(sample: AccountObservation?) {
+        // A routine sync echo must not replace a newer native report with its server-normalized timestamp.
+        val prior = measured
+        if (sample != null && sample.measuresPosition &&
+            (prior == null || !isOwner() && sample.sampledAtMs >= prior.sampledAtMs)) measured = sample
+    }
+
     private fun acceptSnapshotSample(sample: AccountObservation?, sameCursor: Boolean) {
+        acceptMeasurement(sample)
         val reachable = boundOwner() != null
         detachedPosition = if (reachable || owner.deviceId == null) null else sample?.positionMs ?:
             (actual?.positionMs ?: detachedPosition).takeIf { sameCursor }
@@ -808,6 +836,7 @@ class AccountChannel(
         delta.queue?.let { projection.rememberCollection(it.rows, it.collectionFirst) }
         if (delta.cursor != null) {
             actual = null
+            measured = null
             detachedPosition = null
             // Another device can seek back to the exact old command position
             // (often zero). Only pause/resume leave the displayed time alone.
@@ -1110,6 +1139,7 @@ class AccountChannel(
         if (!next.matches(confirmed.cursor) || !next.valid()) return
         if (actual?.let { it.sampledAtMs > next.sampledAtMs && it.matches(confirmed.cursor) } == true) return
         actual = next
+        acceptMeasurement(next)
         detachedPosition = null
         publish()
     }
@@ -1291,6 +1321,7 @@ class AccountChannel(
         }
         if (send(frame)) {
             settlements.clear()
+            if (!settlementOnly && !nativeAhead() && fact.measuresPosition && fact.matches(confirmed.cursor)) measured = fact
             if (!nativeAhead() && fact.isFailure()) reportedFailure = fact
         }
     }
@@ -1323,12 +1354,14 @@ class AccountChannel(
             if (context.kind != "playlist" || track == null || !canRevalidateManualOccurrence(context.id, track.entryId, track.id)) return false
         }
         if (desynced || pending.size >= MAX_PENDING) return false
-        val c = (nativeCursor.takeIf { isOwner() && nativeAhead() } ?: confirmed.cursor)
+        val c = commandCursor()
+        var previousPosition: Long? = null
         val successor = if (action.kind in OCCURRENCE_ACTIONS) {
             val display = projection.project(displayBasis(), pending.values)
             // The displayed speculative visit has no shared occurrence ID. Never seek or navigate
             // the outgoing visit on its behalf, even if the preceding choice eventually fails.
             if (!display.cursor.sameVisit(c)) return false
+            if (action.kind == "previous") previousPosition = previousPositionMs(display.cursor)
             if (action.kind == "next") LocalPlaybackQueue.successor(display.presentation(), false)
                 ?.let { display.queue[it].key } ?: 0L else null
         } else null
@@ -1351,7 +1384,9 @@ class AccountChannel(
             nativeCursor = confirmed.cursor
             nativeRevision = revision
         }
-        pending[cmd.id] = projection.prepare(cmd, preview) { projection.project(confirmed, pending.values).queue }
+        pending[cmd.id] = projection.prepare(cmd, preview, previousPosition) {
+            projection.project(confirmed, pending.values).queue
+        }
         timeouts[cmd.id] = clock.monotonicMs() + SETTLEMENT_MS
         error = null
         publish()
@@ -1376,6 +1411,8 @@ class AccountChannel(
     fun toggle() = if (state.value.wantsPause) pause() else resume()
     fun next() = action("next", engine::next)
     fun previous() = action("previous", engine::previous)
+    fun previousIfPreviewed(key: Long) = state.value.previousTarget()?.key == key &&
+        issue(fields("type" to "previous")) { engine.previousIfMatching(key) }
     fun stop() = action("close", engine::stop)
     fun seek(seconds: Double) = safeSeconds(seconds) && issue(fields("type" to "seek", "positionMs" to secondsMs(seconds))) { engine.seek(seconds); true }
     fun jump(key: Long) = issue(fields("type" to "jump", "key" to key)) { engine.jump(key); true }
@@ -1463,6 +1500,7 @@ class AccountChannel(
     }
 }
 
+private val AccountObservation.measuresPosition get() = key != 0L && status != "loading" && status != "failed"
 private fun AccountObservation?.isFailure() = this?.status == "failed"
 private fun AccountObservation.valid() = positionMs in 0..MAX_SAFE_INTEGER && sampledAtMs in 0..MAX_SAFE_INTEGER &&
     status in setOf("loading", "buffering", "playing", "paused", "stopped", "failed") &&

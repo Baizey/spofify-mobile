@@ -12,6 +12,7 @@ import dev.spofify.mobile.core.personal.*
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.Json
 
 /** One local account and the existing verified blob inventory. Network jobs capture the exact
  * grant; manual offline playback requires a verified download. */
@@ -48,8 +49,12 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }.stateIn(scope, SharingStarted.Eagerly, null)
     private val preferences = app.getSharedPreferences("offline-v2-playlists", 0)
     private val preferenceKey = "${identity.origin.length}:${identity.origin}:${identity.accountId}"
+    private val retryKey = "retry:$preferenceKey"
     val offlinePlaylists = PlaylistOfflinePreference(scope,
-        read = { withContext(Dispatchers.IO) { preferences.getStringSet(preferenceKey, null)?.toSet() } },
+        read = { withContext(Dispatchers.IO) {
+            val retries = preferences.getString(retryKey, null)?.let { Json.decodeFromString<Map<String, PlaylistRetry>>(it) }.orEmpty()
+            preferences.getStringSet(preferenceKey, null).orEmpty().associateWith { retries[it] }
+        } },
         persist = ::persistOfflinePlaylists,
         readComplete = { repository.await()?.complete().orEmpty() },
         remove = { id, current -> repository.await()?.remove(id, cache.options.value.cap, current) },
@@ -59,8 +64,13 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     private val completePlaylistIds: Flow<Set<String>> = flow {
         emitAll(repository.await()?.completeIds() ?: flowOf(emptySet()))
     }
-    val pendingDownloads = combine(offlinePlaylists.wanted.filterNotNull(), completePlaylistIds, offlinePlaylists.failed) { wanted, saved, failed ->
-        wanted.any { it !in saved && it !in failed }
+    private val networkPolicy = combine(sessions.onlineGrant, cache.link) { grant, link ->
+        grant to link.takeIf { grant?.identity == identity }
+    }.distinctUntilChanged()
+    val pendingDownloads = flow {
+        val repo = repository.await()
+        if (repo == null) emit(PlaylistWork.Idle)
+        else emitAll(offlinePlaylists.work(repo.completeIds(), networkPolicy.map { it.second }))
     }
     private val playlistProgress = MutableStateFlow<Map<String, OfflinePlaylistProgress>>(emptyMap())
     val offlinePlaylistStatuses = combine(offlinePlaylists.wanted, completePlaylistIds, playlistProgress, offlinePlaylists.failed, ::playlistOfflineStatuses)
@@ -68,8 +78,15 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
 
     // The KTX edit helper discards commit's result; don't publish an unpersisted choice.
     @SuppressLint("UseKtx")
-    private suspend fun persistOfflinePlaylists(ids: Set<String>) = withContext(Dispatchers.IO) {
-        if (!preferences.edit().putStringSet(preferenceKey, ids).commit()) throw IOException("Offline preference unavailable")
+    private suspend fun persistOfflinePlaylists(pins: Map<String, PlaylistRetry?>) = withContext(Dispatchers.IO) {
+        val deadlines = pins.filterValues { it != null }
+        val editor = preferences.edit().putStringSet(preferenceKey, pins.keys)
+        if (deadlines.isEmpty()) editor.remove(retryKey) else editor.putString(retryKey, Json.encodeToString(deadlines))
+        ensureActive()
+        val current = sessions.commitLocalIfCurrent(identity) {
+            if (!editor.commit()) throw IOException("Offline preference unavailable")
+        }
+        if (!current) throw CancellationException("Playlist owner retired")
     }
 
     val personal = AccountPersonalSource(app.noBackupFilesDir, identity, sessions, scope,
@@ -268,11 +285,15 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                     diagnostics.event(event)
                 }
             }
-            val networkPolicy = combine(sessions.onlineGrant, cache.link) { grant, link -> grant to link }
-                .distinctUntilChanged().onEach { (grant, link) ->
-                    if (grant?.identity == identity && link != null) offlinePlaylists.networkPolicyChanged()
+            // Do not mistake initial validation after process reclamation or a JobService
+            // start for reconnection: both must respect the persisted schedule.
+            var hadLink = false
+            networkPolicy.onEach { (_, link) ->
+                if (link != null) {
+                    if (hadLink) offlinePlaylists.networkPolicyChanged()
+                    hadLink = true
                 }
-            networkPolicy.combine(downloadAllowed) { (grant, link), allowed -> grant to link.takeIf { allowed } }
+            }.combine(downloadAllowed) { (grant, link), allowed -> grant to link.takeIf { allowed } }
                 .distinctUntilChanged().collectLatest { (grant, link) ->
                 if (grant?.identity != identity) {
                     policy(OfflineDiagnosticEvent.POLICY_NO_GRANT)
@@ -288,7 +309,9 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                     return@collectLatest
                 }
                 policy(if (link.metered) OfflineDiagnosticEvent.POLICY_ELIGIBLE_METERED else OfflineDiagnosticEvent.POLICY_ELIGIBLE)
-                offlinePlaylists.download { id, wanted, trace ->
+                offlinePlaylists.download(repo.completeIds(), link.metered, authorized = {
+                    downloadAllowed.value && sessions.onlineGrant.value === grant && cache.link.value == link
+                }) { id, wanted, trace ->
                     trace?.step(OfflineDiagnosticStage.GRANT)
                     sessions.withOnlineGrant<Unit>(grant) {
                         // Explicit downloads may use metered data; background updates to an
@@ -299,7 +322,7 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
                                 repo.refresh(id, cache.options.value.cap, onProgress = { progress ->
                                     playlistProgress.update { it + (id to progress) }
                                 }, trace = trace, commit = { publish -> sessions.publishIfCurrent(grant, publish) }) {
-                                    wanted() && sessions.onlineGrant.value === grant && cache.link.value == link
+                                    wanted()
                                 }
                             } finally {
                                 playlistProgress.update { it - id }

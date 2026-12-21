@@ -67,6 +67,20 @@ class PlaylistQuickAddTest {
         assertEquals(1, source.commands.size)
     }
 
+    @Test fun dismissingAOneOffPickerCancelsTheMembershipWatchAndCannotSendLater() = runTest {
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(list), emptyList()))
+        val quick = PlaylistQuickAdd(source, backgroundScope)
+        val checking = async { quick.addOnce(list.id, song.id) }
+        runCurrent()
+        assertEquals(list.id, source.watching)
+        checking.cancel()
+        source.replica.replaceDetail(source.replica.version(list.id), list, listOf(entry))
+        runCurrent()
+        assertTrue(checking.isCancelled)
+        assertNull(source.watching)
+        assertTrue(source.commands.isEmpty())
+    }
+
     @Test fun anAcknowledgedSongCanBeAddedAgainAfterRemoval() = runTest {
         source.replica.receiveSnapshot(PersonalSnapshot(listOf(other), emptyList()))
         val quick = PlaylistQuickAdd(source, backgroundScope)

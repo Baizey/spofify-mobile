@@ -117,7 +117,7 @@ internal fun Long.seconds() = this / 1_000.0
 internal class AccountProjection(private val library: LocalPlaybackLibrary) {
     private var complete = emptyList<PlaybackTrack>()
     internal data class Pending(val command: AccountCommand, val rows: List<PlaybackTrack>?, var reflected: Boolean = false,
-        var accepted: Boolean = false, var terminalAt: Long? = null)
+        var accepted: Boolean = false, var terminalAt: Long? = null, val previousPositionMs: Long? = null)
     private var nextKey = FIRST_PREVIEW_KEY
 
     fun resetCollections() { complete = emptyList() }
@@ -128,8 +128,11 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         if (i >= 0) complete = if (i == 0) ordered else ordered.subList(i, ordered.size) + ordered.subList(0, i)
     }
 
-    fun prepare(command: AccountCommand, preview: PlaybackTrack?, projectedQueue: () -> List<PlaybackTrack>): Pending {
+    fun prepare(command: AccountCommand, preview: PlaybackTrack?, previousPositionMs: Long? = null,
+        projectedQueue: () -> List<PlaybackTrack>): Pending {
         val a = command.action
+        // Capture at issue: later samples for the outgoing visit must not flip an in-flight prediction.
+        if (a.kind == "previous") return Pending(command, null, previousPositionMs = previousPositionMs)
         if (a.kind != "play" && a.kind != "add") return Pending(command, null)
         val selection = a.getValue("selection").jsonObject
         val ref = selection["track"]?.let { playbackJson.decodeFromJsonElement<PlaybackTrackReference>(it) }
@@ -188,8 +191,8 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
                 else if (successor == 0L) s.copy(cursor = c.copy(desiredPlaying = false))
                 else select(successor)
             }
-            "previous" -> if (at < 0 || c.occurrence != source) s else {
-                val previous = LocalPlaybackQueue.predecessor(s.presentation(), c.positionMs.seconds())
+            "previous" -> if (at < 0 || c.occurrence != source || c.key != p.command.basis.key) s else {
+                val previous = LocalPlaybackQueue.predecessor(s.presentation(), (p.previousPositionMs ?: c.positionMs).seconds())
                 select(s.queue[previous].key)
             }
             "jump" -> a.long("key").let { if (s.queue.any { row -> row.key == it }) select(it) else s }

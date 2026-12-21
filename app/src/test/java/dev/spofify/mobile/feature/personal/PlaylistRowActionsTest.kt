@@ -31,6 +31,20 @@ class PlaylistRowActionsTest {
         assertTrue(canQueuePlaylistRow(current, first, online, downloaded = false))
     }
 
+    @Test fun privateQueueNeedsVerifiedAudioWithoutDisablingOnlinePlayOrRevalidatingAnIsolatedRow() {
+        val retained = online.copy(isolatedOutput = true)
+        assertTrue(canPlayPlaylistRow(state, selected, retained, downloaded = false))
+        for (player in listOf(retained, offline)) {
+            assertFalse(canQueueVisibleRow(state, selected, player, downloaded = false))
+            assertFalse(canQueuePlaylistRow(state, selected, player, downloaded = null))
+            assertTrue(canQueuePlaylistRow(state, selected, player, downloaded = true))
+        }
+        val stale = state.copy(summary = summary.copy(capabilities = summary.capabilities.copy(play = false)),
+            canRevalidateOnlineRow = true)
+        assertTrue(canPlayPlaylistRow(stale, selected, retained, downloaded = true))
+        assertFalse(canQueuePlaylistRow(stale, selected, retained, downloaded = true))
+    }
+
     @Test fun onlineRejectionIsVisibleAndDoesNotFallBackToAnotherOccurrence() {
         var calls = 0
         val result = activatePlaylistRow(state, selected, online, downloaded = false, play = { ref, context ->

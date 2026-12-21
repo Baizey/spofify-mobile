@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -96,6 +97,131 @@ class RoutingPlayerTest {
             assertEquals(10_000L, replacement.seekForwardIncrement)
             assertEquals(10_000L, replacement.seekBackIncrement)
             assertTrue(h.nativeCalls.isEmpty())
+        }
+    }
+
+    @Test fun miniNavigationWaitsForTheSharedVisitEvenWhenAllQueueKeysArePublished() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            h.frame("""{"type":"state","generation":1,"revision":2,"delta":{"queue":{"kind":"insert","rows":[
+                {"id":"middle","name":"B","artists":[],"albumId":"album","albumName":"Album","duration":120,"key":2,"order":2,"intent":"low"},
+                {"id":"tail","name":"C","artists":[],"albumId":"album","albumName":"Album","duration":120,"key":3,"order":3,"intent":"low"}]}}}""")
+            val first = h.target.presentation.miniPlayerState()
+            h.target.commitMiniSwipe(first.binding, previous = false, first.next?.key)
+            val pending = h.target.presentation.miniPlayerState()
+            assertEquals("middle", pending.track?.id)
+            assertTrue(h.target.presentation.view.queue.all { isPublishedQueueKey(it.key) })
+            assertTrue(pending.ready)
+            assertFalse(h.controller.next()) // The projection cannot address a second command yet.
+            assertNull(pending.next)
+            assertNull(pending.previous)
+            assertEquals(listOf("next"), h.commands)
+            h.frame("""{"type":"state","generation":1,"revision":3,"command":${h.lastCommand},
+                "delta":{"cursor":{"key":2,"occurrence":"visit-b","positionMs":0,"desiredPlaying":true}}}""")
+            val confirmed = h.target.presentation.miniPlayerState()
+            assertEquals("track", confirmed.previous?.id)
+            assertEquals("tail", confirmed.next?.id)
+            h.target.commitMiniSwipe(confirmed.binding, previous = false, confirmed.next?.key)
+            assertEquals(listOf("next", "next"), h.commands)
+        }
+    }
+
+    @Test fun pendingRestartChangesTheVisitButPendingSeekDoesNot() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            val initial = h.target.presentation.miniPlayerState()
+            assertEquals(initial.track, initial.previous)
+            h.target.previous()
+            val restarting = h.target.presentation.miniPlayerState()
+            assertEquals(initial.track, restarting.track)
+            assertNull(restarting.previous)
+            h.settleLastCommand()
+            assertEquals(initial, h.target.presentation.miniPlayerState())
+            h.target.seek(8.0)
+            assertEquals(initial.track, h.target.presentation.miniPlayerState().previous)
+        }
+    }
+
+    @Test fun miniPlayerNeverNavigatesToAnUnpublishedAppendOrPlayNextEntry() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            h.frame("""{"type":"state","generation":1,"revision":2,"delta":{"repeat":"all",
+                "queue":{"kind":"insert","rows":[{"id":"middle","name":"B","artists":[],"albumId":"album",
+                "albumName":"Album","duration":120,"key":2,"order":2,"intent":"low"}]}}}""")
+            val before = h.target.presentation.miniPlayerState()
+            assertEquals("middle", before.previous?.id)
+            assertTrue(h.target.queueTrack(PlaybackTrackReference("tail")))
+            val pending = h.target.presentation.miniPlayerState()
+            val added = h.target.presentation.view.queue.last()
+            assertEquals("tail", added.id)
+            assertFalse(isPublishedQueueKey(added.key))
+            assertNull(pending.previous)
+            assertEquals("middle", pending.next?.id)
+            h.target.commitMiniSwipe(before.binding, previous = true, before.previous?.key)
+            h.target.commitMiniSwipe(pending.binding, previous = true, added.key)
+            assertEquals(listOf("add"), h.commands)
+            h.settleLastCommand()
+            assertTrue(h.target.queueTrack(PlaybackTrackReference("tail"), next = true))
+            val inserted = h.target.presentation.miniPlayerState()
+            assertNull(inserted.next)
+            assertEquals("middle", inserted.previous?.id)
+            h.target.commitMiniSwipe(inserted.binding, previous = false, h.target.presentation.view.queue[1].key)
+            assertEquals(listOf("add", "add"), h.commands)
+            h.target.commitMiniSwipe(inserted.binding, previous = true, inserted.previous?.key)
+            assertEquals(listOf("add", "add", "previous"), h.commands)
+            assertEquals("middle", h.target.presentation.view.current?.id)
+        }
+    }
+
+    @Test fun detachedMiniPlayerRevokesBothDirectionsAtCommitButCanStillResume() = runTest {
+        Harness(this).use { h ->
+            h.remotePlaying()
+            h.frame("""{"type":"state","generation":1,"revision":2,"delta":{"repeat":"all"}}""")
+            val attached = h.target.presentation.miniPlayerState()
+            assertEquals(attached.track, attached.previous)
+            assertEquals(attached.track, attached.next)
+            h.frame("""{"type":"ownership","owner":{"generation":1,"deviceId":"remote"},
+                "devices":[{"deviceId":"phone","name":"Phone","canPlay":true}]}""")
+            val detached = h.target.presentation.miniPlayerState()
+            assertTrue(detached.ready)
+            assertNull(detached.previous)
+            assertNull(detached.next)
+            h.target.commitMiniSwipe(attached.binding, previous = true, attached.previous?.key)
+            h.target.commitMiniSwipe(attached.binding, previous = false, attached.next?.key)
+            assertTrue(h.commands.isEmpty())
+            h.target.toggle()
+            assertEquals(listOf("resume"), h.commands)
+        }
+    }
+
+    @Test fun miniPlayerChecksTheLiveDecoderWithoutFreezingThePointerDownTarget() = runTest {
+        Harness(this).use { h ->
+            h.manualQueue()
+            h.target.next(); runCurrent()
+            h.target.seek(2.95); runCurrent()
+            val held = h.target.presentation.miniPlayerState()
+            assertEquals("track", held.previous?.id)
+            val starts = h.audioExecutions
+            h.decoderPosition(3.08) // New native position, no published sample yet.
+            assertEquals(2.95, h.target.presentation.elapsed, .001)
+            h.target.commitMiniSwipe(held.binding, previous = true, held.previous?.key)
+            runCurrent()
+            assertEquals(starts, h.audioExecutions)
+            assertEquals(held.binding.context, h.target.presentation.gestureContext)
+            advanceTimeBy(251); runCurrent()
+            val updated = h.target.presentation.miniPlayerState()
+            assertEquals(held.binding, updated.binding)
+            assertEquals(held.track, updated.previous)
+            h.target.commitMiniSwipe(held.binding, previous = true, updated.previous?.key)
+            runCurrent()
+            assertEquals(starts + 1, h.audioExecutions)
+            assertEquals("middle", h.target.presentation.view.current?.id)
+            assertEquals(0.0, h.target.presentation.elapsed, .001)
+            // Non-preview transport still follows the live decoder immediately.
+            h.decoderPosition(3.08)
+            h.target.previous(); runCurrent()
+            assertEquals(starts + 2, h.audioExecutions)
+            assertEquals("middle", h.target.presentation.view.current?.id)
         }
     }
 
@@ -279,6 +405,7 @@ class RoutingPlayerTest {
         }
         private val audio = object : AudioExecutor {
             private var facts = AudioFacts()
+            fun position(seconds: Double) { facts = facts.copy(elapsed = seconds) }
             override val observations = emptyFlow<AudioObservation>()
             override suspend fun prepare(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double) = AudioResult.OK
             override suspend fun execute(binding: AudioBinding, track: PlaybackTrack?, elapsed: Double,
@@ -321,11 +448,15 @@ class RoutingPlayerTest {
         val player = RoutingPlayer(native, target) { controllerRequest }
         private val envelopes get() = sent.map { Json.parseToJsonElement(it).jsonObject }
             .filter { it.getValue("type").jsonPrimitive.content == "command" }
+        val lastCommand get() = envelopes.last()
         private val actions get() = envelopes.map { it.getValue("action").jsonObject }
         val commands: List<String> get() = actions.map { it.getValue("type").jsonPrimitive.content }
         val seekPositionsMs: List<Long> get() = actions.filter { it.getValue("type").jsonPrimitive.content == "seek" }
             .map { it.getValue("positionMs").jsonPrimitive.content.toLong() }
         val seeks: List<Double> get() = seekPositionsMs.map { it / 1000.0 }
+
+        fun decoderPosition(seconds: Double) = audio.position(seconds)
+        suspend fun frame(message: String) { incoming.send(message); scope.runCurrent() }
 
         suspend fun settleLastCommand() {
             val id = envelopes.last().getValue("id")
