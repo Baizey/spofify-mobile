@@ -73,9 +73,9 @@ check_device() {
     fi
 }
 
-# Emulator 37.3.10 crashes on Horizon captures under SwiftShader. Use a disposable
-# Lavapipe AVD here; keep the existing renderer for timing-sensitive player tests.
-start_avd mobile-horizon lavapipe
+# Emulator 37.3.10 crashes under SwiftShader when rendering Horizon, including
+# album and artist detail. Keep browse interactions and captures on Lavapipe.
+start_avd mobile-browse lavapipe
 status=0
 timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
     | tee "$outputs/horizon-instrumentation.txt" || status=$?
@@ -90,9 +90,7 @@ for state_name in expanded compact large; do
     "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
     test -s "$outputs/$name"
 done
-stop_avd
 
-start_avd mobile-credit swiftshader_indirect
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
     -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test,$horizon_test" "$runner" \
@@ -130,6 +128,10 @@ fi
 for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
+
+# Keep the faster renderer and a fresh device for timing-sensitive playback tests.
+stop_avd
+start_avd mobile-credit swiftshader_indirect
 
 # Verify the real picker on the stock emulator configuration before resizing for lyrics.
 status=0
