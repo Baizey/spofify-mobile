@@ -129,11 +129,8 @@ for name in "${renders[@]}"; do
     test -s "$outputs/$name"
 done
 
-# Keep the faster renderer and a fresh device for timing-sensitive playback tests.
-stop_avd
-start_avd mobile-credit swiftshader_indirect
-
-# Verify the real picker on the stock emulator configuration before resizing for lyrics.
+# Like the other text editors, the device rename sheet runs on the stock browse
+# AVD, not during the playback AVD's first keyboard initialization.
 status=0
 "$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test" "$runner" \
     | tee "$outputs/device-picker-instrumentation.txt" || status=$?
@@ -146,10 +143,15 @@ for name in "${picker_renders[@]}"; do
     fi
 done
 if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
-    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
+    "$adb" -s "$serial" logcat -d -t 3000 > "$outputs/device-picker-logcat.txt"
+    "$adb" -s "$serial" exec-out screencap -p > "$outputs/device-picker-failure.png"
     exit 1
 fi
 for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
+
+# Keep the faster renderer and a fresh device for timing-sensitive playback tests.
+stop_avd
+start_avd mobile-credit swiftshader_indirect
 
 # Render the real horizontal seek control and appearance picker at two Android screen widths.
 "$adb" -s "$serial" shell wm density 320
