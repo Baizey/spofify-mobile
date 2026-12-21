@@ -24,6 +24,11 @@ stop_avd() {
     fi
 }
 cleanup() {
+    if [[ $? != 0 && -n "$emu_pid" ]]; then
+        ps -p "$emu_pid" -o pid,stat,rss,etime,comm >&2 || true
+        free -h >&2 || true
+        tail -40 "$state/emulator.log" >&2 || true
+    fi
     stop_avd
     "$adb" kill-server || true
     rm -rf -- "$state"
@@ -71,11 +76,17 @@ horizon_test=dev.spofify.mobile.feature.personal.PlaylistHorizonTest
 check_device() {
     if ! timeout 5 "$adb" -s "$serial" get-state 2>/dev/null | grep -x device >/dev/null; then
         echo "Hosted emulator disconnected" >&2
-        ps -p "$emu_pid" -o pid,stat,rss,etime,comm >&2 || true
-        free -h >&2
-        grep -Ei 'fatal|error|warning|panic|crash' "$state/emulator.log" | tail -30 >&2 || true
         exit 1
     fi
+}
+
+# One binary-safe shell per batch. With pipefail, a missing frame or a broken
+# transport fails the batch; tar still saves available images for diagnostics.
+pull_renders() {
+    local name
+    "$adb" -s "$serial" shell -T run-as dev.spofify.mobile tar -C cache -cf - "$@" \
+        | tar -C "$outputs" -xf - -- "$@" || return 1
+    for name in "$@"; do test -s "$outputs/$name" || return 1; done
 }
 
 # Pair the short Horizon run with playback to balance the two independent runners.
@@ -92,11 +103,7 @@ if [[ $suite != compose ]]; then
         exit 1
     fi
 
-    for state_name in expanded compact large; do
-        name="playlist-horizon-$state_name.png"
-        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-        test -s "$outputs/$name"
-    done
+    pull_renders playlist-horizon-{expanded,compact,large}.png
     stop_avd
 fi
 
@@ -125,18 +132,11 @@ if [[ $suite != playback ]]; then
         artist-loading-compact-large-text-identity.png artist-loading-compact-large-text-releases.png
         artist-loading-sparse-guests.png artist-loading-sparse-single.png artist-loading-sparse-complete.png)
     "$adb" -s "$serial" logcat -d -s ArtistLoadingTest:I > "$outputs/artist-loading-measurements.txt"
-    for name in "${renders[@]}"; do
-        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-        fi
-    done
+    pull_renders "${renders[@]}" || status=1
     if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/instrumentation.txt"; then
         "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
         exit 1
     fi
-    for name in "${renders[@]}"; do
-        test -s "$outputs/$name"
-    done
 
     # Verify the real picker on the stock emulator configuration before resizing for lyrics.
     status=0
@@ -145,16 +145,11 @@ if [[ $suite != playback ]]; then
     picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
         device-picker-trigger-unknown.png device-picker-trigger-offline.png device-picker-unselected.png
         resume.tsv resume-{00..15}.png)
-    for name in "${picker_renders[@]}"; do
-        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-        fi
-    done
+    pull_renders "${picker_renders[@]}" || status=1
     if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
         "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
         exit 1
     fi
-    for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 fi
 
 if [[ $suite == compose ]]; then exit 0; fi
@@ -171,39 +166,25 @@ for width in 320 600; do
         renders+=("seekbar-$key-${width}dp.png")
     done
     if [[ "$width" == 320 ]]; then renders+=(wave.tsv wave-{00..15}.png); fi
-    for name in "${renders[@]}"; do
-        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-        fi
-    done
+    pull_renders "${renders[@]}" || status=1
     if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/seekbar-${width}dp.txt"; then
         tail -80 "$state/seekbar-${width}dp.txt" >&2
         exit 1
     fi
-    for name in "${renders[@]}"; do test -s "$outputs/$name"; done
 done
 
 # Use the actual Android configuration on this disposable emulator, not a local-density override.
 "$adb" -s "$serial" shell wm size 640x1140
 "$adb" -s "$serial" shell wm density 320
 run_lyrics_case() {
-    local scale=$1 method=$2 prefix=${3%.png} render status=0
+    local scale=$1 method=$2 prefix=${3%.png} status=0
     shift 2
     "$adb" -s "$serial" shell settings put system font_scale "$scale" || return 1
     "$adb" -s "$serial" shell am instrument -w -r -e lyricsHosted true -e class "$lyrics_test#$method" "$runner" \
         | tee "$state/$prefix-instrumentation.txt" || status=$?
     # Keep any frames rendered before a failed assertion; passing cases still require every frame.
-    for render in "$@"; do
-        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$render"; then
-            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$render" > "$outputs/$render" || return 1
-        fi
-    done
-    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$state/$prefix-instrumentation.txt"; then
-        return 1
-    fi
-    for render in "$@"; do
-        test -s "$outputs/$render" || return 1
-    done
+    pull_renders "$@" || return 1
+    [[ "$status" == 0 ]] && grep -Eq '^OK \(1 test\)' "$state/$prefix-instrumentation.txt"
 }
 lyrics_status=0
 run_lyrics_case 1.0 defaultAt320dpGuardsNativeGesturesAndPreservesPause \
@@ -277,9 +258,7 @@ status=0
 "$adb" -s "$serial" shell am instrument -w -r -e class "$skip_test" "$runner" \
     | tee "$outputs/offline-skips.txt" || status=$?
 if wait "$recorder"; then "$adb" -s "$serial" pull /sdcard/offline-skips.mp4 "$outputs/offline-skips.mp4" || true; fi
-for index in {0..6} missing; do
-    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/skip-$index.png" > "$outputs/skip-$index.png"
-done
+pull_renders skip-{0..6}.png skip-missing.png || status=1
 if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(1 test\)' "$outputs/offline-skips.txt"; then
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/offline-skips-logcat.txt"
     exit 1
