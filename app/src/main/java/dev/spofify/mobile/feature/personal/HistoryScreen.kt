@@ -1,9 +1,5 @@
 package dev.spofify.mobile.feature.personal
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.icu.text.DateTimePatternGenerator
 import android.icu.text.SimpleDateFormat
 import android.icu.util.GregorianCalendar
@@ -12,8 +8,7 @@ import android.icu.util.ULocale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -29,23 +24,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -56,7 +50,6 @@ import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.*
 import dev.spofify.mobile.playback.*
-import java.text.NumberFormat
 import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
@@ -90,37 +83,11 @@ internal fun HistoryScreen(
     val verified = key(music) { music.verifiedDownloads.collectAsStateWithLifecycle().value }
     val access = HistoryTrackAccess(workOffline, verified)
     val source = music.personal.calendarHistory
-    HistoryTabs(selected.tab, onSelect = { selection.value = selection.value.changeTab(it, source.snapshot(selection.value).currentMonth) }) {
-        if (selected.tab == HistoryTab.RECENT) RecentScreen(music.personal, loader, playback, navigate, access)
-        else CalendarTop(source, selection, loader, visible, navigate, playback, access)
-    }
-}
-
-@Composable
-internal fun HistoryTabs(tab: HistoryTab, onSelect: (HistoryTab) -> Unit, content: @Composable () -> Unit) {
-    val largeText = LocalDensity.current.fontScale > 1.3f
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = gutter, vertical = 6.dp),
-            contentAlignment = Alignment.CenterStart) {
-            Text("History", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    if (selected.tab == HistoryTab.RECENT) {
+        RecentScreen(music.personal, loader, playback, navigate, access, visible) {
+            selection.value = selection.value.changeTab(it, source.snapshot(selection.value).currentMonth)
         }
-        Row(Modifier.fillMaxWidth().selectableGroup()) {
-            HistoryTab.entries.forEach { choice ->
-                val selected = choice == tab
-                val colors = MaterialTheme.colorScheme
-                Box(Modifier.weight(if (largeText) choice.label.length + 2f else 1f).heightIn(min = 48.dp)
-                    .selectable(selected, role = Role.Tab, onClick = { onSelect(choice) })
-                    .padding(horizontal = 4.dp, vertical = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(choice.label, style = MaterialTheme.typography.labelLarge, maxLines = if (largeText) 2 else 1,
-                        textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
-                        color = if (selected) colors.primary else colors.onSurfaceVariant)
-                    if (selected) Box(Modifier.align(Alignment.BottomCenter).width(48.dp).height(2.dp).background(colors.primary))
-                }
-            }
-        }
-        ListRowDivider()
-        content()
-    }
+    } else CalendarTop(source, selection, loader, visible, navigate, playback, access)
 }
 
 @Composable
@@ -128,22 +95,8 @@ private fun CalendarTop(
     source: CalendarHistorySource, selection: MutableStateFlow<TopSelection>, loader: ImageLoader,
     visible: Boolean, navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
 ) {
-    val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LifecycleResumeEffect(source, visible, context) {
-        val receiver = if (visible) object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { source.clockChanged() }
-        } else null
-        if (receiver != null) {
-            ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
-                addAction(Intent.ACTION_TIMEZONE_CHANGED)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_DATE_CHANGED)
-            }, ContextCompat.RECEIVER_NOT_EXPORTED)
-            source.clockChanged()
-        }
-        onPauseOrDispose { if (receiver != null) context.unregisterReceiver(receiver) }
-    }
+    HistoryClockEffect(visible, source::clockChanged)
     val view by remember(source, selection) { source.view(selection) }
         .collectAsStateWithLifecycle(initialValue = source.snapshot(selection.value))
     LaunchedEffect(source, selection, lifecycle, visible) {
@@ -161,34 +114,41 @@ internal fun CalendarTopContent(
     val largeText = LocalDensity.current.fontScale > 1.3f
     val result = view.result
     val selected = view.selection
-    val listState = key(selected.tab, view.period, selected.kind, view.timeZone) { rememberLazyListState() }
+    val listState = key(selected.tab, view.period, selected.kind, view.timeZone) {
+        rememberDaybookList(result?.items?.firstOrNull()?.id)
+    }
     val player = playback?.observeRows()
     val notice = LocalActionNotice.current
-    var rankSheet by remember(selected.tab) { mutableStateOf(false) }
-    var dateSheet by remember(selected.tab) { mutableStateOf(false) }
+    var rankSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
+    var dateSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
-    Column(Modifier.fillMaxSize()) {
-        TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
-            openDate = { dateSheet = true }, openRank = { rankSheet = true })
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(bottom = 8.dp)) {
-            when (view.status) {
-                TopStatus.LOADING -> item("loading") {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 10.dp))
+    HistoryTabs(selected.tab, onSelect = { choose(selected.changeTab(it, view.currentMonth)) }, list = listState,
+        totalPlays = result?.totalPlays, filters = {
+            TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
+                openDate = { dateSheet = true }, openRank = { rankSheet = true })
+        }) {
+        Column(Modifier.fillMaxSize()) {
+            when {
+                result == null && view.status == TopStatus.OFFLINE -> DaybookStatus("Top not available offline")
+                result == null && view.status == TopStatus.UNAVAILABLE -> DaybookStatus("Top unavailable")
+                else -> Column(Modifier.padding(horizontal = gutter)) {
+                    PersonalStatus(view.status == TopStatus.LOADING, "Couldn’t update Top".takeIf { view.status == TopStatus.UNAVAILABLE })
                 }
-                TopStatus.UNAVAILABLE -> item("unavailable") { HistoryStatus(if (result == null) "Top unavailable" else "Couldn’t update Top") }
-                TopStatus.OFFLINE -> if (result == null) item("offline") { HistoryStatus("Top not available offline") }
-                TopStatus.READY -> Unit
             }
-            if (result != null) {
-                if (result.items.isEmpty()) item("empty") {
-                    HistoryStatus(when {
-                        result.totalPlays != 0L -> "No ${selected.kind.wire} attributed"
-                        result.key.period == null -> "Nothing played yet"
-                        else -> "No plays in this period"
-                    })
-                }
-                items(result.items, key = { "row:${result.key.kind.wire}:${it.id}" }) { row ->
-                    RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, notice = notice)
+            if (result != null && result.items.isEmpty()) {
+                DaybookStatus(when {
+                    result.totalPlays != 0L -> "No ${selected.kind.wire} attributed"
+                    result.key.period == null -> "Nothing played yet"
+                    else -> "No plays in this period"
+                })
+            } else if (result != null) {
+                // The response is already in rank and playback order. Only reverse the visual axis.
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
+                    contentPadding = PaddingValues(bottom = DaybookBottomPadding)) {
+                    itemsIndexed(result.items, key = { _, row -> "row:${result.key.kind.wire}:${row.id}" }) { index, row ->
+                        RankedRow(row, result, trackIds, loader, navigate, playback, access, player, largeText,
+                            rowGutter = 12, rank = index + 1, notice = notice)
+                    }
                 }
             }
         }
@@ -207,31 +167,39 @@ internal fun CalendarTopContent(
 
 @Composable
 private fun TopToolbar(view: CalendarHistoryView, locale: Locale, step: (Boolean) -> Unit, openDate: () -> Unit, openRank: () -> Unit) {
-    val unit = view.selection.tab.calendarUnit
-    val rank: @Composable () -> Unit = { RankTrigger(view.selection.kind, openRank) }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 6.dp)) {
-        val stack = maxWidth < 350.dp && LocalDensity.current.fontScale > 1.25f || LocalDensity.current.fontScale > 1.5f
-        if (unit == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { rank() }
-        else if (stack) Column {
-            CalendarStepper(view, locale, Modifier.fillMaxWidth(), step, openDate)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { rank() }
-        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            CalendarStepper(view, locale, Modifier.weight(1f), step, openDate)
-            rank()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        val narrow = maxWidth < 400.dp
+        val inset = if (narrow) 6.dp else 12.dp
+        val density = LocalDensity.current
+        // Reserve the longest labels at their actual text sizes (Android scales sp nonlinearly).
+        val kindWidth = with(density) { 14.sp.toDp() * 4.25f } + 32.dp // seven mono glyphs, chevron and gap
+        val rankWidth = maxOf(if (narrow) 94.dp else 115.dp, kindWidth)
+        val dateWidth = maxWidth - inset * 2 - rankWidth - Spacing.target * 2
+        val stack = view.selection.tab.calendarUnit != null && dateWidth < with(density) { 12.5.sp.toDp() * 8.8f }
+        Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
+            if (stack) CalendarStepper(view, locale, Modifier.fillMaxWidth(), step, openDate)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    view.selection.tab.calendarUnit == null -> Text("All time", Modifier.weight(1f).padding(start = 10.dp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                    stack -> Spacer(Modifier.weight(1f))
+                    else -> CalendarStepper(view, locale, Modifier.weight(1f), step, openDate)
+                }
+                RankTrigger(view.selection.kind, rankWidth, openRank)
+            }
         }
     }
-    ListRowDivider()
 }
 
 @Composable
-private fun RankTrigger(kind: HistoryTopKind, openRank: () -> Unit) {
-    OutlinedButton(openRank, Modifier.heightIn(min = 48.dp).widthIn(min = 100.dp)
+private fun RankTrigger(kind: HistoryTopKind, width: Dp, openRank: () -> Unit) {
+    Button(openRank, Modifier.heightIn(min = Spacing.target).width(width)
         .semantics { contentDescription = "Rank by: ${kind.label()}" }, shape = SpofifySurfaces.control,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-        Text(kind.label())
-        Spacer(Modifier.width(10.dp))
-        SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(16.dp))
+        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface), contentPadding = PaddingValues(0.dp)) {
+        Text(kind.label(), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+        Spacer(Modifier.width(if (width < 115.dp) 6.dp else 10.dp))
+        SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(15.dp))
     }
 }
 
@@ -242,10 +210,16 @@ private fun CalendarStepper(view: CalendarHistoryView, locale: Locale, modifier:
     val title = remember(view.period, locale, month) { view.period?.label(locale) ?: if (month) "This month" else "This year" }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         PeriodStep(true, "Previous $unit", view.canGoEarlier) { step(true) }
-        TextButton(openDate, Modifier.weight(1f).heightIn(min = 48.dp), enabled = view.period != null,
-            contentPadding = PaddingValues(vertical = 4.dp)) {
-            Text(title, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val tight = maxWidth < with(LocalDensity.current) { 14.sp.toDp() * 8.5f } + 21.dp
+            TextButton(openDate, Modifier.fillMaxWidth().heightIn(min = Spacing.target)
+                .semantics { contentDescription = "Choose $unit: $title" }, enabled = view.period != null,
+                contentPadding = PaddingValues(vertical = 4.dp)) {
+                Text(title, Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = if (tight) 12.5.sp else 14.sp,
+                        letterSpacing = (-.5).sp), textAlign = TextAlign.Center)
+                if (!tight) SpofifyIcon(SpofifyGlyph.Down, null, Modifier.padding(start = 6.dp).size(15.dp))
+            }
         }
         PeriodStep(false, "Next $unit", view.canGoLater) { step(false) }
     }
@@ -268,14 +242,13 @@ private fun RankSheet(selectedKind: HistoryTopKind, onDismiss: () -> Unit, choos
             HistoryTopKind.entries.forEach { kind ->
                 val active = kind == selectedKind
                 val colors = MaterialTheme.colorScheme
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(SpofifySurfaces.control)
+                Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(SpofifySurfaces.control)
                     .background(if (active) colors.primary.copy(alpha = .14f) else colors.surface)
                     .selectable(active, role = Role.RadioButton, onClick = { choose(kind) })
                     .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(kind.label(), Modifier.weight(1f), color = if (active) colors.primary else colors.onSurface)
                     if (active) SpofifyIcon(SpofifyGlyph.Check, null, tint = colors.primary)
                 }
-                if (!active && kind != HistoryTopKind.GENRES) ListRowDivider(Modifier.padding(horizontal = 8.dp))
             }
         }
     }
@@ -284,40 +257,62 @@ private fun RankSheet(selectedKind: HistoryTopKind, onDismiss: () -> Unit, choos
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale: Locale, onDismiss: () -> Unit, choose: (HistoryPeriod) -> Unit) {
-    var year by remember { mutableStateOf(period.year.toString()) }
-    var month by remember { mutableIntStateOf(period.month ?: 1) }
+    var year by rememberSaveable { mutableStateOf(period.year.toString()) }
+    var month by rememberSaveable { mutableIntStateOf(period.month ?: 1) }
     val pickedYear = year.toIntOrNull()?.takeIf { it in 1..currentMonth.year }
     val monthMode = period.month != null
     val latestMonth = if (pickedYear == currentMonth.year) requireNotNull(currentMonth.month) else 12
     val valid = pickedYear != null && (!monthMode || month <= latestMonth)
+    fun changeYear(text: String) {
+        year = text.mapNotNull { it.digitToIntOrNull() }.take(4).joinToString("")
+        if (year.toIntOrNull() == currentMonth.year) month = minOf(month, requireNotNull(currentMonth.month))
+    }
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
             .padding(start = gutter, end = gutter, bottom = 12.dp)) {
             SheetHeading(if (monthMode) "Choose month" else "Choose year")
-            OutlinedTextField(year, { text ->
-                year = text.mapNotNull { it.digitToIntOrNull() }.take(4).joinToString("")
-                if (year.toIntOrNull() == currentMonth.year) month = minOf(month, requireNotNull(currentMonth.month))
-            }, Modifier.fillMaxWidth(), label = { Text("Year") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            if (monthMode) {
-                FlowRow(Modifier.padding(top = 8.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (candidate in 1..12) FilterChip(selected = candidate == month, onClick = { month = candidate },
-                        label = { Text(remember(candidate, locale) { HistoryPeriod(2000, candidate).label(locale, "MMM") }) },
-                        enabled = pickedYear != null && candidate <= latestMonth, modifier = Modifier.heightIn(min = 48.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                PeriodStep(true, "Previous year", pickedYear != null && pickedYear > 1) {
+                    pickedYear?.let { changeYear((it - 1).toString()) }
+                }
+                OutlinedTextField(year, ::changeYear, Modifier.weight(1f), label = { Text("Year") }, singleLine = true,
+                    isError = year.isNotEmpty() && pickedYear == null, shape = SpofifySurfaces.control,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                PeriodStep(false, "Next year", pickedYear != null && pickedYear < currentMonth.year) {
+                    pickedYear?.let { changeYear((it + 1).toString()) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                TextButton(onDismiss) { Text("Cancel") }
-                Button(onClick = { pickedYear?.let { choose(HistoryPeriod(it, month.takeIf { monthMode })) } }, enabled = valid) { Text("Done") }
+            if (monthMode) {
+                val colors = MaterialTheme.colorScheme
+                FlowRow(Modifier.fillMaxWidth().padding(top = 14.dp).selectableGroup(), maxItemsInEachRow = 3,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    for (candidate in 1..12) {
+                        val enabled = pickedYear != null && candidate <= latestMonth
+                        val active = candidate == month
+                        val label = remember(candidate, locale) { HistoryPeriod(2000, candidate).label(locale, "MMM") }
+                        Box(Modifier.weight(1f).heightIn(min = Spacing.target).clip(SpofifySurfaces.control)
+                            .background(if (active && enabled) colors.primary else colors.surfaceVariant)
+                            .selectable(active, enabled, role = Role.RadioButton, onClick = { month = candidate })
+                            .padding(4.dp), contentAlignment = Alignment.Center) {
+                            Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = when {
+                                    !enabled -> colors.onSurface.copy(alpha = .38f)
+                                    active -> colors.onPrimary
+                                    else -> colors.onSurface
+                                })
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onDismiss, Modifier.weight(1f).heightIn(min = Spacing.target)) { Text("Cancel") }
+                Button(onClick = { pickedYear?.let { choose(HistoryPeriod(it, month.takeIf { monthMode })) } },
+                    modifier = Modifier.weight(1f).heightIn(min = Spacing.target), enabled = valid) { Text("Done") }
             }
         }
     }
-}
-
-@Composable
-private fun HistoryStatus(text: String) {
-    Text(text, Modifier.padding(horizontal = gutter, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -326,9 +321,17 @@ internal fun RankedMusicRow(
     navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: RowPlayback?,
     largeText: Boolean, rowGutter: Int = MusicRowGeometry.EDGE_GUTTER, notice: (String?) -> Unit,
 ) {
-    val locale = LocalConfiguration.current.locales[0]
-    val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
-    val plays = "${count.format(row.plays)} ${if (row.plays == 1L) "play" else "plays"}"
+    RankedRow(row, result, trackIds, loader, navigate, playback, access, player, largeText, rowGutter, rank = null, notice = notice)
+}
+
+@Composable
+private fun RankedRow(
+    row: HistoryTopRow, result: HistoryTopResult, trackIds: List<String>, loader: ImageLoader,
+    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess, player: RowPlayback?,
+    largeText: Boolean, rowGutter: Int, rank: Int?, notice: (String?) -> Unit,
+) {
+    val plays = playCount(row.plays)
+    val stack = largeText || plays.length > 13
     val item = row.item?.copy(name = row.name)
     if (item != null && !row.metadataMissing) {
         val isTrack = item.kind == MusicKind.TRACK
@@ -343,8 +346,8 @@ internal fun RankedMusicRow(
                     else PLAYBACK_ACTION_UNAVAILABLE)
             }
         }
-        MusicRow(item, loader, gutter = rowGutter, availability = plays, onNavigate = navigate,
-            availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = largeText,
+        MusicRow(item, loader, gutter = rowGutter, rank = rank, availability = plays, onNavigate = navigate,
+            availabilityNote = if (isTrack) access.badge(row.id) else null, stackAvailability = stack,
             cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
             onQueue = if (playable) ({ queue(false) }) else null,
             onPlayNext = if (playable) ({ queue(true) }) else null,
@@ -352,14 +355,16 @@ internal fun RankedMusicRow(
             menuBinding = playback to result, gestureBinding = playback to personalGestureBinding(result, null, player),
             onOpen = open)
     } else HistoryFact(row.id, row.name.ifBlank { if (row.metadataMissing) "Music unavailable" else "Unknown title" },
-        plays, result.key.kind.musicKind, stackAvailability = largeText)
+        plays, result.key.kind.musicKind, stack, rank, rowGutter)
 }
 
 @Composable
-private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean) {
+private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind?, stackAvailability: Boolean, rank: Int?, rowGutter: Int) {
     val cue = currentTrackCue(kind, id)
-    Row(Modifier.fillMaxWidth().trackRowCue(cue).heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
-        .padding(horizontal = gutter, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
+    val highlight = if (cue != TrackRowCue.NONE) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .11f)) else Modifier
+    Row(Modifier.fillMaxWidth().then(highlight).trackRowCue(cue).heightIn(min = MusicRowGeometry.MIN_HEIGHT.dp)
+        .padding(horizontal = rowGutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (rank != null) MusicRank(rank)
         if (kind != null) {
             val glyph = when (kind) {
                 MusicKind.TRACK -> SpofifyGlyph.Note
@@ -375,7 +380,8 @@ private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind
             Spacer(Modifier.width(MusicRowGeometry().identityGap.dp))
         }
         val title: @Composable (Modifier) -> Unit = {
-            Text(name, it, color = cue.titleColor(), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            Text(name, it, color = cue.titleColor(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
         }
         val count: @Composable (Modifier) -> Unit = {
             Text(plays, it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -385,7 +391,7 @@ private fun HistoryFact(id: String, name: String, plays: String, kind: MusicKind
             count(Modifier)
         } else {
             title(Modifier.weight(1f))
-            count(Modifier.padding(start = 8.dp, end = MusicRowGeometry.ACTION_SLOT.dp))
+            count(Modifier.padding(start = 8.dp, end = if (kind == null) 8.dp else MusicRowGeometry.ACTION_SLOT.dp))
         }
     }
     ListRowDivider()
