@@ -98,13 +98,10 @@ internal class PlaylistOfflinePreference(
                 if (id !in saved) download = minOf(download, pin.retry?.at ?: 0L)
                 else if (pin.retry != null) refresh = minOf(refresh, pin.retry.at)
             }
-            when {
-                download == Long.MAX_VALUE && refresh == Long.MAX_VALUE -> PlaylistWork.Idle
-                download == Long.MAX_VALUE -> PlaylistWork.Needed(refresh, unmetered = true, eligible = link?.metered == false)
-                // A later explicit save must still be able to wake a reclaimed process on metered data.
-                else -> PlaylistWork.Needed(if (link?.metered == false) minOf(refresh, download) else download,
-                    unmetered = false, eligible = link != null)
-            }
+            // Do not discard either wakeup based on today's network. Android may be the
+            // only owner left to observe an unmetered link becoming available tomorrow.
+            if (download == Long.MAX_VALUE && refresh == Long.MAX_VALUE) PlaylistWork.Idle
+            else PlaylistWork(download.takeUnless { it == Long.MAX_VALUE }, refresh.takeUnless { it == Long.MAX_VALUE }, link)
         }.distinctUntilChanged()
 
     /** One child per pin within the caller's policy. Changing a sibling never restarts it. */
@@ -148,17 +145,21 @@ internal class PlaylistOfflinePreference(
                     if (!current()) throw CancellationException("Playlist work retired")
                     refresh(id, ::current, trace)
                 }
-                if (!current()) return
+                if (!scope.isActive || pins.value?.get(id)?.token !== token) return
+                if (!current() && (failure?.offlineCooldownMs() ?: 0L) <= 0L) return
                 val next = failure?.let { PlaylistRetry.after(it, prior, now()) }
-                choices.withLock {
-                    if (!current()) return
-                    if (prior != next) {
-                        val records = requireNotNull(pins.value).mapValues { (key, pin) -> if (key == id) next else pin.retry }
-                        try { persist(records) }
+                // An observed server floor belongs to the pin, not the retiring network
+                // worker. Publish before suspending; serialize its write with pin/unpin in
+                // the account scope, using the latest choices rather than an old snapshot.
+                update { it.copy(retry = next, refreshed = next == null) }
+                if (prior != next) scope.launch {
+                    choices.withLock {
+                        val records = pins.value ?: return@withLock
+                        if (records[id]?.token !== token) return@withLock
+                        try { persist(records.mapValues { it.value.retry }) }
                         catch (_: IOException) { /* Still enforce the cooldown in this process. */ }
                     }
-                    if (current()) update { it.copy(retry = next, refreshed = next == null) }
-                }
+                }.join()
                 if (next == null || next.stopped) return
             } finally { update { it.copy(attempting = false) } }
         }

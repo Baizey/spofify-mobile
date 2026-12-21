@@ -1,9 +1,17 @@
 package dev.spofify.mobile.core.offline
 
+import dev.spofify.mobile.core.auth.AuthFailure
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+
+/** Both offline metadata and versioned audio can carry a server-imposed minimum delay. */
+fun Exception.offlineCooldownMs(): Long = when (this) {
+    is OfflineException -> retryAfterMs ?: 0L
+    is AuthFailure -> retryAfterMs
+    else -> 0L
+}
 
 /** A playlist can durably defer a server cooldown and release Android's job and storage permits. */
 internal class PlaylistRefresh : AbstractCoroutineContextElement(Key) {

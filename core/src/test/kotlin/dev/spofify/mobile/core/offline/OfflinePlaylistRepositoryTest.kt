@@ -561,10 +561,13 @@ class OfflinePlaylistRepositoryTest {
         val busy = repo(store, manifest = { calls++; throw OfflineException(OfflineFailure.BUSY) })
         assertTrue(runCatching { busy.save() }.exceptionOrNull() is OfflineException)
         assertEquals(2, calls); assertTrue(root.root.listFiles()!!.isEmpty())
-        calls = 0
-        val gone = repo(store, manifest = { calls++; throw OfflineException(OfflineFailure.UNAVAILABLE, 410) })
-        assertTrue(runCatching { gone.save() }.exceptionOrNull() is OfflineException)
-        assertEquals(1, calls)
+        for (failure in listOf(OfflineException(OfflineFailure.UNAVAILABLE, 410),
+            OfflineException(OfflineFailure.UNAVAILABLE, transientTransport = false))) {
+            calls = 0
+            val gone = repo(store, manifest = { calls++; throw failure })
+            assertSame(failure, runCatching { gone.save() }.exceptionOrNull())
+            assertEquals(1, calls)
+        }
     }
 
     @Test fun joinsAutoFillAndAutoCanAdoptAnInFlightPlaylistFillWithoutDuplicateNetwork() = runBlocking {

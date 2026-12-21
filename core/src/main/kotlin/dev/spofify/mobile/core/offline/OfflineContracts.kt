@@ -86,7 +86,13 @@ class OfflineException(
     val status: Int = 0,
     val retryAfterMs: Long? = null,
     internal val versionedAudioTimeout: Boolean = false,
+    private val transientTransport: Boolean = true,
 ) : Exception("Offline request failed") {
+    /** Status zero alone cannot distinguish a disconnected route from a rejected TLS peer. */
+    val isTransientRead: Boolean get() = transientTransport &&
+        failure in setOf(OfflineFailure.UNAVAILABLE, OfflineFailure.BUSY, OfflineFailure.TIMEOUT) &&
+        status in setOf(0, 408, 421, 429, 500, 502, 503, 504)
+
     /** Outer workers must not replay a read that owns its own retry budget. */
     val isBackpressure: Boolean get() = status == 429 || retryAfterMs != null || versionedAudioTimeout
 }

@@ -114,9 +114,10 @@ internal class OkHttpAuthApi(
         val policy = if (preserveUnavailableBody) UnavailableBodyPolicy.BOUNDED_JSON else UnavailableBodyPolicy.DISCARD
         val request = featureRequest(segments, query, cookie, artwork)
             .tag(UnavailableBodyPolicy::class.java, policy).get().build()
-        val bundle = segments.size == 7 && segments.take(5) == listOf("api", "me", "offline", "v1", "tracks") && segments.last() == "bundle"
+        val offline = segments.take(4) == listOf("api", "me", "offline", "v1")
+        val bundle = offline && segments.size == 7 && segments[4] == "tracks" && segments.last() == "bundle"
         return try {
-            execute(request, readClient) { featureResponse(it, artwork, onHeaders, bundle) }
+            execute(request, readClient, recoverRoute = offline) { featureResponse(it, artwork, onHeaders, bundle) }
         } catch (status: ReadStatus) {
             onHeaders(status.response.status, null)
             status.response
@@ -293,11 +294,11 @@ internal class OkHttpAuthApi(
     private suspend fun <T> execute(
         request: Request,
         transport: OkHttpClient = client,
+        recoverRoute: Boolean = transport === sessionClient,
         consume: (Response) -> T,
     ): T {
         check(origin.contains(request.url))
         val call = transport.newCall(request)
-        val sessionProbe = transport === sessionClient
         calls.add(call)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -306,7 +307,7 @@ internal class OkHttpAuthApi(
                     calls.remove(call)
                     if (continuation.isActive) continuation.resumeWithException(
                         if (e is ReadStatus || e is AuthFailure) e
-                        else transportFailure(e, cancelled = call.isCanceled(), sessionProbe = sessionProbe),
+                        else transportFailure(e, cancelled = call.isCanceled(), recoverRoute = recoverRoute),
                     )
                 }
                 override fun onResponse(call: Call, response: Response) {
@@ -323,7 +324,7 @@ internal class OkHttpAuthApi(
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(
                             if (error is IOException && error !is AuthFailure)
-                                transportFailure(error, call.isCanceled(), sessionProbe,
+                                transportFailure(error, call.isCanceled(), recoverRoute,
                                     readingKnownLength = response.isSuccessful && response.body.contentLength() >= 0)
                             else error,
                         )
@@ -350,15 +351,14 @@ internal class OkHttpAuthApi(
     }
 
     private fun transportFailure(
-        error: IOException, cancelled: Boolean, sessionProbe: Boolean, readingKnownLength: Boolean = false,
+        error: IOException, cancelled: Boolean, recoverRoute: Boolean, readingKnownLength: Boolean = false,
     ) = AuthFailure(
         AuthFailure.Kind.UNAVAILABLE,
-        // A whole-call timeout cancels its own OkHttp Call. The validator is
-        // still live, unlike an explicitly cancelled coroutine or retired account.
-        transient = sessionProbe && error is InterruptedIOException || !cancelled && when (error) {
+        // A whole-call timeout cancels its own Call. Session probes and offline GETs
+        // can recover route loss and call timeouts, but never a rejected TLS peer.
+        transient = recoverRoute && error is InterruptedIOException || !cancelled && when (error) {
             is SSLException -> false
-            // Recovering network authority includes route and DNS failures, not just reads.
-            is UnknownHostException, is SocketException -> sessionProbe || error.cause is EOFException
+            is UnknownHostException, is SocketException -> recoverRoute || error.cause is EOFException
             is SocketTimeoutException, is EOFException -> true
             is ProtocolException -> readingKnownLength && error.message == "unexpected end of stream"
             else -> error.cause is EOFException // OkHttp can wrap an HTTP/1 header EOF.

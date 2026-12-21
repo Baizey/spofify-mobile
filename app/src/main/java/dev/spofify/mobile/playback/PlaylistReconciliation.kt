@@ -1,13 +1,17 @@
 package dev.spofify.mobile.playback
 
 import dev.spofify.mobile.core.auth.AuthFailure
+import dev.spofify.mobile.core.cache.CacheNetwork
 import dev.spofify.mobile.core.cache.InsufficientMusicSpace
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineFailure
+import dev.spofify.mobile.core.offline.offlineCooldownMs
 import java.io.IOException
 import java.nio.file.AccessDeniedException
 import javax.net.ssl.SSLException
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -25,7 +29,7 @@ internal data class PlaylistRetry(val at: Long, val notBefore: Long, val nextDel
         fun after(error: Exception, previous: PlaylistRetry?, now: Long): PlaylistRetry {
             if (!error.recoverablePlaylistFailure()) return Stopped
             val delay = previous?.nextDelay?.coerceIn(FIRST_DELAY, MAX_DELAY) ?: FIRST_DELAY
-            val floor = error.cooldownMs()
+            val floor = error.offlineCooldownMs()
             if (floor >= Long.MAX_VALUE - now) return Stopped
             val notBefore = if (floor > 0) now + floor else 0L
             return PlaylistRetry(maxOf(now + delay, notBefore), notBefore, minOf(MAX_DELAY, delay * 2))
@@ -33,42 +37,78 @@ internal data class PlaylistRetry(val at: Long, val notBefore: Long, val nextDel
     }
 }
 
-private fun Exception.cooldownMs(): Long = when (this) {
-    is OfflineException -> retryAfterMs ?: 0L
-    is AuthFailure -> retryAfterMs
-    else -> 0L
-}
-
 internal fun Exception.recoverablePlaylistFailure(): Boolean = when (this) {
-    is OfflineException -> when (failure) {
-        OfflineFailure.UNAVAILABLE -> status in setOf(0, 408, 421, 429, 500, 502, 503, 504)
-        OfflineFailure.BUSY, OfflineFailure.TIMEOUT, OfflineFailure.SOURCE_UNAVAILABLE, OfflineFailure.STALE_MANIFEST,
-        OfflineFailure.CONFLICT_REPREPARE, OfflineFailure.MEDIA_CHANGED, OfflineFailure.INVALID_CURSOR -> true
-        else -> false
-    }
+    is OfflineException -> isTransientRead || failure in setOf(OfflineFailure.SOURCE_UNAVAILABLE, OfflineFailure.STALE_MANIFEST,
+        OfflineFailure.CONFLICT_REPREPARE, OfflineFailure.MEDIA_CHANGED, OfflineFailure.INVALID_CURSOR)
     is AuthFailure -> kind == AuthFailure.Kind.UNAVAILABLE && transient
     is InsufficientMusicSpace, is SSLException, is AccessDeniedException -> false
     is IOException -> true
     else -> false
 }
 
-internal fun Exception.deferPlaylistFailure() = cooldownMs() > 0 ||
+internal fun Exception.deferPlaylistFailure() = offlineCooldownMs() > 0 ||
     this is OfflineException && (isBackpressure || failure == OfflineFailure.SOURCE_UNAVAILABLE)
 
-/** A scheduling hint only. The worker always checks the current account, grant, link and pin. */
-internal sealed interface PlaylistWork {
-    data object Idle : PlaylistWork
-    data class Needed(val at: Long, val unmetered: Boolean, val eligible: Boolean) : PlaylistWork
+/** Independent Android constraints, but one account downloader and one foreground/background gate. */
+internal enum class PlaylistJob(val id: Int) { Download(6030), Refresh(6031) }
+
+internal data class PlaylistWork(val downloadAt: Long?, val refreshAt: Long?, val link: CacheNetwork?) {
+    companion object { val Idle = PlaylistWork(null, null, null) }
+    fun due(job: PlaylistJob) = if (job == PlaylistJob.Download) downloadAt else refreshAt
+    fun eligible(job: PlaylistJob) = link != null && (job == PlaylistJob.Download || !link.metered)
 }
 
-/** Do not hold a JobService over a cooldown or over session validation with no end in sight.
- * null is startup; Android owns rescheduling if the network or grant is not ready. */
-internal suspend fun StateFlow<PlaylistWork?>.awaitPlaylistJobEnd(now: () -> Long): Boolean {
-    fun PlaylistWork?.running() = this is PlaylistWork.Needed && eligible && at <= now()
-    val admitted = withTimeoutOrNull(30_000) {
-        first { it == PlaylistWork.Idle || it is PlaylistWork.Needed && (it.eligible || it.at > now()) }
-    } ?: return true
-    // Lease expiry releases background execution only; an activity can keep the worker alive.
-    val end = if (admitted.running()) withTimeoutOrNull(10 * 60_000L) { first { !it.running() } } else admitted
-    return end == null || end is PlaylistWork.Needed && end.at <= now()
+/** Main-thread owner. Each lease suppresses scheduling only for its own slot. Null work means
+ * startup; a known plan with a null deadline means the slot no longer has work. */
+internal class PlaylistJobs(
+    private val now: () -> Long = System::currentTimeMillis,
+    private val schedule: (job: PlaylistJob, at: Long?, replace: Boolean) -> Unit,
+) {
+    private val active = mutableSetOf<PlaylistJob>()
+    private val work = MutableStateFlow<PlaylistWork?>(null)
+    private val allowed = MutableStateFlow(false)
+    val downloadAllowed = allowed.asStateFlow()
+    var foreground = false
+        set(value) { field = value; publish() }
+
+    private fun publish() { allowed.value = foreground || active.isNotEmpty() }
+
+    fun update(plan: PlaylistWork?) {
+        work.value = plan
+        if (plan != null) for (job in PlaylistJob.entries) {
+            if (job !in active) schedule(job, plan.due(job), false)
+        }
+    }
+
+    fun start(job: PlaylistJob): Boolean {
+        val plan = work.value
+        if (plan != null && plan.due(job) == null) return false
+        if (!active.add(job)) return false
+        publish()
+        return true
+    }
+
+    suspend fun awaitEnd(job: PlaylistJob) {
+        fun PlaylistWork.running() = eligible(job) && (due(job) ?: Long.MAX_VALUE) <= now()
+        val admitted = withTimeoutOrNull(30_000) {
+            work.filterNotNull().first {
+                val at = it.due(job)
+                at == null || at > now() || it.eligible(job)
+            }
+        } ?: return
+        if (admitted.running()) withTimeoutOrNull(10 * 60_000L) { work.first { it?.running() != true } }
+    }
+
+    /** Use the latest plan on normal completion, lease expiry and system stop. Android owns
+     * retries for due work; replace a delayed wakeup only after finishing its old lease. */
+    fun release(job: PlaylistJob, finish: (Boolean) -> Unit = {}): Boolean {
+        if (!active.remove(job)) return false
+        publish()
+        val plan = work.value
+        val at = plan?.due(job)
+        val retry = plan == null || at != null && at <= now()
+        finish(retry)
+        if (!retry && at != null) schedule(job, at, true)
+        return retry
+    }
 }

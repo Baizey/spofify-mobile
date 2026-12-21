@@ -10,6 +10,7 @@ import dev.spofify.mobile.core.offline.OfflineBundleContent
 import dev.spofify.mobile.core.offline.OFFLINE_BUNDLE_BYTES
 import dev.spofify.mobile.core.offline.RetainedTrackContent
 import dev.spofify.mobile.core.offline.PlaylistFiles
+import dev.spofify.mobile.core.offline.offlineCooldownMs
 import dev.spofify.mobile.core.offline.trackKeys
 import dev.spofify.mobile.core.offline.syncPlaylistDirectory
 import kotlinx.coroutines.CompletableDeferred
@@ -98,7 +99,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     private val playlists = PlaylistFiles(dir, syncDirectory)
     private class Ticket(val auto: Boolean) {
         @Volatile var cleared = false
-        val finished = CompletableDeferred<Unit>()
+        // A joined fill may take over after cancellation, but not during Retry-After.
+        val finished = CompletableDeferred<Exception?>()
     }
     private val pending = mutableMapOf<SongKey, Ticket>()
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
@@ -638,10 +640,11 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             }
             trace?.step(MEDIA_JOIN)
             if (joined) throw IOException("Concurrent fill superseded")
-            existing.finished.await()
+            existing.finished.await()?.let { throw it }
             joined = true
         }
         var stage: File? = null
+        var cooldown: Exception? = null
         try {
             val admission = prepare()
             val media = admission.media
@@ -724,10 +727,13 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                 if (auto) try { trim(key.owner, cap, priority) } finally { refresh() }
                 else publishStage(entry)
             }
+        } catch (e: Exception) {
+            if (e.offlineCooldownMs() > 0) cooldown = e
+            throw e
         } finally {
             stage?.delete()
             lock.withLock { pending.remove(key, ticket) }
-            ticket.finished.complete(Unit)
+            ticket.finished.complete(cooldown)
         }
     }
 

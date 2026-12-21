@@ -145,36 +145,47 @@ class PlaylistOfflinePreferenceTest {
         assertEquals(listOf("io"), worker.complete().map { it.collection.reference.id })
     }
 
+    private fun TestScope.lease(jobs: PlaylistJobs, job: PlaylistJob = PlaylistJob.Download): Deferred<Boolean> {
+        assertTrue(jobs.start(job))
+        return async { jobs.awaitEnd(job); jobs.release(job) }
+    }
+
     @Test fun backgroundJobYieldsDuringBackoffAndNextAdmissionResumesWithoutAnotherBurst() = runTest {
         val disk = Disk().apply { wanted = setOf("io") }
         val saved = MutableStateFlow(emptySet<String>())
         val link = MutableStateFlow<CacheNetwork?>(CacheNetwork(1, metered = false))
         val worker = disk.owner(backgroundScope)
         val work = worker.work(saved, link).stateIn(backgroundScope, SharingStarted.Eagerly, null)
+        val replacements = mutableListOf<Long?>()
+        val jobs = PlaylistJobs({ currentTime }) { job, at, replace -> if (replace && job == PlaylistJob.Download) replacements += at }
+        backgroundScope.launch { work.collect(jobs::update) }
         var calls = 0
-        fun start() = backgroundScope.launch {
-            worker.download(saved) { id, _, _ ->
-                if (++calls < 5) throw IOException("interrupted")
-                disk.save(id); saved.value = setOf(id)
+        backgroundScope.launch {
+            jobs.downloadAllowed.collectLatest { allowed ->
+                if (allowed) worker.download(saved) { id, _, _ ->
+                    if (++calls < 5) throw IOException("interrupted")
+                    disk.save(id); saved.value = setOf(id)
+                }
             }
         }
-        val download = start()
-        val end = async { work.awaitPlaylistJobEnd { currentTime } }
+        val end = lease(jobs)
         runCurrent()
-        assertEquals(PlaylistWork.Needed(0, unmetered = false, eligible = true), work.value)
+        assertEquals(PlaylistWork(0, null, link.value), work.value)
         assertTrue(end.isActive)
         advanceTimeBy(6_000); runCurrent()
         assertFalse(end.await())
-        assertEquals(PlaylistWork.Needed(36_000, false, true), work.value)
-        download.cancelAndJoin()
+        assertEquals(PlaylistWork(36_000, null, link.value), work.value)
+        assertFalse(jobs.downloadAllowed.value)
         advanceTimeBy(30_000); runCurrent()
         assertEquals(3, calls)
-        val next = start(); runCurrent()
+        val next = lease(jobs); runCurrent()
+        assertFalse(next.await())
         assertEquals(4, calls)
-        assertEquals(PlaylistWork.Needed(96_000, false, true), work.value)
-        next.cancelAndJoin()
+        assertEquals(PlaylistWork(96_000, null, link.value), work.value)
+        assertEquals(listOf(36_000L, 96_000L), replacements)
         advanceTimeBy(60_000); runCurrent()
-        start(); runCurrent()
+        val final = lease(jobs); runCurrent()
+        assertFalse(final.await())
         assertEquals(5, calls)
         assertEquals(PlaylistWork.Idle, work.value)
         assertEquals(setOf("io"), saved.value)
@@ -219,6 +230,53 @@ class PlaylistOfflinePreferenceTest {
         assertEquals("busy", calls.last())
         assertEquals(setOf("gone"), restarted.failed.value)
         assertEquals(setOf("io", "busy"), saved.value)
+    }
+
+    @Test fun linkOrLeaseRetirementDuringPersistenceCannotDiscardTheObservedServerFloor() = runTest {
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var disk = mapOf<String, PlaylistRetry?>("busy" to null)
+        val worker = PlaylistOfflinePreference(backgroundScope, { disk }, { records ->
+            writing.complete(Unit); release.await(); disk = records
+        }, { emptyList() }, { _, _ -> }, now = { currentTime })
+        var authorized = true
+        var calls = 0
+        val old = backgroundScope.launch {
+            worker.download(authorized = { authorized }) { _, _, _ ->
+                calls++; throw OfflineException(OfflineFailure.BUSY, 429, 120_000)
+            }
+        }
+        runCurrent()
+        assertTrue(writing.isCompleted)
+        authorized = false
+        old.cancelAndJoin()
+        // A foreground takeover can start before the old preference write returns.
+        backgroundScope.launch { worker.download { _, _, _ -> calls++ } }
+        runCurrent()
+        assertEquals(1, calls)
+        release.complete(Unit); runCurrent()
+        assertEquals(120_000L, disk.getValue("busy")?.notBefore)
+        worker.networkPolicyChanged()
+        advanceTimeBy(119_999); runCurrent()
+        assertEquals(1, calls)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(2, calls)
+        assertNull(disk.getValue("busy"))
+    }
+
+    @Test fun accountRetirementCancelsQueuedCooldownPersistence() = runTest {
+        val owner = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
+        val release = CompletableDeferred<Unit>()
+        val writing = CompletableDeferred<Unit>()
+        var commits = 0
+        val worker = PlaylistOfflinePreference(owner, { mapOf("p" to null) }, {
+            writing.complete(Unit); release.await(); commits++
+        }, { emptyList() }, { _, _ -> }, now = { currentTime })
+        owner.launch { worker.download { _, _, _ -> throw OfflineException(OfflineFailure.BUSY, 429, 90_000) } }
+        runCurrent()
+        assertTrue(writing.isCompleted)
+        owner.cancel(); release.complete(Unit); runCurrent()
+        assertEquals(0, commits)
     }
 
     @Test fun unpinDuringDelayedReconciliationDropsDemandAndNeverRetries() = runTest {
@@ -270,16 +328,22 @@ class PlaylistOfflinePreferenceTest {
         val worker = disk.owner(backgroundScope)
         val work = worker.work(flowOf(emptySet()), flowOf(CacheNetwork(1, false)))
             .stateIn(backgroundScope, SharingStarted.Eagerly, null)
-        val end = async { work.awaitPlaylistJobEnd { currentTime } }
+        val jobs = PlaylistJobs({ currentTime }) { _, _, _ -> }
+        backgroundScope.launch { work.collect(jobs::update) }
+        val end = lease(jobs)
         var calls = 0
         backgroundScope.launch {
-            worker.download { id, current, _ ->
-                calls++
-                repeat(12) { delay(60_000); assertTrue(current()) }
-                disk.save(id)
+            jobs.downloadAllowed.collectLatest { allowed ->
+                if (allowed) worker.download { id, current, _ ->
+                    calls++
+                    repeat(12) { delay(60_000); assertTrue(current()) }
+                    disk.save(id)
+                }
             }
         }
-        advanceTimeBy(600_000); runCurrent()
+        advanceTimeBy(500_000); runCurrent()
+        jobs.foreground = true
+        advanceTimeBy(100_000); runCurrent()
         assertTrue(end.isCompleted && end.await())
         assertTrue(worker.failed.value.isEmpty())
         assertTrue(disk.manifests.isEmpty())
@@ -289,17 +353,17 @@ class PlaylistOfflinePreferenceTest {
     }
 
     @Test fun startupWithNoGrantIsBoundedAndPolicyWithdrawalReleasesTheLease() = runTest {
-        val state = MutableStateFlow<PlaylistWork?>(null)
-        val startup = async { state.awaitPlaylistJobEnd { currentTime } }
+        val jobs = PlaylistJobs({ currentTime }) { _, _, _ -> }
+        val startup = lease(jobs)
         advanceTimeBy(30_000); runCurrent()
         assertTrue(startup.isCompleted && startup.await())
-        state.value = PlaylistWork.Needed(0, false, true)
-        val active = async { state.awaitPlaylistJobEnd { currentTime } }
-        runCurrent()
-        state.value = PlaylistWork.Needed(0, false, false); runCurrent()
+        jobs.update(PlaylistWork(0, null, CacheNetwork(1, false)))
+        val active = lease(jobs); runCurrent()
+        jobs.update(PlaylistWork(0, null, null)); runCurrent()
         assertTrue(active.isCompleted && active.await())
-        state.value = PlaylistWork.Idle
-        assertFalse(state.awaitPlaylistJobEnd { currentTime })
+        jobs.update(PlaylistWork.Idle)
+        assertFalse(jobs.start(PlaylistJob.Download))
+        assertFalse(jobs.downloadAllowed.value)
     }
 
     @Test fun meteredLinkOnlyRunsIncompletePinsAndFailedRefreshRetainsTheLastGoodCopy() = runTest {
@@ -314,11 +378,13 @@ class PlaylistOfflinePreferenceTest {
         runCurrent(); refresh.cancelAndJoin()
         link.value = CacheNetwork(2, metered = true)
         worker.networkPolicyChanged(); runCurrent()
-        assertEquals(PlaylistWork.Needed(60_000, true, false), work.value)
+        assertEquals(PlaylistWork(null, 60_000, link.value), work.value)
+        assertFalse(work.value!!.eligible(PlaylistJob.Refresh))
         val calls = mutableListOf<String>()
         backgroundScope.launch { worker.download(saved, metered = true) { id, _, _ -> calls += id; awaitCancellation() } }
         worker.set("new", true); runCurrent()
-        assertEquals(PlaylistWork.Needed(0, false, true), work.value)
+        assertEquals(PlaylistWork(0, 60_000, link.value), work.value)
+        assertTrue(work.value!!.eligible(PlaylistJob.Download))
         advanceTimeBy(86_400_000); runCurrent()
         assertEquals(listOf("new"), calls)
         assertEquals(listOf("saved"), worker.complete().map { it.collection.reference.id })
@@ -326,9 +392,61 @@ class PlaylistOfflinePreferenceTest {
             playlistOfflineStatuses(worker.wanted.value, saved.value, emptyMap(), worker.failed.value)["saved"])
     }
 
+    @Test fun processReclamationLeavesIndependentWakeupsForAnEarlyRefreshAndLaterDownload() = runTest {
+        val disk = Disk().apply {
+            wanted = setOf("new", "saved"); save("saved")
+            retries = mapOf("new" to PlaylistRetry(3_600_000, 3_600_000, 60_000), "saved" to PlaylistRetry(45_000, 45_000, 60_000))
+        }
+        val worker = disk.owner(backgroundScope)
+        val scheduled = mutableMapOf<PlaylistJob, Long?>()
+        val jobs = PlaylistJobs({ currentTime }) { job, at, _ -> scheduled[job] = at }
+        for (link in listOf(null, CacheNetwork(1, true))) {
+            jobs.update(worker.work(flowOf(setOf("saved")), flowOf(link)).first())
+            assertEquals(mapOf(PlaylistJob.Download to 3_600_000L, PlaylistJob.Refresh to 45_000L), scheduled)
+        }
+        advanceTimeBy(45_000)
+        val cold = PlaylistJobs({ currentTime }) { _, _, _ -> }
+        val refresh = lease(cold, PlaylistJob.Refresh)
+        cold.update(worker.work(flowOf(setOf("saved")), flowOf(CacheNetwork(2, false))).first())
+        runCurrent()
+        assertTrue(refresh.isActive)
+        cold.update(PlaylistWork(3_600_000, null, CacheNetwork(2, false))); runCurrent()
+        assertFalse(refresh.await())
+        assertFalse(cold.downloadAllowed.value)
+    }
+
+    @Test fun explicitSaveIsScheduledDuringRefreshAndOverlappingLeasesDoNotCancelOneAnother() = runTest {
+        val wifi = CacheNetwork(1, false)
+        for (systemStop in listOf(true, false)) {
+            val scheduled = mutableMapOf<PlaylistJob, Long?>()
+            val jobs = PlaylistJobs({ currentTime }) { job, at, _ -> scheduled[job] = at }
+            jobs.update(PlaylistWork(null, 0, wifi))
+            jobs.foreground = true
+            val refresh = lease(jobs, PlaylistJob.Refresh); runCurrent()
+            jobs.foreground = false
+            assertTrue(jobs.downloadAllowed.value)
+            jobs.update(PlaylistWork(0, 0, wifi))
+            assertEquals(0L, scheduled[PlaylistJob.Download])
+            assertTrue(jobs.start(PlaylistJob.Download))
+            if (systemStop) {
+                refresh.cancelAndJoin()
+                assertTrue(jobs.release(PlaylistJob.Refresh))
+            } else {
+                advanceTimeBy(600_000); runCurrent()
+                assertTrue(refresh.isCompleted && refresh.await())
+            }
+            assertTrue(jobs.downloadAllowed.value)
+            assertEquals(0L, scheduled[PlaylistJob.Download])
+            jobs.update(PlaylistWork(0, 0, CacheNetwork(2, true)))
+            assertTrue(jobs.release(PlaylistJob.Download))
+            assertFalse(jobs.downloadAllowed.value)
+        }
+    }
+
     @Test fun permanentAndInvalidCooldownFailuresNeverEnterReconciliation() = runTest {
         val failures = listOf(OfflineException(OfflineFailure.INVALID_RESPONSE), OfflineException(OfflineFailure.NOT_FOUND, 404),
             OfflineException(OfflineFailure.FORBIDDEN, 403, 5_000), OfflineException(OfflineFailure.BUSY, 429, Long.MAX_VALUE),
+            OfflineException(OfflineFailure.UNAVAILABLE, transientTransport = false),
             AuthFailure(AuthFailure.Kind.UNAUTHORIZED), AuthFailure(AuthFailure.Kind.UNAVAILABLE), InsufficientMusicSpace(), IllegalArgumentException())
         val disk = Disk().apply { wanted = failures.indices.map { it.toString() }.toSet() }
         val worker = disk.owner(backgroundScope)

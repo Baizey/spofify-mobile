@@ -135,10 +135,10 @@ class OfflineClient(
                 AuthFailure.Kind.UNAUTHORIZED -> OfflineFailure.UNAUTHORIZED
                 AuthFailure.Kind.INVALID_RESPONSE -> OfflineFailure.INVALID_RESPONSE
                 AuthFailure.Kind.UNAVAILABLE -> OfflineFailure.UNAVAILABLE
-            })
-        } catch (_: java.io.IOException) {
+            }, retryAfterMs = failure.retryAfterMs.takeIf { it > 0 }, transientTransport = failure.transient)
+        } catch (failure: java.io.IOException) {
             checkCurrent()
-            throw OfflineException(OfflineFailure.UNAVAILABLE)
+            throw OfflineException(OfflineFailure.UNAVAILABLE, transientTransport = failure !is javax.net.ssl.SSLException)
         } catch (_: Exception) {
             checkCurrent()
             throw OfflineException(OfflineFailure.INVALID_RESPONSE)

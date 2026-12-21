@@ -1,5 +1,8 @@
 package dev.spofify.mobile.core.cache
 
+import dev.spofify.mobile.core.auth.AuthFailure
+import dev.spofify.mobile.core.offline.OfflineException
+import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import java.io.File
 import java.io.IOException
@@ -44,6 +47,52 @@ class MusicBlobStoreTest {
         }
         store.clearAuto(owner)
         assertEquals(2, store.songs.value.size)
+    }
+
+    @Test fun joinedPlaylistInheritsTheRejectedTracksCooldownInsteadOfOpeningAnotherRequest() = runBlocking {
+        val store = MusicBlobStore(root.root)
+        for (error in listOf(OfflineException(OfflineFailure.BUSY, 429, 120_000),
+            AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = true, retryAfterMs = 45_000))) {
+            val gate = CompletableDeferred<Unit>()
+            var preparations = 0
+            var opens = 0
+            fun stage(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching {
+                    store.stage(id, key, "same", 3, { true }, prepare = {
+                        preparations++
+                        if (error is OfflineException) { gate.await(); throw error }
+                        descriptor(key.id)
+                    }) { _, _ -> opens++; gate.await(); throw error }
+                }.exceptionOrNull()
+            }
+            val first = stage("first")
+            val waiter = stage("waiter")
+            assertTrue(first.isActive && waiter.isActive)
+            gate.complete(Unit)
+            assertSame(error, first.await()); assertSame(error, waiter.await())
+            assertEquals(1, preparations)
+            assertEquals(if (error is OfflineException) 0 else 1, opens)
+            assertTrue(store.songs.value.isEmpty())
+            assertTrue(root.root.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun cancellationOfOnePlaylistDoesNotPoisonItsSharedFillTicket() = runBlocking {
+        val store = MusicBlobStore(root.root)
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            store.stage("first", key, "same", 3, { true }, prepare = { awaitCancellation() }) { _, _ -> error("retired") }
+        }
+        var opened = 0
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            store.stage("second", key, "same", 3, { true }, prepare = { descriptor(key.id) }) { _, consume ->
+                opened++; consume(bytes.inputStream())
+            }
+        }
+        assertEquals(0, opened)
+        first.cancelAndJoin()
+        second.await()
+        assertEquals(1, opened)
+        assertEquals(setOf("second"), store.retainedPlaylistIds(owner))
     }
 
     @Test fun largeRecordingIsAdmittedAndAnInterruptedTransferIsNeverPublished() = runBlocking {

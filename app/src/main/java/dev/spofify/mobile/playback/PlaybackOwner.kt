@@ -28,16 +28,9 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private val modeChanges = Mutex()
     private var started = false
     private var wasBackgrounded = false
-    private var activityVisible = false
     private var removedTaskSession: String? = null
-    private var downloadJobActive = false
-    private val downloadAllowed = MutableStateFlow(false)
-    internal val pendingPlaylistDownloads = MutableStateFlow<PlaylistWork?>(null)
-
-    internal fun setDownloadJobActive(active: Boolean) {
-        downloadJobActive = active
-        downloadAllowed.value = activityVisible || active
-    }
+    internal val playlistJobs = PlaylistJobs { job, at, replace -> PlaylistDownloadJob.schedule(app, job, at, replace) }
+    private val activityVisible get() = playlistJobs.foreground
     private var attachment: Attachment? = null
 
     private inner class Attachment(
@@ -88,10 +81,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
                     auth is AuthState.Authenticated && player?.identity == auth.identity -> player.music.pendingDownloads
                     else -> flowOf(null)
                 }
-            }.flatMapLatest { it }.distinctUntilChanged().collect { needed ->
-                pendingPlaylistDownloads.value = needed
-                if (needed != null && !downloadJobActive) PlaylistDownloadJob.schedule(app, needed)
-            }
+            }.flatMapLatest { it }.distinctUntilChanged().collect(playlistJobs::update)
         }
         scope.launch {
             var previous: DefaultNetwork? = null
@@ -116,7 +106,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
                 else app.stopService(Intent(app, PlaybackService::class.java))
                 retired?.close()
                 if (identity != null && sessions.isCurrent(identity)) {
-                    val player = NativePlayer(app, identity, sessions, scope, storage, downloadAllowed,
+                    val player = NativePlayer(app, identity, sessions, scope, storage, playlistJobs.downloadAllowed,
                         requestPlaybackStart = { admitPlaybackStart(identity) },
                         canContinuePlayback = { canContinuePlayback(identity) }, acceptsNotificationControl = ::acceptsNotificationControl,
                         reconcile = { current?.let(::reconcileServiceFor) },
@@ -152,14 +142,12 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
 
     internal fun background() {
         wasBackgrounded = true
-        activityVisible = false
-        downloadAllowed.value = downloadJobActive
+        playlistJobs.foreground = false
     }
 
     fun foreground() {
-        activityVisible = true
+        playlistJobs.foreground = true
         removedTaskSession = null
-        downloadAllowed.value = true
         val returned = wasBackgrounded
         wasBackgrounded = false
         if (returned) sessions.foregroundReturned()

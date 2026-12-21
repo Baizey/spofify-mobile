@@ -10,64 +10,56 @@ import android.os.PersistableBundle
 import dev.spofify.mobile.SpofifyApplication
 import kotlinx.coroutines.*
 
-/** Keeps the account's existing downloader runnable in the background. The job carries no
- * account credentials or playlist data. A fresh process reads the current durable preferences. */
+/** Network wakeups only. The existing account owner still supplies all pins and grants. */
 class PlaylistDownloadJob : JobService() {
-    private val playback get() = (application as SpofifyApplication).playback
-    private var completion: Job? = null
+    private val jobs get() = (application as SpofifyApplication).playback.playlistJobs
+    private val completions = mutableMapOf<PlaylistJob, Job>()
 
     override fun onStartJob(params: JobParameters): Boolean {
-        val pending = playback.pendingPlaylistDownloads
-        if (pending.value == PlaylistWork.Idle) return false
-        playback.setDownloadJobActive(true)
-        completion = CoroutineScope(Dispatchers.Main).launch {
-            val reschedule = pending.awaitPlaylistJobEnd(System::currentTimeMillis)
-            completion = null
-            playback.setDownloadJobActive(false)
-            jobFinished(params, reschedule)
-            // Demand changes while active are not scheduled by PlaybackOwner. Replace even a
-            // still-visible old job when the last running pin goes into a delayed retry.
-            if (!reschedule) (pending.value as? PlaylistWork.Needed)?.let { schedule(this@PlaylistDownloadJob, it, replace = true) }
+        val job = PlaylistJob.entries.firstOrNull { it.id == params.jobId } ?: return false
+        if (!jobs.start(job)) return false
+        completions[job] = CoroutineScope(Dispatchers.Main).launch {
+            jobs.awaitEnd(job)
+            completions.remove(job)
+            jobs.release(job) { retry -> jobFinished(params, retry) }
         }
         return true
     }
 
-    private fun release() {
-        completion?.cancel() ?: return
-        completion = null
-        playback.setDownloadJobActive(false)
-    }
-
     override fun onStopJob(params: JobParameters): Boolean {
-        release()
-        return playback.pendingPlaylistDownloads.value != PlaylistWork.Idle
+        val job = completions.keys.firstOrNull { it.id == params.jobId } ?: return false
+        completions.remove(job)?.cancel()
+        return jobs.release(job)
     }
 
     override fun onDestroy() {
-        release()
+        for ((job, task) in completions) {
+            task.cancel()
+            jobs.release(job)
+        }
+        completions.clear()
         super.onDestroy()
     }
 
     internal companion object {
-        private const val JOB_ID = 6030
         private const val DUE = "due"
         private const val UNMETERED = "unmetered"
 
-        fun schedule(context: Context, work: PlaylistWork, replace: Boolean = false) {
+        fun schedule(context: Context, job: PlaylistJob, at: Long?, replace: Boolean) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
-            if (work !is PlaylistWork.Needed) {
-                scheduler.cancel(JOB_ID)
+            if (at == null) {
+                scheduler.cancel(job.id)
                 return
             }
-            val type = if (work.unmetered) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
-            val pending = scheduler.getPendingJob(JOB_ID)?.extras
-            if (!replace && pending?.getLong(DUE) == work.at && pending.getBoolean(UNMETERED) == work.unmetered) return
-            val job = JobInfo.Builder(JOB_ID, ComponentName(context, PlaylistDownloadJob::class.java))
-                .setRequiredNetworkType(type)
-                .setExtras(PersistableBundle().apply { putLong(DUE, work.at); putBoolean(UNMETERED, work.unmetered) })
-                .setMinimumLatency((work.at - System.currentTimeMillis()).coerceAtLeast(0L))
+            val unmetered = job == PlaylistJob.Refresh
+            val pending = scheduler.getPendingJob(job.id)?.extras
+            if (!replace && pending?.getLong(DUE) == at && pending.getBoolean(UNMETERED) == unmetered) return
+            val info = JobInfo.Builder(job.id, ComponentName(context, PlaylistDownloadJob::class.java))
+                .setRequiredNetworkType(if (unmetered) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+                .setExtras(PersistableBundle().apply { putLong(DUE, at); putBoolean(UNMETERED, unmetered) })
+                .setMinimumLatency((at - System.currentTimeMillis()).coerceAtLeast(0L))
                 .build()
-            scheduler.schedule(job)
+            scheduler.schedule(info)
         }
     }
 }
