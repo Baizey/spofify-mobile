@@ -44,24 +44,29 @@ import dev.spofify.mobile.feature.library.NavigateMusic
 import dev.spofify.mobile.feature.library.QuickAddPicker
 import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artistCredits
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private val PlayerTouchTarget = Spacing.target
 private val BloomCardShape = RoundedCornerShape(16.dp)
 
-/** Only the visible identity and its swipe neighbours affect the mini-player layout. */
-internal data class MiniPlayerState(
-    val context: PlaybackGestureContext, val position: Int, val track: PlaybackTrack?,
-    val previous: PlaybackTrack?, val next: PlaybackTrack?, val ready: Boolean, val wantsPause: Boolean,
-    val cover: TrackCoverPreference.Installed,
+/** Crossing the restart threshold may change the preview, but never retarget a gesture to another queue entry. */
+internal data class MiniSwipeBinding(
+    val context: PlaybackGestureContext, val position: Int?, val previousKey: Long?, val nextKey: Long?,
 )
 
-internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
-    val queue = this.queue
-    val position = queue?.position ?: -1
-    return MiniPlayerState(gestureContext, position, queue?.current, queue?.queue?.getOrNull(position - 1),
-        queue?.queue?.getOrNull(position + 1), ready, wantsPause, playingCover)
-}
+private fun PlayerPresentation.miniSwipeBinding() = MiniSwipeBinding(
+    gestureContext, queue?.position, view.previousTarget(atStart = true)?.key, view.nextTarget?.key,
+)
+
+internal data class MiniPlayerState(
+    val binding: MiniSwipeBinding, val track: PlaybackTrack?, val previous: PlaybackTrack?, val next: PlaybackTrack?,
+    val ready: Boolean, val wantsPause: Boolean, val cover: TrackCoverPreference.Installed,
+)
+
+internal fun PlayerPresentation.miniPlayerState() = MiniPlayerState(
+    miniSwipeBinding(), queue?.current, view.previousTarget(), view.nextTarget, ready, wantsPause, playingCover,
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -71,25 +76,20 @@ internal fun MiniPlayer(
 ) {
     val playback = controller.observeState()
     val state = playback.project { it.miniPlayerState() }.value
-    val actionContext = state.context
     val track = state.track
     val ready = state.ready
-    val position = state.position
     val previous = state.previous
     val next = state.next
-    fun swipe(neighbour: PlaybackTrack?, step: Int): (() -> Unit)? {
-        if (!ready || neighbour == null) return null
+    fun swipe(target: PlaybackTrack?, command: () -> Unit): (() -> Unit)? {
+        if (!ready || target == null) return null
         return {
             val latest = controller.presentation
-            if (latest.ready && latest.gestureContext == actionContext &&
-                latest.queue?.queue?.getOrNull(position + step)?.key == neighbour.key) {
-                if (step < 0) controller.previous() else controller.next()
-            }
+            if (latest.ready && latest.miniSwipeBinding() == state.binding) command()
         }
     }
-    val previousSwipe = swipe(previous, -1)
-    val nextSwipe = swipe(next, 1)
-    val binding = listOf(controller, actionContext, previous?.key, next?.key)
+    val previousSwipe = swipe(previous, controller::previous)
+    val nextSwipe = swipe(next, controller::next)
+    val binding = controller to state.binding
     var actions by remember(controller) { mutableStateOf(false) }
     LaunchedEffect(binding) { actions = false }
     val colors = MaterialTheme.colorScheme
@@ -106,7 +106,7 @@ internal fun MiniPlayer(
                 .bloomBackdrop(art, BloomSurface.MINI)
                 .drawWithContent {
                     drawContent()
-                    // Read clock samples in draw only, without recomposing the artwork, links or swipe targets.
+                    // Continuous progress is draw-only. The projected preview changes just at the restart boundary.
                     val frame = playback.value
                     val progress = frame.queue?.current?.let { miniPlayerProgress(frame.elapsed, frame.duration) }
                     if (progress != null) {
@@ -131,11 +131,20 @@ internal fun MiniPlayer(
                     modifier = Modifier.weight(1f), excludeEnd = 0.dp, slideOutOnCommit = true,
                     background = { offset, width ->
                         val neighbour = if (offset > 0) previous else next
-                        if (neighbour != null) Box(Modifier.matchParentSize().clearAndSetSemantics { }.graphicsLayer {
-                            translationX = if (offset > 0) -width + offset else width + offset
-                        }) {
-                            MiniIdentity(neighbour, loader, Modifier.fillMaxSize(), minimum, narrow,
-                                cover = TrackCoverPreference.Retained(state.cover.downloadOnly))
+                        if (neighbour != null && offset != 0f) {
+                            val preview = Modifier.matchParentSize().clearAndSetSemantics { }
+                            if (neighbour.key == track.key) {
+                                Box(preview, contentAlignment = if (offset > 0) Alignment.CenterStart else Alignment.CenterEnd) {
+                                    Box(Modifier.fillMaxWidth(abs(offset) / width), contentAlignment = Alignment.Center) {
+                                        SpofifyIcon(SpofifyGlyph.Repeat, null, Modifier.size(28.dp), tint = colors.onSurface)
+                                    }
+                                }
+                            } else Box(preview.graphicsLayer {
+                                translationX = if (offset > 0) -width + offset else width + offset
+                            }) {
+                                MiniIdentity(neighbour, loader, Modifier.fillMaxSize(), minimum, narrow,
+                                    cover = TrackCoverPreference.Retained(state.cover.downloadOnly))
+                            }
                         }
                     }) {
                     MiniIdentity(track, loader, Modifier.fillMaxWidth()
@@ -165,7 +174,9 @@ internal fun MiniPlayer(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             SheetHeading(track.name)
             SheetAction("Next", SpofifyGlyph.Next, nextSwipe != null) { actions = false; nextSwipe?.invoke() }
-            SheetAction("Previous", SpofifyGlyph.Previous, previousSwipe != null) { actions = false; previousSwipe?.invoke() }
+            val restart = previous?.key == track.key
+            SheetAction(if (restart) "Restart" else "Previous", if (restart) SpofifyGlyph.Repeat else SpofifyGlyph.Previous,
+                previousSwipe != null) { actions = false; previousSwipe?.invoke() }
         }
     }
 }

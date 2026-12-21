@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -40,6 +42,7 @@ import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artworkLoader
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
@@ -125,6 +128,88 @@ class BloomPlayerTest {
             val next = compose.onNode(water)
             compose.waitUntil(5_000) { next.tintPixel().let { Color.blue(it) > Color.red(it) + 10 } }
             compose.runOnIdle { assertEquals(listOf("Fire", "Water"), fixture.order()) }
+        } finally {
+            compose.runOnIdle { fixture.close() }
+            loader.shutdown()
+        }
+    }
+
+    @Test fun miniPlayerTracksRestartDuringADragAndRevalidatesBothWrappedEdges() {
+        val fixture = compose.runOnIdle { OfflineHistoryPlayback(setOf("Fire", "Water")) }
+        val controller = fixture.playback
+        val covers = mapOf("Fire" to cover(Color.RED), "Water" to cover(Color.BLUE))
+        val loader = artworkLoader(compose.activity, NoNetwork, local = true,
+            offlineArtwork = { kind, id -> if (kind == MusicKind.TRACK) covers[id] else null })
+        try {
+            val before = compose.runOnIdle {
+                assertTrue(controller.playTrack(PlaybackTrackReference("Fire")))
+                assertTrue(controller.queueTrack(PlaybackTrackReference("Water")))
+                controller.next()
+                controller.pause()
+                controller.seek(3.0)
+                controller.presentation.gestureContext
+            }
+            compose.setContent {
+                SpofifyTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().testTag("dock").padding(horizontal = 8.dp)) {
+                            MiniPlayer(controller, loader, { error("Unexpected tap") }, {}, {})
+                        }
+                    }
+                }
+            }
+            val dock = compose.onNodeWithTag("dock")
+            val water = compose.onNodeWithContentDescription("Open player for Water")
+            val fire = compose.onNodeWithContentDescription("Open player for Fire")
+            val face = water.fetchSemanticsNode().boundsInRoot
+            val left = face.center - dock.fetchSemanticsNode().boundsInRoot.topLeft - Offset(face.width * .42f, 0f)
+            val right = left + Offset(face.width * .84f, 0f)
+            fun capture(name: String) {
+                val image = dock.captureToImage().asAndroidBitmap()
+                File(compose.activity.cacheDir, "mini-$name.png").outputStream().use {
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            dock.performTouchInput { down(left); moveTo(right, delayMillis = 100) }
+            capture("previous")
+            compose.runOnIdle { controller.seek(3.001) }
+            capture("restart")
+            compose.runOnIdle { assertEquals(before, controller.presentation.gestureContext) }
+            dock.performTouchInput { up() }
+            compose.runOnIdle {
+                assertNotEquals(before, controller.presentation.gestureContext)
+                assertEquals("Water", controller.presentation.queue?.current?.id)
+                assertEquals(0.0, controller.presentation.elapsed, .001)
+            }
+            water.performTouchInput { longClick() }
+            compose.onNodeWithText("Next").assertIsNotEnabled()
+            compose.onNodeWithText("Previous").performClick()
+            fire.assertIsDisplayed()
+            compose.runOnIdle { controller.setRepeat("all") }
+            dock.performTouchInput { down(left); moveTo(right, delayMillis = 100) }
+            capture("wrap-previous")
+            dock.performTouchInput { up() }
+            water.assertIsDisplayed()
+            // Revoke the wrap before release. A stale Next must not even pause the last song.
+            dock.performTouchInput { down(right); moveTo(left, delayMillis = 100) }
+            capture("wrap-next")
+            compose.runOnIdle { controller.setRepeat("off") }
+            dock.performTouchInput { up() }
+            compose.runOnIdle {
+                assertTrue(controller.presentation.wantsPause)
+                assertEquals("Water", controller.presentation.queue?.current?.id)
+                controller.setRepeat("all")
+            }
+            water.performTouchInput { swipeLeft() }
+            fire.assertIsDisplayed()
+            compose.runOnIdle { controller.seek(8.0) }
+            fire.performTouchInput { longClick() }
+            compose.onNodeWithText("Restart").performClick()
+            compose.runOnIdle {
+                assertEquals("Fire", controller.presentation.queue?.current?.id)
+                assertEquals(0.0, controller.presentation.elapsed, .001)
+                assertEquals(listOf("Fire", "Water"), fixture.order())
+            }
         } finally {
             compose.runOnIdle { fixture.close() }
             loader.shutdown()

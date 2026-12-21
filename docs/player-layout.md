@@ -5,11 +5,17 @@
 The shell places the mini player above navigation on phones and beside it on
 wide displays. The rounded player has its own 5dp top and 1dp bottom spacing,
 a 60dp or 66dp minimum height and an inset 2dp progress line. Playback samples
-invalidate that line at draw time, not the artwork or gesture binding. The
-identity expands the player; a linked credit navigates independently. Swipe
-left for next or right for previous, use the same arrow directions with focus,
-or long-press for the two actions. The selected output, quick add (when
-available) and play/pause have separate touch targets. The playlist picker
+invalidate that line at draw time. The identity expands the player; a linked
+credit navigates independently. Swipe left for next or right for previous,
+use the same arrow directions with focus, or long-press for the two actions.
+Previous restarts after three seconds or when there is no earlier entry.
+A centered repeat icon previews a restart. Repeat all wraps in either direction;
+Repeat one only affects natural endings. Crossing the restart threshold updates
+an open preview without rebinding the gesture. For shared playback, the preview
+and pending Previous command use the last compatible measured position or, if
+none is available, the command cursor. Display clock extrapolation never picks
+the target. The selected output, quick add (when available) and play/pause
+have separate touch targets. The playlist picker
 keeps the song selected when it opened, even if playback advances or the
 keyboard hides the dock. A new playlist draft stays with that picker. A send
 or receipt for the original song never marks its successor as added.

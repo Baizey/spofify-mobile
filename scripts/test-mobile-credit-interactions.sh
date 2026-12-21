@@ -113,6 +113,7 @@ if [[ $suite != playback ]]; then
         | tee "$outputs/instrumentation.txt" || status=$?
     check_device
     renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
+        mini-previous.png mini-restart.png mini-wrap-previous.png mini-wrap-next.png
         search-stream-results.png search-stream-typing.png search-stream-empty.png search-stream-large.png
         settings-overview.png settings-playback.png settings-usage.png settings-tablet.png
         playlist-credit-sheet.png track-credit-sheet-large-text.png history-song-sheet.png
