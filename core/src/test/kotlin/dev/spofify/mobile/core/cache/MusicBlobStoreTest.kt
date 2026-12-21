@@ -232,7 +232,10 @@ class MusicBlobStoreTest {
         for ((free, length) in listOf(65_536L to 3L, Long.MAX_VALUE to Long.MAX_VALUE)) {
             space = free
             var opened = false
-            assertTrue(runCatching { store.fill(other, "b", 3, listOf("b"), { true }, { descriptor("b").copy(byteLength = length) }) { _, _ -> opened = true } }.isFailure)
+            val failure = runCatching {
+                store.fill(other, "b", 3, listOf("b"), { true }, { descriptor("b").copy(byteLength = length) }) { _, _ -> opened = true }
+            }.exceptionOrNull()
+            assertTrue(failure is InsufficientMusicSpace)
             assertFalse(opened)
         }
         var live = true

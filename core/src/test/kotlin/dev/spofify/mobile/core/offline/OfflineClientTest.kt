@@ -344,6 +344,48 @@ class OfflineClientTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun playlistServerCooldownSurvivesActualManifestAndAudioTransportsWithoutImmediateReplay() = runTest {
+        fixture { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val start = currentTime
+            withContext(PlaylistRefresh()) {
+                server.enqueue(busy("EVALUATION_BUSY", "90"))
+                val manifest = runCatching { client.manifest(OfflineTestData.playlist) }.exceptionOrNull() as OfflineException
+                assertEquals(429, manifest.status); assertEquals(90_000L, manifest.retryAfterMs)
+                server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "45"))
+                val audio = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull() as OfflineException
+                assertEquals(503, audio.status); assertEquals(45_000L, audio.retryAfterMs)
+            }
+            assertEquals(3, server.requestCount)
+            assertEquals(start, currentTime)
+        }
+    }
+
+    @Test fun versionedAudioDistinguishesTemporaryRejectionsFromMissingOrMalformedAudio() = runBlocking {
+        fixture { server, sessions, identity ->
+            val media = OfflineParser.media(OfflineTestData.media().toByteArray(), "one")
+            val responses = listOf(408, 500, 502, 503, 504, 409, 403, 404, 410, 200)
+            for ((i, status) in responses.withIndex()) {
+                server.enqueue(MockResponse().setResponseCode(status).apply {
+                    if (status == 500 || status == 403) setHeader("Retry-After", "900")
+                    if (status == 200) setHeader("Connection", "close") // Fresh socket for the disconnect below.
+                })
+                val result = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull()
+                assertTrue("status=$status", result is AuthFailure)
+                val error = result as AuthFailure
+                assertEquals("status=$status", status in setOf(408, 500, 502, 503, 504, 409), error.transient)
+                if (status == 500) assertEquals(900_000L, error.retryAfterMs)
+                assertEquals(i + 2, server.requestCount)
+            }
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            val interrupted = runCatching { sessions.versionedAudio(identity, media).close() }.exceptionOrNull()
+            assertTrue(interrupted is AuthFailure && interrupted.transient)
+            assertEquals(responses.size + 2, server.requestCount)
+        }
+    }
+
     @Test fun ordinaryAudioDoesNotInternallyReplayEvenWithGoMediaTimeoutBody() = runBlocking {
         fixture { server, sessions, identity ->
             server.enqueue(json(goMediaTimeout, 503))

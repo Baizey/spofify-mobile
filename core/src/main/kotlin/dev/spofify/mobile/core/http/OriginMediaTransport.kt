@@ -156,7 +156,8 @@ internal class OriginMediaTransport(
                     continuation.resumeWithException(when {
                         rejection != null -> rejection
                         media == null && interrupted && live -> TransientAudioLoadFailure(e)
-                        else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
+                        else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = live && interrupted,
+                            retryAfterMs = status?.retryAfterMs ?: 0L)
                     })
                 }
 
@@ -170,7 +171,13 @@ internal class OriginMediaTransport(
                         onHeaders(response.code, renewedCookie(response))
                         if (authority.isCurrent && !call.isCanceled()) {
                             if (media != null && !response.isSuccessful) {
-                                offlineAudioBackpressure(response.code, response.headers.retryAfterMs())?.let { throw it }
+                                val cooldown = response.headers.retryAfterMs()
+                                offlineAudioBackpressure(response.code, cooldown)?.let { throw it }
+                                // A temporary response or changed version can be reconciled by a later
+                                // playlist refresh. Missing/forbidden audio and invalid bytes cannot.
+                                throw AuthFailure(AuthFailure.Kind.UNAVAILABLE,
+                                    transient = response.code.isTransientAudioStatus() || response.code == 409,
+                                    retryAfterMs = cooldown ?: 0L)
                             } else if (media == null) {
                                 when {
                                     response.code == 404 || response.code == 410 -> throw MissingTrackAudio()
@@ -217,7 +224,7 @@ internal class OriginMediaTransport(
                     } catch (failure: Exception) {
                         closeAudio(call, response)
                         if (continuation.isActive) continuation.resumeWithException(when (failure) {
-                            is MissingTrackAudio, is TransientAudioLoadFailure, is OfflineException -> failure
+                            is MissingTrackAudio, is TransientAudioLoadFailure, is OfflineException, is AuthFailure -> failure
                             else -> AuthFailure(AuthFailure.Kind.UNAVAILABLE)
                         })
                     }

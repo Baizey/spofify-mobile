@@ -32,7 +32,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
     private var removedTaskSession: String? = null
     private var downloadJobActive = false
     private val downloadAllowed = MutableStateFlow(false)
-    internal val pendingPlaylistDownloads = MutableStateFlow<Boolean?>(null)
+    internal val pendingPlaylistDownloads = MutableStateFlow<PlaylistWork?>(null)
 
     internal fun setDownloadJobActive(active: Boolean) {
         downloadJobActive = active
@@ -84,7 +84,7 @@ class PlaybackOwner(private val app: Application, private val sessions: SessionR
         scope.launch {
             combine(sessions.state, sessions.manualOffline, state) { auth, manual, player ->
                 when {
-                    manual || auth is AuthState.SignedOut -> flowOf(false)
+                    manual || auth is AuthState.SignedOut -> flowOf(PlaylistWork.Idle)
                     auth is AuthState.Authenticated && player?.identity == auth.identity -> player.music.pendingDownloads
                     else -> flowOf(null)
                 }

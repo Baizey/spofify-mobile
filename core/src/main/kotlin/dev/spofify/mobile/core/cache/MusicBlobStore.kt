@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+class InsufficientMusicSpace : IOException("Insufficient space for music")
+
 @Serializable
 data class MusicOwner(val origin: String, val accountId: String)
 
@@ -645,7 +647,7 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             val media = admission.media
             trace?.step(MEDIA_SETUP)
             require(media.trackId == key.id && media.byteLength > 0)
-            if (media.byteLength > freeBytes() - RESERVE) throw IOException("Insufficient space for recording")
+            if (media.byteLength > freeBytes() - RESERVE) throw InsufficientMusicSpace()
             if (!live()) return
             var verified = false
             val tmp = File.createTempFile("fill", ".tmp", dir).also { stage = it }
@@ -665,7 +667,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                         firstWriteTrace?.step(MEDIA_WRITE_WAIT)
                         diskWrites.withLock {
                             firstWriteTrace?.step(MEDIA_WRITE)
-                            if (!live() || n > freeBytes() - RESERVE) throw IOException("Fill interrupted")
+                            if (!live()) throw IOException("Fill interrupted")
+                            if (n > freeBytes() - RESERVE) throw InsufficientMusicSpace()
                             out.write(buffer, 0, n)
                         }
                         firstWriteTrace?.step(MEDIA_BODY)
