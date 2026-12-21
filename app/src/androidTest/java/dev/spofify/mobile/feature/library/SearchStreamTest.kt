@@ -171,6 +171,7 @@ class SearchStreamTest {
         field("Search artists").assertIsNotFocused()
         compose.onNodeWithContentDescription("Clear search").performClick()
         field("Search artists").assertIsFocused().performTextInput("North")
+        field("Search artists").assertIsFocused().assertTextContains("North")
         field("Search artists").performImeAction()
         compose.onNode(hasText("Search") and hasClickAction()).performClick()
         chip("All").assertIsSelected()

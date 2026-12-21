@@ -55,10 +55,13 @@ internal fun SearchScreen(
     val player = playback?.observeRows()
     val ready = player?.canLoadTrack == true
     val imeVisible = WindowInsets.isImeVisible
-    var imeWasVisible by remember { mutableStateOf(false) }
+    var ownsIme by remember { mutableStateOf(false) }
     LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible) focus.clearFocus()
-        imeWasVisible = imeVisible
+        // System Back may dismiss the IME without blurring the field. Only a show event
+        // during this focus session can arm that dismissal: Done → Clear can refocus
+        // before Android finishes hiding the keyboard for the previous session.
+        if (!imeVisible && ownsIme) focus.clearFocus()
+        ownsIme = imeVisible && editing
     }
     fun begin() {
         requester.requestFocus()
@@ -148,7 +151,10 @@ internal fun SearchScreen(
                         value = state.query, onChange = model::query, requester = requester,
                         label = scope ?: "Search music",
                         placeholder = scope ?: if (state.device) "Search this device" else "Search your music",
-                        onFocus = { editing = it },
+                        onFocus = { focused ->
+                            editing = focused
+                            if (!focused) ownsIme = false
+                        },
                     )
                 }
                 if (showPin) IconButton(onClick = choose, enabled = addState?.online == true,
