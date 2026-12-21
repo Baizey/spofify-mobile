@@ -10,7 +10,8 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Two sequential AVDs: Lavapipe browse renders, then SwiftShader playback.
+    timeout-minutes: 45
     steps:
       - name: Isolate Android debug signing state
         run: echo "ANDROID_USER_HOME=$RUNNER_TEMP/mobile-disposable-android-home" >> "$GITHUB_ENV"

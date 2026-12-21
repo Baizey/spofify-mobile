@@ -1,7 +1,6 @@
 package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
@@ -155,8 +154,7 @@ class LyricsTimelineTest {
         }
         status.assertIsDisplayed() // Pending seek has no report; the verified rail does not flash away.
         active.assert(hasText(lines[5].text)).assert(hasClickAction().not())
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        heading.assertDoesNotExist()
+        compose.backFrom(hasText("Night Drive"))
     }
 
     @Test fun largeAt320dpKeepsHeaderAndRailFixedAndRecoversWrappedFirstAndLast() {
@@ -344,17 +342,15 @@ class LyricsTimelineTest {
             link.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             link.performTouchInput { click(layouts.single().getBoundingBox(1).center) }
         }
-        fun back() = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         opener.performClick()
         artistTap()
         compose.onNodeWithText("Artist destination").assertIsDisplayed()
         compose.runOnIdle { assertEquals("visit-1", anchor?.occurrenceId); assertEquals(1, creditActivations) }
-        back()
+        compose.backFrom(hasText("Artist destination"))
         close.assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Close lyrics").assertCountEquals(1)
         save("lyrics-credit-return.png")
-        back()
-        close.assertDoesNotExist()
+        compose.backFrom(hasContentDescription("Close lyrics"))
         opener.assertIsDisplayed()
         compose.runOnIdle { assertEquals(1, lyricReads) }
         opener.performClick()
@@ -362,7 +358,7 @@ class LyricsTimelineTest {
         compose.onNodeWithText("Artist destination").assertIsDisplayed()
         compose.runOnIdle { fixture.snapshot(lines[5].startMs, revision = 2, occurrence = "visit-2") }
         compose.waitUntil(5_000) { fixture.playback.presentation.queue?.occurrence?.eventId == "visit-2" }
-        back()
+        compose.backFrom(hasText("Artist destination"))
         close.assertDoesNotExist()
         opener.assertIsDisplayed()
         compose.runOnIdle { assertEquals(2, creditActivations); assertEquals(0, playerDismissals); assertEquals(2, lyricReads) }
