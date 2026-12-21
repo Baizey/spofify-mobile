@@ -4,6 +4,11 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
+import dev.spofify.mobile.core.personal.PersonalCoverage
+import dev.spofify.mobile.core.personal.PersonalTrack
+import dev.spofify.mobile.feature.personal.PersonalSongRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,6 +33,9 @@ import dev.spofify.mobile.core.library.Artist
 import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.designsystem.TrackRowCue
+import dev.spofify.mobile.playback.CurrentTrackCue
+import dev.spofify.mobile.playback.LocalCurrentTrackCue
 import dev.spofify.mobile.playback.miniPlayerDirectionKeys
 import java.io.File
 import org.junit.Assert.*
@@ -143,6 +151,59 @@ class MusicCreditsInteractionTest {
         assertEquals(1, layout.lineCount)
         assertTrue(layout.isLineEllipsized(0))
         saveScreenshot("track-credit-rows-large-text.png")
+    }
+
+    @Test fun offlineStatusLeavesRoomForPlaylistTitlesAtDoubleTextSize() {
+        val loader = ImageLoader.Builder(compose.activity).build()
+        compose.setContent {
+            SpofifyTheme {
+                CompositionLocalProvider(LocalDensity provides Density(2f, 2f)) {
+                    Column(Modifier.width(320.dp)) {
+                        PersonalSongRow(PersonalTrack("track", "id", "Night Ferry", true, PersonalCoverage(1, 1, 0)),
+                            loader, onNavigate = {}, onPlay = {}, onMore = {}, availability = "Not downloaded", showTiming = true)
+                    }
+                }
+            }
+        }
+        fun bounds(label: String) = compose.onNodeWithText(label, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val title = bounds("Night Ferry")
+        val status = bounds("Not downloaded")
+        assertTrue(title.width > 100 && title.bottom <= status.top)
+        assertEquals(title.left, status.left, 1f)
+        compose.onNodeWithContentDescription("More actions for Night Ferry").assertIsDisplayed()
+    }
+
+    @Test fun numberedTracksReplaceTheOrdinalButRanksAndDurationsStayPut() {
+        val loader = ImageLoader.Builder(compose.activity).build()
+        val item = track.copy(durationMs = 225_000)
+        val current = androidx.compose.runtime.mutableStateOf<CurrentTrackCue?>(null)
+        compose.setContent {
+            SpofifyTheme {
+                CompositionLocalProvider(LocalCurrentTrackCue provides current.value) {
+                    Column {
+                        MusicRow(item, loader, trackNumber = 12, onNavigate = {}, onMore = {}) {}
+                        MusicRow(item, loader, rank = 100, availability = "5 plays", onNavigate = {}, onMore = {}) {}
+                        MusicRow(item, loader, timing = RowTiming.Duration, onNavigate = {}, onMore = {}) {}
+                    }
+                }
+            }
+        }
+        val rank = compose.onNodeWithContentDescription("Rank 100", useUnmergedTree = true)
+        val times = compose.onAllNodesWithText("3:45", useUnmergedTree = true)
+        val names = compose.onAllNodesWithText(item.name, useUnmergedTree = true)
+        fun bounds() = names.fetchSemanticsNodes().map { it.boundsInRoot }
+        val before = bounds()
+        assertTrue(before[0].left < before[2].left)
+        val originalRank = rank.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("12").assertIsDisplayed()
+        times.assertCountEquals(2)
+        compose.runOnIdle { current.value = CurrentTrackCue(item.id, TrackRowCue.PLAYING) }
+        compose.onAllNodes(hasStateDescription("Playing")).assertCountEquals(3)
+        compose.onNodeWithText("12").assertDoesNotExist()
+        times.assertCountEquals(2)
+        assertEquals(originalRank, rank.fetchSemanticsNode().boundsInRoot)
+        assertEquals(before, bounds())
     }
 
     @Test fun miniPlayerArrowsDoNotDispatchTransportWhenACreditOwnsFocus() {

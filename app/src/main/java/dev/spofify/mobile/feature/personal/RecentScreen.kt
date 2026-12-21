@@ -32,6 +32,7 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
+import dev.spofify.mobile.designsystem.CivilClockEffect
 import dev.spofify.mobile.designsystem.ListRowDivider
 import dev.spofify.mobile.designsystem.LocalActionNotice
 import dev.spofify.mobile.designsystem.Spacing
@@ -90,7 +91,7 @@ internal fun RecentScreen(
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
     var today by remember { mutableStateOf(LocalDate.now(zone)) }
     var clock24 by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
-    HistoryClockEffect(visible) {
+    CivilClockEffect(visible) {
         zone = ZoneId.systemDefault()
         today = LocalDate.now(zone)
         clock24 = DateFormat.is24HourFormat(context)

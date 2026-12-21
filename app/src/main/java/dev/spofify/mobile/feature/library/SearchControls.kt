@@ -122,6 +122,7 @@ internal fun MusicQueryField(
     filter: Boolean = false,
     requester: FocusRequester = remember { FocusRequester() },
     onFocus: (Boolean) -> Unit = {},
+    onSubmit: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val style = if (filter) MaterialTheme.typography.bodyLarge else
@@ -144,7 +145,7 @@ internal fun MusicQueryField(
             textStyle = style.copy(color = colors.onSurface), singleLine = true,
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = if (filter) ImeAction.Done else ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { finish() }, onDone = { finish() }),
+            keyboardActions = KeyboardActions(onSearch = { finish(); onSubmit?.invoke() }, onDone = { finish() }),
             decorationBox = { input ->
                 Row(Modifier.fillMaxWidth().padding(start = if (filter) 12.dp else 15.dp, end = 8.dp,
                     top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {

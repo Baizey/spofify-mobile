@@ -26,6 +26,7 @@ import dev.spofify.mobile.core.personal.ApiToken
 import dev.spofify.mobile.core.personal.ApiTokenClient
 import dev.spofify.mobile.core.personal.IssuedToken
 import dev.spofify.mobile.core.personal.TokenLimitReached
+import dev.spofify.mobile.designsystem.CivilClockEffect
 import dev.spofify.mobile.designsystem.SpofifySurfaces
 import dev.spofify.mobile.feature.personal.PersonalConfirmSheet
 import java.time.Instant
@@ -36,12 +37,25 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** No polling or network requests. Expirations are epoch seconds; null means no deadline. */
+@Composable
+internal fun tokenClock(expirations: List<Long?>, readClock: () -> Instant = Instant::now): Long {
+    var now by remember(expirations) { mutableStateOf(readClock()) }
+    CivilClockEffect(expirations.any { it != null }) { now = readClock() }
+    LaunchedEffect(now, expirations) {
+        val next = expirations.filterNotNull().filter { it > now.epochSecond }.minOrNull() ?: return@LaunchedEffect
+        delay((next - now.epochSecond) * 1000 - now.nano / 1_000_000)
+        now = readClock()
+    }
+    return now.epochSecond
+}
+
 @Composable
 internal fun ApiTokensScreen(
     identity: AccountIdentity,
     sessions: SessionRepository,
     mode: @Composable (Dp) -> Unit,
-    onActiveCount: (Int?) -> Unit,
+    onExpirations: (List<Long?>?) -> Unit,
 ) {
     // Manual offline retires the grant; a player socket interruption alone must not lose a secret.
     val current by sessions.onlineGrant.collectAsState()
@@ -55,12 +69,12 @@ internal fun ApiTokensScreen(
         }
     } else key(grant) {
         // Forget all data, dialogs and work on navigation, sign-out or grant retirement.
-        OnlineTokens(sessions, grant, onActiveCount)
+        OnlineTokens(sessions, grant, onExpirations)
     }
 }
 
 @Composable
-private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onActiveCount: (Int?) -> Unit) {
+private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onExpirations: (List<Long?>?) -> Unit) {
     val client = remember { ApiTokenClient(sessions, grant) }
     val setup = remember { McpSetup(ServerOrigin.parse(grant.identity.origin)) }
     val scope = rememberCoroutineScope()
@@ -68,10 +82,10 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onActi
         .withZone(ZoneId.systemDefault()) }
     fun date(seconds: Long) = formatter.format(Instant.ofEpochSecond(seconds))
     var tokens by remember { mutableStateOf<List<ApiToken>?>(null) }
-    LaunchedEffect(tokens) {
-        val now = Instant.now().epochSecond
-        val count = tokens?.count { token -> token.expiresAt?.let { it > now } != false }
-        sessions.publishIfCurrent(grant) { onActiveCount(count) }
+    val expirations = remember(tokens) { tokens?.map { it.expiresAt } }
+    val now = tokenClock(expirations.orEmpty())
+    LaunchedEffect(expirations) {
+        sessions.publishIfCurrent(grant) { onExpirations(expirations) }
     }
     val details = remember(tokens) {
         buildMap {
@@ -144,7 +158,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onActi
             McpCopyActions(setup, current = { sessions.onlineGrant.value === grant })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (items.isEmpty()) TokenCaption("No MCP tokens")
-            items.forEach { token -> TokenRow(token, details[token.id], ::date, !busy) { revoking = token } }
+            items.forEach { token -> TokenRow(token, details[token.id], ::date, now, !busy) { revoking = token } }
         }
     }
     if (creating) CreateTokenSheet({ creating = false }) { name, permissions, expiry ->
@@ -176,7 +190,7 @@ private fun OnlineTokens(sessions: SessionRepository, grant: OnlineGrant, onActi
 }
 
 @Composable
-private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, enabled: Boolean, revoke: () -> Unit) {
+private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, now: Long, enabled: Boolean, revoke: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -185,7 +199,7 @@ private fun TokenRow(token: ApiToken, detail: String?, date: (Long) -> String, e
             TokenCaption(token.permissions.joinToString(" · ") { it.replaceFirstChar(Char::uppercase) })
             TokenCaption(when (val expires = token.expiresAt) {
                 null -> "Never expires"
-                else -> if (expires <= Instant.now().epochSecond) "Expired ${date(expires)}" else "Expires ${date(expires)}"
+                else -> if (expires <= now) "Expired ${date(expires)}" else "Expires ${date(expires)}"
             })
             TokenCaption(token.lastUsedAt?.let { "Last used ${date(it)}" } ?: "Never used")
         }

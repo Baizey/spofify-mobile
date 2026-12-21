@@ -67,7 +67,7 @@ internal fun DetailScreen(
             // The server selects/rotates the complete album, not a local page or subset.
             else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context, row) },
                 openDetails = null, notice = notice,
-                connectionLost = { playback.lostConnectionSince(player?.onlineReady == true) })
+                connectionLost = { playback.lostConnectionSince(player.onlineReady) })
         }
     }
     val playCollection = {
@@ -100,7 +100,7 @@ internal fun DetailScreen(
                 LazyVerticalGrid(GridCells.Fixed(1), Modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(bottom = 22.dp)) {
                     itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
                         MusicRow(row, loader, onNavigate = onNavigate,
-                            onQueue = if (ready && row.hasAudio) ({ send { playback?.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
+                            onQueue = if (ready && row.hasAudio) ({ send { playback.queueTrack(PlaybackTrackReference(row.id), context, preview = row) } }) else null,
                             trackNumber = index + 1, stackAvailability = largeText,
                             gestureBinding = (playback to player?.gestureContext) to (context to row.key),
                             onMore = { if (onMore != null) onMore(row, context) else menuItem = row },

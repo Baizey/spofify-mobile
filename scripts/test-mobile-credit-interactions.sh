@@ -80,7 +80,7 @@ status=0
 timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
     | tee "$outputs/horizon-instrumentation.txt" || status=$?
 check_device
-if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instrumentation.txt"; then
+if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(4 tests\)' "$outputs/horizon-instrumentation.txt"; then
     "$adb" -s "$serial" logcat -d -t 200 > "$outputs/horizon-logcat.txt"
     exit 1
 fi
@@ -99,6 +99,8 @@ status=0
     | tee "$outputs/instrumentation.txt" || status=$?
 check_device
 renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
+    search-stream-results.png search-stream-typing.png search-stream-empty.png search-stream-large.png
+    settings-overview.png settings-playback.png settings-usage.png settings-tablet.png
     playlist-credit-sheet.png track-credit-dropdown-large-text.png
     settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
     music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png

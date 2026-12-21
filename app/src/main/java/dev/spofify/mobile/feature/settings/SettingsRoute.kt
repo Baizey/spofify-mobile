@@ -44,16 +44,19 @@ internal fun SettingsRoute(
     val crossfade by player.crossfadeEnabled.collectAsStateWithLifecycle()
     val offline by sessions.manualOffline.collectAsStateWithLifecycle()
     val grant by sessions.onlineGrant.collectAsState()
-    // Never prefetch or retain token records on the overview. A count lives only for this grant.
-    var activeTokens by remember(grant) { mutableStateOf<Int?>(null) }
-    val tokenSummary = if (grant?.identity != identity) "Offline" else activeTokens?.let { "$it active" }
+    // Never prefetch or retain token records on the overview. Only deadlines live with this grant.
+    var expirations by remember(grant) { mutableStateOf<List<Long?>?>(null) }
+    val tokenSummary = if (grant?.identity != identity) "Offline" else expirations?.let { deadlines ->
+        val now = tokenClock(deadlines)
+        "${deadlines.count { it == null || it > now }} active"
+    }
     val mode: @Composable (Dp) -> Unit = { height -> ManualModeSetting(identity, playbackOwner, offline, height) }
     SettingsScreen(
         SettingsValues(identity, storage, options, clearing, style, crossfade, offline, tokenSummary),
         onStyle = preferences::select, onCrossfade = player::setCrossfadeEnabled,
         onConfigure = player.cache::configure, onClear = player.cache::clearAutomaticCache,
         mode = mode, account = account, updates = updates, reselect = reselect,
-        tokens = { ApiTokensScreen(identity, sessions, mode) { activeTokens = it } },
+        tokens = { ApiTokensScreen(identity, sessions, mode) { expirations = it } },
     )
 }
 

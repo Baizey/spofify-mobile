@@ -49,6 +49,17 @@ class HistoryTopLayoutTest {
     private val current = HistoryPeriod(2026, 1)
     private val manualArtistId = "manual-artist-" + "a".repeat(32)
 
+    @Test fun shortLandscapeKeepsRankedResultsAndBothControlGroupsReachable() {
+        showTop(short = false, landscape = true)
+        val row = compose.onNodeWithText("Synthetic track 1").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val rank = compose.onNodeWithContentDescription("Rank by: Tracks").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val month = compose.onNodeWithText("Month").assertIsSelected().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(row.height >= 48f && row.bottom <= rank.top)
+        assertEquals(rank.center.y, month.center.y, 1f)
+        compose.onNodeWithContentDescription("Previous month").performClick()
+        compose.onNodeWithText("December 2025").assertIsDisplayed()
+    }
+
     @Test fun compactTabsPeriodJumpAndRankSheetUseTheDisplayedChoice() {
         showTop(short = false)
         compose.onNodeWithText("Month").assertIsSelected()
@@ -293,17 +304,21 @@ class HistoryTopLayoutTest {
 
     private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
         refresh: IntState? = null, zone: State<String>? = null, cue: State<CurrentTrackCue?>? = null,
-        rows: List<HistoryTopRow>? = null, totalPlays: Long? = null) {
+        rows: List<HistoryTopRow>? = null, totalPlays: Long? = null, landscape: Boolean = false) {
         val loader = ImageLoader.Builder(compose.activity).build()
         compose.setContent {
             SpofifyTheme {
                 val density = LocalDensity.current
                 val configuration = Configuration(LocalConfiguration.current).apply { setLocale(Locale.US) }
                 CompositionLocalProvider(LocalCurrentTrackCue provides cue?.value, LocalConfiguration provides configuration,
-                    LocalDensity provides Density(density.density, if (short) 1.65f else 1f)) {
+                    LocalDensity provides Density(if (landscape) 1f else density.density, if (short) 1.65f else 1f)) {
                     Surface(Modifier.fillMaxSize()) {
                         Box {
-                            val viewport = if (short) Modifier.width(320.dp).height(430.dp) else Modifier.fillMaxSize()
+                            val viewport = when {
+                                landscape -> Modifier.width(640.dp).height(162.dp)
+                                short -> Modifier.width(320.dp).height(430.dp)
+                                else -> Modifier.fillMaxSize()
+                            }
                             Surface(viewport.testTag("history-viewport")) {
                                 var selection by remember { mutableStateOf(TopSelection(tab = HistoryTab.MONTH)) }
                                 if (selection.tab == HistoryTab.RECENT) {

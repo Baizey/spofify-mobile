@@ -96,7 +96,7 @@ private fun CalendarTop(
     visible: Boolean, navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    HistoryClockEffect(visible, source::clockChanged)
+    CivilClockEffect(visible, source::clockChanged)
     val view by remember(source, selection) { source.view(selection) }
         .collectAsStateWithLifecycle(initialValue = source.snapshot(selection.value))
     LaunchedEffect(source, selection, lifecycle, visible) {

@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -113,6 +115,9 @@ internal fun MusicArtwork(
     kind: MusicKind, id: String, loader: ImageLoader, modifier: Modifier = Modifier,
     cue: TrackRowCue = currentTrackCue(kind, id),
     cover: TrackCoverPreference? = null,
+    panoramic: Boolean = false,
+    alignment: Alignment = Alignment.Center,
+    onImage: ((CoverRequest, coil3.Image?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val song = if (kind == MusicKind.TRACK) LocalRetainedTrackCovers.current[id] else null
@@ -125,9 +130,9 @@ internal fun MusicArtwork(
         ImageRequest.Builder(context).data(it).memoryCacheKey(it.memoryKey).placeholderMemoryCacheKey(it.memoryKey).build()
     } }
     val shape = if (kind == MusicKind.ARTIST) CircleShape else SpofifySurfaces.artwork
-    Box(modifier.size(48.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center) {
-        if (selected == null || visible != selected) {
+    val frame = if (panoramic) modifier else modifier.size(48.dp).clip(shape)
+    Box(frame.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        if (!panoramic && (selected == null || visible != selected)) {
             val glyph = when (kind) {
                 MusicKind.ARTIST -> SpofifyGlyph.Artist
                 MusicKind.ALBUM -> SpofifyGlyph.Album
@@ -135,14 +140,21 @@ internal fun MusicArtwork(
             }
             SpofifyIcon(glyph, null, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (request != null) AsyncImage(model = request, imageLoader = loader, contentDescription = null,
-            contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
-            onLoading = { visible = if (it.painter == null) null else selected },
-            onSuccess = { visible = selected }, onError = {
-                visible = null
-                if (data == selected && selected == plan.primary && plan.fallback != null) data = plan.fallback
-            })
-        TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))
+        if (request != null && selected != null) key(loader, selected) {
+            AsyncImage(model = request, imageLoader = loader, contentDescription = null,
+                contentScale = ContentScale.Crop, alignment = alignment, modifier = Modifier.matchParentSize(),
+                onLoading = {
+                    visible = if (it.painter == null) null else selected
+                    if (it.painter == null) onImage?.invoke(selected, null)
+                },
+                onSuccess = { visible = selected; onImage?.invoke(selected, it.result.image) },
+                onError = {
+                    visible = null
+                    onImage?.invoke(selected, null)
+                    if (data == selected && selected == plan.primary && plan.fallback != null) data = plan.fallback
+                })
+        }
+        if (!panoramic) TrackArtworkCue(cue, Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -152,6 +164,18 @@ internal fun MusicItemHeading(kind: MusicKind, id: String, title: String, style:
     Text(title, Modifier.trackRowCue(cue).semantics { heading() }, color = cue.titleColor(), style = style)
 }
 
+internal enum class RowTiming { None, Duration, Playlist }
+
+/** A rank describes the result, not the queue position. Never replace it with a playback cue. */
+@Composable
+internal fun MusicRank(rank: Int) {
+    Text(rank.toString(), Modifier.widthIn(min = with(LocalDensity.current) { 24.sp.toDp() })
+        .clearAndSetSemantics { contentDescription = "Rank $rank" },
+        textAlign = TextAlign.Center, maxLines = 1, style = MaterialTheme.typography.bodySmall,
+        color = if (rank == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.width(8.dp))
+}
+
 @Composable
 internal fun MusicRow(
     item: MusicItem,
@@ -159,7 +183,7 @@ internal fun MusicRow(
     onQueue: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     trackNumber: Int? = null,
-    reservePopularity: Boolean = false,
+    rank: Int? = null,
     onMore: (() -> Unit)? = null,
     gestureBinding: Any = item.key,
     containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
@@ -172,7 +196,7 @@ internal fun MusicRow(
     cover: TrackCoverPreference? = null,
     gutter: Int = MusicRowGeometry.EDGE_GUTTER,
     quickAction: (@Composable () -> Unit)? = null,
-    showTiming: Boolean = false,
+    timing: RowTiming = if (trackNumber != null) RowTiming.Duration else RowTiming.None,
     onOpen: () -> Unit,
 ) {
     var menu by remember(item.key, menuBinding) { mutableStateOf(false) }
@@ -185,36 +209,39 @@ internal fun MusicRow(
     val cue = currentTrackCue(item.kind, item.id)
     val excluded = geometry.swipeEndExclusion(hasMore) + if (quickAction != null) MusicRowGeometry.ACTION_SLOT else 0
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue, excludeEnd = excluded.dp) {
-        val highlight = showTiming && cue != TrackRowCue.NONE
+        val highlight = cue != TrackRowCue.NONE
+        val trailingCue = timing == RowTiming.Playlist && availability == null && highlight
         Surface(color = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = .11f).compositeOver(containerColor) else containerColor) {
             // Title and credits share one row target; trailing controls handle their own taps.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = if (showTiming) 66.dp else MusicRowGeometry.MIN_HEIGHT.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min = if (timing == RowTiming.Playlist) 66.dp else MusicRowGeometry.MIN_HEIGHT.dp)
                     .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    if (rank != null) MusicRank(rank)
                     if (trackNumber != null) {
-                        Box(Modifier.width(MusicRowGeometry.NUMBER_WIDTH.dp), contentAlignment = Alignment.Center) {
+                        val numberWidth = with(LocalDensity.current) { geometry.leadingWidth.sp.toDp().coerceAtLeast(geometry.leadingWidth.dp) }
+                        Box(Modifier.widthIn(min = numberWidth), contentAlignment = Alignment.Center) {
                             if (cue != TrackRowCue.NONE) CurrentTrackMarker(cue)
-                            else Text(trackNumber.toString(), Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                            else Text(trackNumber.toString(), textAlign = TextAlign.Center, maxLines = 1,
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Spacer(Modifier.width(MusicRowGeometry.NUMBER_GAP.dp))
+                    } else {
+                        MusicArtwork(item.kind, item.id, loader, Modifier.size(geometry.leadingWidth.dp), cover = cover,
+                            cue = if (trailingCue) TrackRowCue.NONE else cue)
                     }
-                    MusicArtwork(item.kind, item.id, loader, Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), cover = cover,
-                        cue = if (trackNumber == null && (!showTiming || availability != null)) cue else TrackRowCue.NONE)
                     Spacer(Modifier.width(geometry.identityGap.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.name.ifBlank { "Unknown title" }, maxLines = if (stackAvailability) 2 else 1,
                             overflow = TextOverflow.Ellipsis, color = cue.titleColor(),
                             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.7.sp, lineHeight = 19.1.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                        val suffix = when (item.kind) {
+                        val prefix = if (rank != null) "" else when (item.kind) {
                             MusicKind.ARTIST -> "Artist"
-                            MusicKind.ALBUM -> if (credits.none { it.label.isNotBlank() }) "Album" else " · Album"
+                            MusicKind.ALBUM -> if (credits.none { it.label.isNotBlank() }) "Album" else "Album · "
                             MusicKind.TRACK -> ""
                         }
-                        MusicCredits(credits, modifier = Modifier.padding(top = 3.dp),
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, suffix = suffix)
+                        if (prefix.isNotEmpty() || credits.isNotEmpty()) MusicCredits(credits, modifier = Modifier.padding(top = 3.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.8.sp), maxLines = 1, prefix = prefix)
                         if (stackAvailability && availability != null) {
                             Text(availability, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -222,17 +249,17 @@ internal fun MusicRow(
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (showTiming && availability == null) {
-                        if (highlight) CurrentTrackMarker(cue, Modifier.padding(horizontal = 10.dp))
-                        else if (item.durationMs > 0) Text(duration(item.durationMs), Modifier.padding(start = 8.dp),
+                    if (trailingCue) CurrentTrackMarker(cue, Modifier.padding(horizontal = 10.dp))
+                    else if (timing != RowTiming.None && item.kind == MusicKind.TRACK && item.durationMs > 0 &&
+                        availability == null && quickAction == null &&
+                        (timing == RowTiming.Playlist || LocalDensity.current.fontScale <= 1.3f)) {
+                        Text(duration(item.durationMs), Modifier.padding(start = 8.dp),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!stackAvailability) availability?.let {
                         Text(it, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (reservePopularity) Spacer(Modifier.width(MusicRowGeometry.POPULARITY_SLOT.dp)
-                        .height(MusicRowGeometry.ACTION_SLOT.dp))
                     quickAction?.invoke()
                     if (hasMore || !stackAvailability) Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp)) {
                         if (hasMore) {
@@ -266,24 +293,6 @@ internal fun MusicRow(
                 ListRowDivider()
             }
         }
-    }
-}
-
-/** Play occupies the artwork column; More occupies the same trailing target as every listening row. */
-@Composable
-internal fun MusicCollectionControls(
-    modifier: Modifier = Modifier,
-    numbered: Boolean = false,
-    gutter: Int = MusicRowGeometry.EDGE_GUTTER,
-    play: @Composable () -> Unit,
-    more: @Composable () -> Unit,
-) {
-    val geometry = MusicRowGeometry(numbered, gutter)
-    Row(modifier.fillMaxWidth().padding(horizontal = geometry.gutter.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (geometry.leadingWidth > 0) Spacer(Modifier.width(geometry.leadingWidth.dp))
-        Box(Modifier.size(MusicRowGeometry.ARTWORK_SLOT.dp), contentAlignment = Alignment.Center) { play() }
-        Spacer(Modifier.weight(1f)) // No invented offline status; the identity/status columns remain available.
-        Box(Modifier.size(MusicRowGeometry.ACTION_SLOT.dp), contentAlignment = Alignment.Center) { more() }
     }
 }
 

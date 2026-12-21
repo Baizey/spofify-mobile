@@ -35,6 +35,23 @@ import org.junit.Test
 class ApiTokensScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun expirationUpdatesTheSummaryWithoutReloadingTheTokenList() {
+        val expirations = listOf(null, 102L, 90L)
+        compose.mainClock.autoAdvance = false
+        val start = compose.mainClock.currentTime
+        var active = -1
+        compose.setContent {
+            val now = tokenClock(expirations) {
+                java.time.Instant.ofEpochMilli(100_000L + compose.mainClock.currentTime - start)
+            }
+            SideEffect { active = expirations.count { it == null || it > now } }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals(2, active) }
+        compose.mainClock.advanceTimeBy(1_600)
+        compose.runOnIdle { assertEquals(1, active) }
+    }
+
     @Test fun previewWithPlaceholderOnly() {
         // Render the panel separately. Never capture the secure window or a server response.
         val setup = McpSetup(ServerOrigin.parse("https://music.example"))
@@ -90,7 +107,7 @@ class ApiTokensScreenTest {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                                 SettingsFixture(identity = grant.identity, tokens = {
-                                    ApiTokensScreen(grant.identity, sessions, mode = {}, onActiveCount = {})
+                                    ApiTokensScreen(grant.identity, sessions, mode = {}, onExpirations = {})
                                 })
                             }
                         }

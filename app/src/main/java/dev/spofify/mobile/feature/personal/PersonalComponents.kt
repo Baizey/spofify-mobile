@@ -38,6 +38,7 @@ import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.library.MusicArtwork
 import dev.spofify.mobile.feature.library.MusicItemHeading
 import dev.spofify.mobile.feature.library.MusicQueryField
+import dev.spofify.mobile.feature.library.RowTiming
 import dev.spofify.mobile.feature.library.MusicRow
 import dev.spofify.mobile.feature.library.MusicCredits
 import dev.spofify.mobile.feature.library.NavigateMusic
@@ -59,7 +60,8 @@ internal fun PersonalSongRow(
     showTiming: Boolean = false,
 ) {
     MusicRow(track.musicItem(), loader, onNavigate = onNavigate, onQueue = onQueue, onMore = onMore, gestureBinding = gestureBinding,
-        availability = availability, cover = TrackCoverPreference.Retained(), showTiming = showTiming, onOpen = onPlay)
+        availability = availability, stackAvailability = availability != null, cover = TrackCoverPreference.Retained(),
+        timing = if (showTiming) RowTiming.Playlist else RowTiming.None, onOpen = onPlay)
 }
 
 /** No permanent refresh control or healthy-state helper prose. */

@@ -109,17 +109,18 @@ internal fun MusicCredits(
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodySmall,
     maxLines: Int = Int.MAX_VALUE,
-    suffix: String = "",
+    prefix: String = "",
 ) {
     val colors = MaterialTheme.colorScheme
     val overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis
     if (onNavigate == null || credits.none { it.destination != null }) {
         val labels = credits.filter { it.label.isNotBlank() }.joinToString(", ") { it.label }
-        Text(labels + suffix, modifier, style = style, color = colors.onSurfaceVariant, maxLines = maxLines, overflow = overflow)
+        Text(prefix + labels, modifier, style = style, color = colors.onSurfaceVariant, maxLines = maxLines, overflow = overflow)
         return
     }
     val styles = TextLinkStyles(pressedStyle = SpanStyle(color = colors.primary))
     val text = buildAnnotatedString {
+        append(prefix)
         credits.filter { it.label.isNotBlank() }.forEachIndexed { index, credit ->
             if (index > 0) append(", ")
             val destination = credit.destination
@@ -128,7 +129,6 @@ internal fun MusicCredits(
                 append(credit.label)
             }
         }
-        append(suffix)
     }
     val configuration = LocalViewConfiguration.current
     // Expanding an inline link to 48 dp would overlap the song title and adjacent links.

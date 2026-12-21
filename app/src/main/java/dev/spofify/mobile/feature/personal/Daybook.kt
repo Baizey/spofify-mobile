@@ -1,9 +1,7 @@
 package dev.spofify.mobile.feature.personal
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -21,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -34,8 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.spofify.mobile.R
 import dev.spofify.mobile.designsystem.ListRowDivider
 import dev.spofify.mobile.designsystem.Spacing
@@ -105,25 +100,44 @@ internal fun HistoryTabs(
             }
         }
         ListRowDivider()
-        if (filters != null) {
-            filters()
-            ListRowDivider()
-        }
-        val largeText = LocalDensity.current.fontScale > 1.3f
-        Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            HistoryTab.entries.forEach { choice ->
-                val selected = choice == tab
-                val weight = if (largeText) choice.label.length.toFloat() else 1f
-                Box(Modifier.weight(weight).heightIn(min = Spacing.action)
-                    .selectable(selected, role = Role.Tab) {
-                        if (selected) list.requestScrollToItem(0) else onSelect(choice)
-                    }, contentAlignment = Alignment.Center) {
-                    Text(choice.label, Modifier.padding(vertical = 8.dp), textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = if (largeText) 13.sp else 14.sp),
-                        color = if (selected) colors.primary else colors.onSurfaceVariant)
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
-                        .size(46.dp, 2.dp).background(colors.primary))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // A second control row can consume the whole results viewport in split screen.
+            if (filters != null && maxHeight < 232.dp) {
+                val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val controlsWidth = maxOf(328.dp * scale, maxWidth * .54f)
+                val tabsWidth = maxOf(244.dp * scale, maxWidth - controlsWidth)
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(controlsWidth)) { filters() }
+                    Box(Modifier.width(tabsWidth)) { DaybookSelector(tab, onSelect, list) }
                 }
+            } else Column {
+                if (filters != null) {
+                    filters()
+                    ListRowDivider()
+                }
+                DaybookSelector(tab, onSelect, list)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DaybookSelector(tab: HistoryTab, onSelect: (HistoryTab) -> Unit, list: LazyListState) {
+    val colors = MaterialTheme.colorScheme
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+        HistoryTab.entries.forEach { choice ->
+            val selected = choice == tab
+            val weight = if (largeText) choice.label.length.toFloat() else 1f
+            Box(Modifier.weight(weight).heightIn(min = Spacing.action)
+                .selectable(selected, role = Role.Tab) {
+                    if (selected) list.requestScrollToItem(0) else onSelect(choice)
+                }, contentAlignment = Alignment.Center) {
+                Text(choice.label, Modifier.padding(vertical = 8.dp), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = if (largeText) 13.sp else 14.sp),
+                    color = if (selected) colors.primary else colors.onSurfaceVariant)
+                if (selected) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
+                    .size(46.dp, 2.dp).background(colors.primary))
             }
         }
     }
@@ -176,25 +190,4 @@ internal fun playCount(value: Long): String {
     val locale = LocalConfiguration.current.locales[0]
     val format = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     return "${format.format(value)} ${if (value == 1L) "play" else "plays"}"
-}
-
-/** A resumed Daybook follows the device's civil clock, including manual date and zone changes. */
-@Composable
-internal fun HistoryClockEffect(visible: Boolean, onChange: () -> Unit) {
-    val context = LocalContext.current.applicationContext
-    val update by rememberUpdatedState(onChange)
-    LifecycleResumeEffect(visible, context) {
-        val receiver = if (visible) object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { update() }
-        } else null
-        if (receiver != null) {
-            ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
-                addAction(Intent.ACTION_TIMEZONE_CHANGED)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_DATE_CHANGED)
-            }, ContextCompat.RECEIVER_NOT_EXPORTED)
-            update()
-        }
-        onPauseOrDispose { if (receiver != null) context.unregisterReceiver(receiver) }
-    }
 }
