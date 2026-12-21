@@ -4,6 +4,11 @@ set -euo pipefail
 # Hosted CI only. Never discover or connect to a workstation device or ADB server.
 : "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}"
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+suite=${1:-all}
+case "$suite" in
+    all|compose|playback) ;;
+    *) echo "Unknown emulator suite: $suite" >&2; exit 2 ;;
+esac
 state=$(mktemp -d "$RUNNER_TEMP/mobile-credit-avd.XXXXXX")
 export ANDROID_AVD_HOME="$state/avd" ANDROID_EMULATOR_HOME="$state/emulator"
 export ANDROID_ADB_SERVER_PORT=5038
@@ -64,7 +69,7 @@ horizon_test=dev.spofify.mobile.feature.personal.PlaylistHorizonTest
 
 # A disconnected emulator otherwise leaves the next adb call waiting until job timeout.
 check_device() {
-    if ! timeout 5 "$adb" -s "$serial" get-state 2>/dev/null | grep -qx device; then
+    if ! timeout 5 "$adb" -s "$serial" get-state 2>/dev/null | grep -x device >/dev/null; then
         echo "Hosted emulator disconnected" >&2
         ps -p "$emu_pid" -o pid,stat,rss,etime,comm >&2 || true
         free -h >&2
@@ -73,61 +78,68 @@ check_device() {
     fi
 }
 
-# Emulator 37.3.10 crashes on Horizon captures under SwiftShader. Use a disposable
-# Lavapipe AVD here; keep the existing renderer for timing-sensitive player tests.
-start_avd mobile-horizon lavapipe
-status=0
-timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
-    | tee "$outputs/horizon-instrumentation.txt" || status=$?
-check_device
-if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instrumentation.txt"; then
-    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/horizon-logcat.txt"
-    exit 1
-fi
+# Pair the short Horizon run with playback to balance the two independent runners.
+if [[ $suite != compose ]]; then
+    # Emulator 37.3.10 crashes on Horizon captures under SwiftShader. Use a disposable
+    # Lavapipe AVD here; keep the existing renderer for timing-sensitive player tests.
+    start_avd mobile-horizon lavapipe
+    status=0
+    timeout 180 "$adb" -s "$serial" shell am instrument -w -r -e class "$horizon_test" "$runner" \
+        | tee "$outputs/horizon-instrumentation.txt" || status=$?
+    check_device
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(3 tests\)' "$outputs/horizon-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/horizon-logcat.txt"
+        exit 1
+    fi
 
-for state_name in expanded compact large; do
-    name="playlist-horizon-$state_name.png"
-    "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-    test -s "$outputs/$name"
-done
-stop_avd
+    for state_name in expanded compact large; do
+        name="playlist-horizon-$state_name.png"
+        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+        test -s "$outputs/$name"
+    done
+    stop_avd
+fi
 
 start_avd mobile-credit swiftshader_indirect
-status=0
-"$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
-    -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test,$horizon_test" "$runner" \
-    | tee "$outputs/instrumentation.txt" || status=$?
-check_device
-renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
-    playlist-credit-sheet.png track-credit-dropdown-large-text.png
-    settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
-    music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
-    playlist-overview.png playlist-banner.png
-    library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
-    playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
-    settings-version-normal.png settings-version-large-text.png
-    api-token-create.png api-token-lifetime.png api-token-setup-preview.png api-token-list.png api-token-revoke.png
-    api-token-date.png api-token-limit.png api-token-duplicate.png api-token-offline.png
-    recent-short.png recent-100-top.png recent-100-bottom.png
-    history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
-    history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png rule-filters.png rule-song-options.png
-    history-recent-ordered-play.png history-top-ordered-play.png
-    artist-loading-normal-identity.png artist-loading-normal-releases.png
-    artist-loading-compact-large-text-identity.png artist-loading-compact-large-text-releases.png
-    artist-loading-sparse-guests.png artist-loading-sparse-single.png artist-loading-sparse-complete.png)
-"$adb" -s "$serial" logcat -d -s ArtistLoadingTest:I > "$outputs/artist-loading-measurements.txt"
-for name in "${renders[@]}"; do
-    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
-        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+if [[ $suite != playback ]]; then
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r -e hostedTokenCopy true \
+        -e notClass "$background_test,$lyrics_test,$picker_test,$seekbar_test,$skip_test,$horizon_test" "$runner" \
+        | tee "$outputs/instrumentation.txt" || status=$?
+    check_device
+    renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
+        playlist-credit-sheet.png track-credit-dropdown-large-text.png
+        settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
+        music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
+        playlist-overview.png playlist-banner.png
+        library-sync-notice.png library-sync-unavailable.png library-sync-restored.png library-sync-draft.png
+        playlist-availability-pending.png playlist-availability-confirmed.png playlist-availability-offline.png
+        settings-version-normal.png settings-version-large-text.png
+        api-token-create.png api-token-lifetime.png api-token-setup-preview.png api-token-list.png api-token-revoke.png
+        api-token-date.png api-token-limit.png api-token-duplicate.png api-token-offline.png
+        recent-short.png recent-100-top.png recent-100-bottom.png
+        history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
+        history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png rule-filters.png rule-song-options.png
+        history-recent-ordered-play.png history-top-ordered-play.png
+        artist-loading-normal-identity.png artist-loading-normal-releases.png
+        artist-loading-compact-large-text-identity.png artist-loading-compact-large-text-releases.png
+        artist-loading-sparse-guests.png artist-loading-sparse-single.png artist-loading-sparse-complete.png)
+    "$adb" -s "$serial" logcat -d -s ArtistLoadingTest:I > "$outputs/artist-loading-measurements.txt"
+    for name in "${renders[@]}"; do
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+        fi
+    done
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
+        exit 1
     fi
-done
-if [[ "$status" != 0 ]] || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$outputs/instrumentation.txt"; then
-    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/logcat.txt"
-    exit 1
+    for name in "${renders[@]}"; do
+        test -s "$outputs/$name"
+    done
 fi
-for name in "${renders[@]}"; do
-    test -s "$outputs/$name"
-done
+
+if [[ $suite == compose ]]; then exit 0; fi
 
 # Verify the real picker on the stock emulator configuration before resizing for lyrics.
 status=0
