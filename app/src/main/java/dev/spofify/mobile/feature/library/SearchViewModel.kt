@@ -32,29 +32,32 @@ internal data class SearchState(
     val error: SearchErrorCode? = null,
     // A user edit, not a request attempt or a server snapshot/version.
     val queryGeneration: Long = 0,
+    val filter: MusicKind? = null,
+    val device: Boolean = false,
 ) {
     val busy: Boolean get() = waiting || loading
     val hasMore: Boolean get() = nextCursor != null && error == null
     val empty: Boolean get() = loaded && !busy && error == null && items.isEmpty()
 }
 
-/** One ranked snapshot; cursor continuation never mixes it with a fresh search. */
+/** One active ranked snapshot. Other visited filters belong only to this edit and source. */
 internal class SearchViewModel(
     private var api: SearchApi,
     val kind: MusicKind? = null,
     initialQuery: String = "",
 ) : ViewModel() {
-    private var local = false
     private var owner: LibraryReadOwner? = null
 
     /** Invalidate the old cursor/jobs, not the destination, query or scroll anchor. */
     fun bind(next: SearchApi, device: Boolean, readOwner: LibraryReadOwner? = null) {
-        if (api === next && local == device && owner === readOwner) return
-        cancelRequests()
-        api = next; local = device; owner = readOwner
-        snapshot = null; interruptedAttempt = null
         val old = mutable.value
-        mutable.value = SearchState(query = old.query, queryGeneration = old.queryGeneration, paused = old.paused)
+        if (api === next && old.device == device && owner === readOwner) return
+        cancelRequests()
+        api = next; owner = readOwner
+        otherFilters.clear()
+        snapshot = null; interruptedAttempt = null
+        mutable.value = SearchState(query = old.query, filter = old.filter, device = device,
+            queryGeneration = old.queryGeneration, paused = old.paused)
         if (!old.paused && old.query.isNotBlank()) load(Request.First)
     }
     private sealed interface Request {
@@ -66,8 +69,11 @@ internal class SearchViewModel(
     // Retain the spent recovery allowance across destination pauses.
     private data class Attempt(val request: Request, val recovered: Boolean = false, val wait: Boolean = false)
 
+    // A deep scroll position is useful only with its matching prefix and continuation.
+    private data class Parked(val state: SearchState, val snapshot: SearchResultSnapshot?, val interrupted: Attempt?)
+    private val otherFilters = mutableMapOf<MusicKind?, Parked>()
     private val mutable = MutableStateFlow(if (initialQuery.isNotBlank() && validSearchQuery(initialQuery))
-        SearchState(query = initialQuery, queryGeneration = 1, paused = true) else SearchState())
+        SearchState(query = initialQuery, filter = kind, queryGeneration = 1, paused = true) else SearchState(filter = kind))
     val state = mutable.asStateFlow()
     private var generation = 0L
     private var consumedAnchorGeneration = 0L
@@ -92,18 +98,36 @@ internal class SearchViewModel(
         return true
     }
 
-    fun query(value: String) {
+    fun query(value: String) = edit(value, mutable.value.filter)
+
+    fun filter(value: MusicKind?) {
+        // A credit lookup is locked to the kind it was opened with.
+        if (kind == null) edit(mutable.value.query, value)
+    }
+
+    fun fresh() = edit("", kind)
+
+    private fun edit(value: String, filter: MusicKind?) {
         val current = mutable.value
-        if (!validSearchQuery(value) || value == current.query) return
+        val changed = value != current.query
+        if (!validSearchQuery(value) || !changed && filter == current.filter) return
+        if (changed) otherFilters.clear()
+        else if (current.query.isNotBlank() && !current.waiting) {
+            otherFilters[current.filter] = Parked(current.copy(loading = false), snapshot, activeAttempt ?: interruptedAttempt)
+        }
         cancelRequests()
-        interruptedAttempt = null
-        snapshot = null
-        val paused = current.paused
-        mutable.value = SearchState(query = value, paused = paused, waiting = value.isNotBlank() && !paused && !local,
-            queryGeneration = current.queryGeneration + 1)
-        if (value.isBlank() || paused) return
-        if (local) { load(Request.First); return }
         val token = generation
+        val parked = otherFilters.remove(filter)
+        snapshot = parked?.snapshot
+        interruptedAttempt = parked?.interrupted
+        val next = parked?.state?.copy(paused = current.paused) ?: SearchState(
+            query = value, filter = filter, device = current.device, paused = current.paused,
+            waiting = value.isNotBlank() && !current.paused && !current.device,
+            queryGeneration = if (changed) current.queryGeneration + 1 else current.queryGeneration,
+        )
+        mutable.value = next
+        if (token != generation || value.isBlank() || next.paused) return
+        if (!next.waiting) { resume(); return }
         timer = viewModelScope.launch {
             delay(300)
             if (token != generation) return@launch
@@ -145,10 +169,8 @@ internal class SearchViewModel(
         val before = mutable.value
         if (requestJob?.isActive == true || before.busy || before.query.isBlank() || before.paused && !resuming) return
         val token = ++generation
-        val query = before.query.trim()
         val base = snapshot
         val readOwner = owner
-        val device = local
         fun publish(block: () -> Unit) {
             if (token == generation) {
                 if (readOwner == null) block() else readOwner.publish(block)
@@ -158,21 +180,20 @@ internal class SearchViewModel(
         interruptedAttempt = null
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val result = if (readOwner == null) readSnapshot(attempt, base, query, device)
-                else readOwner.read { readSnapshot(attempt, base, query, device) }
+                val result = if (readOwner == null) readSnapshot(attempt, base, before)
+                else readOwner.read { readSnapshot(attempt, base, before) }
                 currentCoroutineContext().ensureActive()
                 publish {
                     snapshot = result
                     activeAttempt = null
                     requestJob = null
-                    mutable.value = SearchState(
-                        query = mutable.value.query,
+                    mutable.value = before.copy(
+                        paused = false,
                         items = result.items,
                         loaded = true,
                         nextCursor = result.nextCursor,
                         resultCount = result.resultCount,
                         expiresAt = result.expiresAt,
-                        queryGeneration = before.queryGeneration,
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -194,18 +215,18 @@ internal class SearchViewModel(
             }
         }
         requestJob = job
-        publish { mutable.value = before.copy(loading = !device, paused = false, error = null) }
+        publish { mutable.value = before.copy(loading = !before.device, paused = false, error = null) }
         job.start()
     }
 
-    private suspend fun readSnapshot(attempt: Attempt, base: SearchResultSnapshot?, query: String, device: Boolean): SearchResultSnapshot {
+    private suspend fun readSnapshot(attempt: Attempt, base: SearchResultSnapshot?, search: SearchState): SearchResultSnapshot {
         suspend fun read(action: Attempt): SearchResultSnapshot {
             if (action.wait) delay(1_000)
             currentCoroutineContext().ensureActive()
             return when (val request = action.request) {
-                Request.First -> readFirst(query)
+                Request.First -> readFirst(search)
                 is Request.Next -> readNext(requireNotNull(base), request.cursor)
-                is Request.Rebuild -> rebuild(query, request.minimumItems)
+                is Request.Rebuild -> rebuild(search, request.minimumItems)
             }
         }
         return try {
@@ -217,7 +238,7 @@ internal class SearchViewModel(
                 // Rebuild from page one; never reissue an explicitly expired cursor.
                 failure.code == SearchErrorCode.SEARCH_EXPIRED ->
                     Attempt(Request.Rebuild((base?.items?.size ?: 0) + 1), recovered = true)
-                !device && failure.transient -> attempt.copy(recovered = true, wait = true)
+                !search.device && failure.transient -> attempt.copy(recovered = true, wait = true)
                 else -> throw failure
             }
             activeAttempt = recovery
@@ -225,8 +246,8 @@ internal class SearchViewModel(
         }
     }
 
-    private suspend fun rebuild(query: String, minimumItems: Int): SearchResultSnapshot {
-        var staged = readFirst(query)
+    private suspend fun rebuild(search: SearchState, minimumItems: Int): SearchResultSnapshot {
+        var staged = readFirst(search)
         while (staged.items.size < minimumItems) {
             val cursor = staged.nextCursor ?: break
             staged = readNext(staged, cursor)
@@ -235,10 +256,10 @@ internal class SearchViewModel(
         return staged
     }
 
-    private suspend fun readFirst(query: String): SearchResultSnapshot {
-        val page = api.search(query, kind)
+    private suspend fun readFirst(search: SearchState): SearchResultSnapshot {
+        val page = api.search(search.query.trim(), search.filter)
         currentCoroutineContext().ensureActive()
-        return SearchResultSnapshot.first(page)
+        return SearchResultSnapshot.first(page, search.filter)
     }
 
     private suspend fun readNext(base: SearchResultSnapshot, cursor: String): SearchResultSnapshot {

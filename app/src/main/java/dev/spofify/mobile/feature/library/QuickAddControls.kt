@@ -8,22 +8,33 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import dev.spofify.mobile.designsystem.*
 import dev.spofify.mobile.feature.personal.PlaylistNameSheet
 import dev.spofify.mobile.feature.personal.naturalPlaylistOrder
 import dev.spofify.mobile.feature.personal.playlistCount
+import dev.spofify.mobile.feature.personal.playlistScenery
 import dev.spofify.mobile.playback.*
 import dev.spofify.mobile.core.personal.PersonalIntent
 import dev.spofify.mobile.core.personal.PersonalPlaylistSummary
+import dev.spofify.mobile.core.personal.PlaylistArtworkRequest
+import dev.spofify.mobile.core.personal.PlaylistArtworkSlot
 import dev.spofify.mobile.core.playback.PlaybackTrack
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, onPick: () -> Unit) {
+internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, loader: ImageLoader, gutter: Dp, onPick: () -> Unit) {
     val pin = state.pin ?: return
     DisposableEffect(quick, pin) {
         val subscription = quick.source.watch(pin.id)
@@ -43,23 +54,41 @@ internal fun SearchAddBar(quick: PlaylistQuickAdd, state: QuickAddState, onPick:
         AddStatus.UNCONFIRMED in state.pinnedAttempts.values -> "Add unconfirmed"
         else -> playlistCount(summary)
     }
-    Surface(color = colors.primary.copy(alpha = .09f)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min = 54.dp)
+    Surface(color = colors.primary.copy(alpha = .12f)) {
+        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min = 58.dp)
                 .clickable(enabled = state.online, role = Role.Button, onClickLabel = "Change playlist", onClick = onPick)
-                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                .padding(start = gutter, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SpofifyIcon(SpofifyGlyph.Playlists, null, tint = colors.primary)
+                if (summary != null) PinnedArtwork(summary, loader)
+                else SpofifyIcon(SpofifyGlyph.Playlists, null, Modifier.size(36.dp), colors.primary)
                 Column(Modifier.weight(1f)) {
                     Text(summary?.name ?: "Quick add", maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = colors.primary, style = MaterialTheme.typography.titleSmall)
                     Text(detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                SpofifyIcon(SpofifyGlyph.Down, null, tint = colors.primary)
+                SpofifyIcon(SpofifyGlyph.Down, null, Modifier.size(19.dp), colors.primary)
             }
             TextButton(onClick = quick::clear, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
         }
+    }
+}
+
+@Composable
+private fun PinnedArtwork(summary: PersonalPlaylistSummary, loader: ImageLoader) {
+    val context = LocalContext.current
+    val fallback = painterResource(remember(summary.id) { playlistScenery(summary.id) })
+    val request = remember(context, summary.id, summary.artworkRevision) {
+        if (summary.artworkRevision == 0L) null else {
+            val cover = PlaylistArtworkRequest(summary.id, summary.artworkRevision, PlaylistArtworkSlot.COVER)
+            ImageRequest.Builder(context).data(cover)
+                .memoryCacheKey("playlist:${cover.playlistId}:${cover.revision}:${cover.slot.path}").build()
+        }
+    }
+    key(loader, request) {
+        AsyncImage(request, null, loader, Modifier.size(36.dp).clip(SpofifySurfaces.artwork),
+            placeholder = fallback, error = fallback, fallback = fallback, contentScale = ContentScale.Crop)
     }
 }
 
