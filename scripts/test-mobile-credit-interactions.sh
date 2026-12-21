@@ -80,13 +80,22 @@ check_device() {
     fi
 }
 
-# One binary-safe shell per batch. With pipefail, a missing frame or a broken
-# transport fails the batch; tar still saves available images for diagnostics.
+# Drain adb to a regular file before extracting. A truncated transfer can be
+# reread from the same cache, without rerunning instrumentation or combining
+# partial batches. Keep available frames for diagnostics on the final failure.
 pull_renders() {
-    local name
-    "$adb" -s "$serial" shell -T run-as dev.spofify.mobile tar -C cache -cf - "$@" \
-        | tar -C "$outputs" -xf - -- "$@" || return 1
-    for name in "$@"; do test -s "$outputs/$name" || return 1; done
+    local name attempt status archive="$state/renders.tar"
+    for attempt in 1 2; do
+        status=0
+        "$adb" -s "$serial" shell -T run-as dev.spofify.mobile tar -C cache -cf - "$@" > "$archive" || status=1
+        tar -C "$outputs" -xf "$archive" -- "$@" || status=1
+        if (( status == 0 )); then
+            for name in "$@"; do test -s "$outputs/$name" || return 1; done
+            return 0
+        fi
+        if (( attempt == 1 )); then echo 'Render transfer failed; reading the same captures once more' >&2; fi
+    done
+    return 1
 }
 
 # SwiftShader crashes on Horizon and wide lyric captures. Each parallel job
