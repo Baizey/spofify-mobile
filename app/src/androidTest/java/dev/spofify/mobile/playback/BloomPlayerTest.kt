@@ -2,29 +2,45 @@ package dev.spofify.mobile.playback
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import coil3.ImageLoader
+import dev.spofify.mobile.core.cache.MusicOwner
+import dev.spofify.mobile.core.cache.MusicRecording
+import dev.spofify.mobile.core.cache.SongKey
+import dev.spofify.mobile.core.cache.StoredSong
 import dev.spofify.mobile.core.content.TrackContentApi
 import dev.spofify.mobile.core.library.LibraryApi
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.designsystem.SpofifyTheme
+import dev.spofify.mobile.feature.library.LocalRetainedTrackCovers
+import dev.spofify.mobile.feature.library.MusicArtwork
+import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.artworkLoader
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
@@ -33,7 +49,9 @@ import org.junit.Test
 /** Real offline transport, Coil artwork, separate dialog window and queue. No network or audio. */
 @OptIn(ExperimentalTestApi::class)
 class BloomPlayerTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(object : MotionDurationScale {
+        override val scaleFactor = 1f
+    })
 
     @Test fun offlineCoverAndPositionSurviveTheRoundTripThroughTheQueue() {
         val fixture = compose.runOnIdle { OfflineHistoryPlayback(setOf("Fire", "Water")) }
@@ -107,6 +125,192 @@ class BloomPlayerTest {
             val next = compose.onNode(water)
             compose.waitUntil(5_000) { next.tintPixel().let { Color.blue(it) > Color.red(it) + 10 } }
             compose.runOnIdle { assertEquals(listOf("Fire", "Water"), fixture.order()) }
+        } finally {
+            compose.runOnIdle { fixture.close() }
+            loader.shutdown()
+        }
+    }
+
+    @Test fun revealTapsAndSeekReleaseAfterBackSendNoCommands() = remotePlayer { fixture ->
+        val open = compose.onNodeWithContentDescription("Open player for Night Drive")
+        val dialog = compose.onNode(isDialog())
+        open.performClick()
+        fun center(label: String) = compose.onNode(hasContentDescription(label) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center - dialog.fetchSemanticsNode().boundsInRoot.topLeft
+        // Measure the actual hit targets while settled; the opening frame must not expose them.
+        val play = center("Play")
+        val next = center("Next song")
+        compose.onNodeWithContentDescription("Collapse player").performClick()
+        dialog.assertDoesNotExist()
+        compose.mainClock.autoAdvance = false
+        open.performClick()
+        compose.mainClock.advanceTimeBy(80)
+        dialog.assertExists()
+        compose.onNodeWithContentDescription("Next song").assertDoesNotExist()
+        dialog.performTouchInput { click(next); click(play) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithContentDescription("Next song").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(fixture.socket.commands.isEmpty()) }
+
+        val seek = compose.onNodeWithContentDescription("Playback position")
+        val track = seek.fetchSemanticsNode().boundsInRoot
+        val start = track.center - dialog.fetchSemanticsNode().boundsInRoot.topLeft
+        val before = seek.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        dialog.performTouchInput { down(start); moveTo(start + Offset(track.width * .3f, 0f), delayMillis = 80) }
+        compose.mainClock.advanceTimeBy(32)
+        assertNotEquals("A real seek drag must be held", before, seek.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        systemBack()
+        compose.mainClock.advanceTimeBy(64)
+        dialog.assertExists() // Still drawing the shrinking player, with the old gesture revoked.
+        seek.assertDoesNotExist()
+        dialog.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(300)
+        dialog.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(fixture.socket.commands.toString(), fixture.socket.commands.isEmpty()) }
+    }
+
+    @Test fun creditNavigationReleasesTheModalBeforeTheNextBack() = remotePlayer { fixture ->
+        compose.onNodeWithContentDescription("Open player for Night Drive").performClick()
+        val album = compose.onNodeWithText("Midnight").assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        album.performClick()
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithText("Album destination").assertIsDisplayed()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        systemBack()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Album destination").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Collapse player").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(fixture.socket.commands.isEmpty()) }
+    }
+
+    private fun remotePlayer(test: (LyricsTimelineTest.Fixture) -> Unit) {
+        val fixture = LyricsTimelineTest.Fixture()
+        val loader = ImageLoader(compose.activity)
+        try {
+            compose.runOnUiThread {
+                fixture.channel.connect("Phone", "phone")
+                fixture.snapshot(15_000, revision = 1)
+            }
+            compose.waitUntil(5_000) { fixture.playback.presentation.lyricClock()?.elapsedMs == 15_000L }
+            var expanded by mutableStateOf(false)
+            var album by mutableStateOf(false)
+            var anchor by mutableStateOf<PlayerCreditReturn?>(null)
+            val origin = BloomOrigin()
+            compose.setContent {
+                SpofifyTheme {
+                    CompositionLocalProvider(LocalBloomOrigin provides origin) {
+                        BackHandler(enabled = album) { album = false; expanded = true }
+                        if (album) Text("Album destination")
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                            MiniPlayer(fixture.playback, loader, { expanded = true }, {}, {})
+                        }
+                        FullPlayer(fixture.playback, loader, NoNetwork, localContent = true,
+                            creditReturn = anchor.takeIf { expanded }, onCreditReturnUsed = { anchor = null },
+                            onNavigate = { _, back -> anchor = back; expanded = false; album = true }, expanded = expanded) {
+                            expanded = false
+                        }
+                    }
+                }
+            }
+            test(fixture)
+        } finally {
+            compose.mainClock.autoAdvance = true
+            compose.runOnIdle { fixture.close() }
+            loader.shutdown()
+        }
+    }
+
+    private fun systemBack() = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+
+    @Test fun replacementRecordingDropsBothTheVisibleWashAndTheOpeningPreviewBeforeDecode() {
+        val first = MusicRecording("1".repeat(64), "first")
+        val second = MusicRecording("2".repeat(64), "second")
+        val release = CompletableDeferred<ByteArray>()
+        val loading = CompletableDeferred<Unit>()
+        val loader = artworkLoader(compose.activity, NoNetwork, local = true, retained = { _, recording, _ ->
+            if (recording == first) cover(Color.RED) else { loading.complete(Unit); release.await() }
+        })
+        try {
+            val origin = BloomOrigin()
+            val song = StoredSong(SongKey(MusicOwner("test", "user"), "same"), "Same", 42, auto = false,
+                offline = true, contentRecording = first)
+            var recording by mutableStateOf(first)
+            var expanded by mutableStateOf(false)
+            lateinit var mini: BloomArt
+            var full: BloomArt? = null
+            compose.setContent {
+                SpofifyTheme {
+                    CompositionLocalProvider(LocalBloomOrigin provides origin,
+                        LocalRetainedTrackCovers provides mapOf("same" to song.copy(contentRecording = recording, recording = recording))) {
+                        val preference = TrackCoverPreference.Installed(recording, downloadOnly = true)
+                        val art = rememberBloomArt(loader, "same", preference, mini = true)
+                        MusicArtwork(MusicKind.TRACK, "same", loader, cover = preference, onImage = art.onImage)
+                        val player = if (expanded) rememberBloomArt(loader, "same", preference) else null
+                        SideEffect { mini = art; full = player }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { origin.preview?.tint != null }
+            compose.runOnIdle {
+                assertEquals(first, mini.visible?.request?.recording)
+                recording = second
+                expanded = true
+            }
+            compose.waitUntil(5_000) { loading.isCompleted }
+            compose.runOnIdle {
+                assertNull(mini.bitmap)
+                assertNull(mini.tint)
+                assertNull(requireNotNull(full).bitmap)
+                assertNull(requireNotNull(full).tint)
+                release.complete(cover(Color.BLUE))
+            }
+            compose.waitUntil(5_000) { origin.preview?.tint != null }
+            compose.runOnIdle {
+                val request = requireNotNull(mini.visible).request
+                assertEquals(second, request.recording)
+                mini.onImage(request, null) // No placeholder for an otherwise identical request.
+                assertNull(origin.preview?.bitmap)
+                assertNull(origin.preview?.tint)
+            }
+        } finally { loader.shutdown() }
+    }
+
+    @Test fun queueAnchorSurvivesReopeningButNotAReplacementWithTheSameFirstRecording() {
+        val names = (0..35).map { "Song $it" }
+        val fixture = compose.runOnIdle { OfflineHistoryPlayback(names.toSet()) }
+        val controller = fixture.playback
+        val loader = ImageLoader(compose.activity)
+        fun replace() = compose.runOnIdle {
+            assertTrue(controller.playTrack(PlaybackTrackReference(names.first())))
+            names.drop(1).forEach { assertTrue(controller.queueTrack(PlaybackTrackReference(it))) }
+        }
+        try {
+            replace()
+            var expanded by mutableStateOf(true)
+            compose.setContent {
+                SpofifyTheme {
+                    FullPlayer(controller, loader, NoNetwork, localContent = true, creditReturn = null,
+                        onCreditReturnUsed = {}, onNavigate = { _, _ -> }, expanded = expanded) { expanded = false }
+                }
+            }
+            val queue = compose.onNodeWithContentDescription("See queue")
+            val heading = compose.onNodeWithText("Current song")
+            queue.performScrollTo().performClick()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(19)
+            val anchor = compose.onNodeWithText("Song 17").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top
+            heading.assertDoesNotExist()
+            systemBack()
+            queue.performClick()
+            assertEquals(anchor, compose.onNodeWithText("Song 17").assertIsDisplayed().fetchSemanticsNode().boundsInWindow.top, 1f)
+            systemBack()
+            compose.onNodeWithContentDescription("Collapse player").performScrollTo().performClick()
+            compose.onNode(isDialog()).assertDoesNotExist()
+            replace()
+            compose.runOnIdle { expanded = true }
+            queue.performScrollTo().performClick()
+            heading.assertIsDisplayed()
+            compose.onNodeWithText("Song 1").assertIsDisplayed()
         } finally {
             compose.runOnIdle { fixture.close() }
             loader.shutdown()

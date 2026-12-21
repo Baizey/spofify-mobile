@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 internal class BloomOrigin {
     var card by mutableStateOf<Rect?>(null)
     var cover by mutableStateOf<Rect?>(null)
-    var preview: BloomPreview? = null
+    var preview: BloomArt? = null
 }
 
 internal val LocalBloomOrigin = compositionLocalOf<BloomOrigin?> { null }
@@ -76,22 +76,35 @@ internal fun rememberBloomMotion(expanded: Boolean): BloomMotion {
 /** The clip and the travelling cover use the same clock. No layout or transport work per frame. */
 internal class BloomMotion(private val origin: BloomOrigin?, private val scope: CoroutineScope) {
     private val progress = Animatable(0f)
-    val visible by derivedStateOf { progress.value > 0f }
+    private var leavingForCredit by mutableStateOf(false)
+    val visible by derivedStateOf { !leavingForCredit && progress.value > 0f }
+    // A held press or seek belongs to one settled opening, never the next opening.
+    var inputSession by mutableStateOf<Any?>(null)
+        private set
     private var pull by mutableFloatStateOf(0f)
     private var restore: Job? = null
     private var dialogPosition by mutableStateOf(Offset.Zero)
     private var destination by mutableStateOf<Rect?>(null)
 
+    fun dismiss(forCredit: Boolean = false) {
+        inputSession = null
+        // The new destination must own system Back immediately, not after a modal exit animation.
+        if (forCredit) leavingForCredit = true
+    }
+
     suspend fun reveal(expanded: Boolean) {
+        inputSession = null
+        if (expanded) leavingForCredit = false
         val target = if (expanded) 1f else 0f
-        if (target == progress.value || origin?.card == null || scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+        if (leavingForCredit || target == progress.value || origin?.card == null ||
+            scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
             progress.snapTo(target)
         } else {
             val spec = if (expanded) tween<Float>(310, easing = CubicBezierEasing(.2f, .8f, .25f, 1f))
                 else tween<Float>(238, easing = CubicBezierEasing(.35f, 0f, .32f, 1f))
             progress.animateTo(target, spec)
         }
-        if (!expanded) pull = 0f
+        if (expanded) inputSession = Any() else pull = 0f
     }
 
     fun drag(distance: Float) {

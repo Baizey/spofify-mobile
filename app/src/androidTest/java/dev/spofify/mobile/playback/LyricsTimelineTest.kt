@@ -695,7 +695,7 @@ class LyricsTimelineTest {
         }
     }
 
-    private class Fixture {
+    internal class Fixture {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val socket = Socket()
         var contentGranted = true
@@ -727,7 +727,7 @@ class LyricsTimelineTest {
         fun close() { channel.close(); scope.cancel() }
     }
 
-    private class Socket : PlaybackConnection {
+    internal class Socket : PlaybackConnection {
         val frames = Channel<String>(Channel.UNLIMITED)
         override val messages = frames.receiveAsFlow()
         override var isOpen = true

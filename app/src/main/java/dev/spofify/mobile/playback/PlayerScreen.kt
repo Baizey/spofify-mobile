@@ -86,6 +86,9 @@ internal fun PlayerPresentation.trackSelection(): PlayerTrackSelection? {
 
 private data class TransportState(val ready: Boolean, val wantsPause: Boolean, val shuffle: Boolean, val repeat: String)
 
+// Queue edits and advances preserve the played prefix; starting a collection allocates fresh keys.
+private data class QueueRoot(val session: String, val offline: Boolean, val firstKey: Long, val firstId: String)
+
 private sealed interface PlayerOverlay : Serializable {
     data object Queue : PlayerOverlay
     data object Devices : PlayerOverlay
@@ -177,8 +180,11 @@ internal fun FullPlayer(
             durationSeconds = duration)
     }
     val motion = rememberBloomMotion(expanded)
-    // Keep the queue anchor when opening a credit and returning to this same player.
-    val queueList = rememberLazyListState()
+    // Keep the anchor through credit navigation and edits, but never apply it to a replacement queue.
+    val queueRoot by playback.project { frame ->
+        frame.queue?.queue?.firstOrNull()?.let { QueueRoot(frame.view.sessionId, frame.view.offline, it.key, it.id) }
+    }
+    val queueList = key(controller, queueRoot) { rememberLazyListState() }
     if (!expanded && !motion.visible) return
 
     val content = contentModel.state.collectAsStateWithLifecycle()
@@ -190,12 +196,25 @@ internal fun FullPlayer(
     LaunchedEffect(expanded, creditReturn) {
         if (!expanded) overlay = null
         else if (creditReturn != null) {
-            // A fast Back can arrive while the exit animation still owns the dialog.
             overlay = creditReturn.overlayFor(selection)
             onCreditReturnUsed()
         }
     }
-    fun creditNavigation(place: PlayerCreditPlace): NavigateMusic = { onNavigate(it, selection.creditReturn(place)) }
+    val session = motion.inputSession.takeIf { expanded }
+    val interactive = session != null
+    fun send(command: AppPlayback.() -> Unit) {
+        if (session != null && motion.inputSession === session && overlay == null) controller.command()
+    }
+    val dismiss = {
+        motion.dismiss()
+        onDismiss()
+    }
+    fun creditNavigation(place: PlayerCreditPlace): NavigateMusic = {
+        if (session != null && motion.inputSession === session) {
+            motion.dismiss(forCredit = true)
+            onNavigate(it, selection.creditReturn(place))
+        }
+    }
     val headerNavigation = creditNavigation(PlayerCreditPlace.NOW_PLAYING)
     LaunchedEffect(binding, track.id) {
         if ((overlay as? PlayerOverlay.Lyrics)?.matches(selection) == false) overlay = null
@@ -206,10 +225,10 @@ internal fun FullPlayer(
     }
     val cover = playback.project { it.playingCover }.value
     val art = rememberBloomArt(loader, track.id, cover)
-    BloomDialog({ if (expanded) onDismiss() }) {
-        val dismissGesture = Modifier.playerDismissGesture(binding, expanded && dismissWithoutScrolling, motion, onDismiss)
-        val closing = if (expanded) Modifier else Modifier.clearAndSetSemantics { }.onPreviewKeyEvent { true }
-        BoxWithConstraints(Modifier.fillMaxSize().then(closing).then(motion.frame).bloomBackdrop(art, BloomSurface.PLAYER)) {
+    BloomDialog({ if (expanded) dismiss() }) {
+        val dismissGesture = Modifier.playerDismissGesture(binding, interactive && dismissWithoutScrolling, motion, dismiss)
+        val input = if (interactive) Modifier else Modifier.clearAndSetSemantics { }.onPreviewKeyEvent { true }
+        BoxWithConstraints(Modifier.fillMaxSize().then(input).then(motion.frame).bloomBackdrop(art, BloomSurface.PLAYER)) {
             val metrics = remember(maxWidth, maxHeight) { PlayerMetrics(maxWidth, maxHeight) }
             val safe = WindowInsets.safeDrawing.union(WindowInsets(top = metrics.statusClearance))
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safe).padding(bottom = metrics.bottom)) {
@@ -218,8 +237,8 @@ internal fun FullPlayer(
                     PlayerBodyLayout(
                         metrics = metrics, availableHeight = height, largeText = LocalDensity.current.fontScale >= 1.5f,
                         modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = metrics.gutter)
-                            .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { onDismiss(); true }) },
-                        header = { PlayerHeader(track, metrics, headerNavigation, onDismiss) },
+                            .semantics { customActions = listOf(CustomAccessibilityAction("Dismiss player") { dismiss(); true }) },
+                        header = { PlayerHeader(track, metrics, headerNavigation, dismiss) },
                         artwork = { size ->
                             Box(Modifier.size(size).then(motion.coverBounds).then(dismissGesture)) {
                                 MusicArtwork(MusicKind.TRACK, track.id, loader, Modifier.fillMaxSize().then(motion.coverTransform)
@@ -237,10 +256,14 @@ internal fun FullPlayer(
                                 PlayerIdentity(track, metrics, headerNavigation)
                                 val seekContext = playback.project { it.gestureContext }.value
                                 val preview = if (contentApi.isCurrent && (recording == null || retainedRecording == recording)) nearby?.waveform else null
-                                PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
-                                    controller.seek(seekContext, seconds, source)
+                                // Dropping these nodes cancels captured pointers. The session check also
+                                // rejects a Slider finish callback dispatched by cancellation itself.
+                                key(session) {
+                                    PlaybackSeek(playback, seekContext, currentContent, seekbarStyle, preview) { seconds, source ->
+                                        send { seek(seekContext, seconds, source) }
+                                    }
+                                    FullPlayerTransport(playback, metrics, ::send)
                                 }
-                                FullPlayerTransport(playback, controller, metrics)
                                 PlayerFooter(playback, metrics, { overlay = PlayerOverlay.Devices }, { overlay = PlayerOverlay.Queue })
                                 FullPlayerNotice(playback)
                             }
@@ -248,12 +271,12 @@ internal fun FullPlayer(
                     )
                 }
             }
-            // A closing dialog must not issue another transport command before it leaves the window.
-            if (!expanded) Box(Modifier.matchParentSize().pointerInput(Unit) {
+            // The reveal mask clips drawing, not hit testing. Block new touches in both directions.
+            if (!interactive) Box(Modifier.matchParentSize().pointerInput(Unit) {
                 awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() }
             }.clearAndSetSemantics { })
         }
-        if (expanded) when (val panel = overlay) {
+        if (interactive) when (val panel = overlay) {
             PlayerOverlay.Queue -> QueueSheet(controller, loader, creditNavigation(PlayerCreditPlace.QUEUE),
                 onDismiss = { overlay = null }, list = queueList)
             PlayerOverlay.Devices -> DevicesSheet(controller.controller) { overlay = null }
@@ -320,23 +343,24 @@ private fun FullPlayerLyricEntry(
 }
 
 @Composable
-private fun FullPlayerTransport(playback: State<PlayerPresentation>, controller: AppPlayback, metrics: PlayerMetrics) {
+private fun FullPlayerTransport(playback: State<PlayerPresentation>, metrics: PlayerMetrics,
+    send: (AppPlayback.() -> Unit) -> Unit) {
     val state by playback.project { TransportState(it.ready, it.wantsPause, it.queue?.shuffle == true, it.queue?.repeat ?: "off") }
     Row(Modifier.fillMaxWidth().padding(top = metrics.timesGap).heightIn(min = metrics.transportHeight),
         verticalAlignment = Alignment.CenterVertically) {
-        TransportSlot(Modifier.weight(1f), "Shuffle", SpofifyGlyph.Shuffle, state.ready, active = state.shuffle) { controller.toggleShuffle() }
-        TransportSlot(Modifier.weight(1f), "Previous song", SpofifyGlyph.Previous, state.ready) { controller.previous() }
+        TransportSlot(Modifier.weight(1f), "Shuffle", SpofifyGlyph.Shuffle, state.ready, active = state.shuffle) { send(AppPlayback::toggleShuffle) }
+        TransportSlot(Modifier.weight(1f), "Previous song", SpofifyGlyph.Previous, state.ready) { send(AppPlayback::previous) }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            FilledIconButton({ controller.toggle() }, Modifier.size(metrics.playDiameter).aspectRatio(1f), enabled = state.ready, shape = CircleShape) {
+            FilledIconButton({ send(AppPlayback::toggle) }, Modifier.size(metrics.playDiameter).aspectRatio(1f), enabled = state.ready, shape = CircleShape) {
                 SpofifyIcon(if (state.wantsPause) SpofifyGlyph.Pause else SpofifyGlyph.Play,
                     if (state.wantsPause) "Pause" else "Play", Modifier.size(30.dp))
             }
         }
-        TransportSlot(Modifier.weight(1f), "Next song", SpofifyGlyph.Next, state.ready) { controller.next() }
+        TransportSlot(Modifier.weight(1f), "Next song", SpofifyGlyph.Next, state.ready) { send(AppPlayback::next) }
         val repeat = state.repeat
         TransportSlot(Modifier.weight(1f), "Repeat ${if (repeat == "all") "queue" else repeat}",
             if (repeat == "one") SpofifyGlyph.RepeatOne else SpofifyGlyph.Repeat, state.ready,
-            active = repeat != "off") { controller.cycleRepeat() }
+            active = repeat != "off") { send(AppPlayback::cycleRepeat) }
     }
 }
 

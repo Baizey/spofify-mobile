@@ -17,39 +17,55 @@ import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
 import coil3.Image
 import coil3.ImageLoader
+import dev.spofify.mobile.core.library.MusicKind
+import dev.spofify.mobile.feature.library.CoverRequest
+import dev.spofify.mobile.feature.library.LocalRetainedTrackCovers
 import dev.spofify.mobile.feature.library.TrackCoverPreference
+import dev.spofify.mobile.feature.library.coverPlan
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Like the cover placeholder, the opening wash may borrow only this account's exact thumbnail. */
-internal class BloomPreview(val loader: ImageLoader, val trackId: String?, val cover: TrackCoverPreference, val art: BloomArt)
+/** An image and its derived wash always travel with the exact request that supplied the pixels. */
+internal class BloomPreview(val loader: ImageLoader, val request: CoverRequest, val bitmap: Bitmap) {
+    var tint by mutableStateOf<ImageBitmap?>(null)
+}
 
-/** Receives the actual visible MusicArtwork result, including retained-art fallback. No second request. */
-internal class BloomArt(preview: BloomArt?) {
-    var bitmap: Bitmap? by mutableStateOf(preview?.bitmap)
+internal class BloomArt(private val loader: ImageLoader, initial: BloomPreview?) {
+    var visible by mutableStateOf(initial)
         private set
-    var tint: ImageBitmap? by mutableStateOf(preview?.tint)
-    val onImage: (Image?) -> Unit = { image ->
-        bitmap = (image as? BitmapImage)?.bitmap
-        if (bitmap == null) tint = null
+    val bitmap get() = visible?.bitmap
+    val tint get() = visible?.tint
+    val onImage: (CoverRequest, Image?) -> Unit = { request, image ->
+        visible = (image as? BitmapImage)?.let { BloomPreview(loader, request, it.bitmap) }
     }
 }
 
 @Composable
 internal fun rememberBloomArt(loader: ImageLoader, trackId: String?, cover: TrackCoverPreference, mini: Boolean = false): BloomArt {
     val origin = LocalBloomOrigin.current
-    val art = remember(loader, trackId, cover.downloadOnly) {
-        val preview = origin?.preview?.takeIf { !mini && it.loader === loader && it.trackId == trackId && it.cover == cover }
-        BloomArt(preview?.art)
+    val retained = LocalRetainedTrackCovers.current
+    val plan = trackId?.let { coverPlan(MusicKind.TRACK, it, retained[it], cover) }
+    // Mirror MusicArtwork's allowed catalogue fallback on prefetch. A replacement recording
+    // creates a new receiver immediately, even when the track ID and download mode are unchanged.
+    val previous = remember(loader) { mutableStateOf<BloomArt?>(null) }
+    val art = remember(loader, plan) {
+        val current = previous.value?.visible
+        val selected = plan?.initialRequest(current?.request)
+        val preview = current?.takeIf { it.request == selected }
+            ?: origin?.preview?.visible?.takeIf { !mini && it.loader === loader && it.request == selected }
+        BloomArt(loader, preview)
     }
-    if (mini && origin != null) DisposableEffect(origin, art, cover) {
-        origin.preview = BloomPreview(loader, trackId, cover, art)
+    SideEffect { previous.value = art }
+    if (mini && origin != null) DisposableEffect(origin, art) {
+        origin.preview = art
         onDispose { origin.preview = null }
     }
-    val bitmap = art.bitmap
-    LaunchedEffect(art, bitmap) {
-        if (bitmap != null) art.tint = withContext(Dispatchers.Default) { bloomTint(bitmap) }
+    val visible = art.visible
+    LaunchedEffect(visible) {
+        if (visible != null && visible.tint == null) {
+            visible.tint = withContext(Dispatchers.Default) { bloomTint(visible.bitmap) }
+        }
     }
     return art
 }
