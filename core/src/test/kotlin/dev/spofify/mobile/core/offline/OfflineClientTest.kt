@@ -166,6 +166,34 @@ class OfflineClientTest {
         }
     }
 
+    @Test fun fullyDeliveredMalformedGzipIsNotAnInterruptedMetadataRead() = bothProtocols { protocol ->
+        fixture(protocol) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            // A bad gzip magic number and an incomplete gzip header fail in different ways.
+            for (body in listOf("not a gzip payload", "x")) {
+                server.enqueue(json(body).setHeader("Content-Encoding", "gzip"))
+                val error = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+                assertEquals(OfflineFailure.INVALID_RESPONSE, error.failure)
+                assertFalse("$protocol decoder failure must not trigger reconciliation", error.isTransientRead)
+            }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun interruptedGzipOnTheWireRemainsRecoverable() = runBlocking {
+        fixture(Protocol.HTTP_1_1) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            fun compressed() = json("").setHeader("Content-Encoding", "gzip").setBody(okio.Buffer().apply {
+                java.util.zip.GZIPOutputStream(outputStream()).use { it.write(OfflineTestData.media().toByteArray()) }
+            })
+            server.enqueue(compressed().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val interrupted = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertTrue(interrupted.isTransientRead)
+            server.enqueue(compressed())
+            assertEquals("one", client.prepareMedia("one").trackId)
+        }
+    }
+
     @Test fun peerResetOfAnOfflineHttp2StreamIsRecoverable() = runBlocking {
         fixture(Protocol.H2_PRIOR_KNOWLEDGE) { server, sessions, identity ->
             val client = OfflineClient(sessions, identity)

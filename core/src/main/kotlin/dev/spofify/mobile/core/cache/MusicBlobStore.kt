@@ -82,6 +82,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
     internal constructor(dir: File, freeBytes: () -> Long, unlink: (Path) -> Boolean) :
         this(dir, freeBytes, unlink, syncDirectory = ::syncPlaylistDirectory)
     constructor(dir: File, freeBytes: () -> Long = { dir.usableSpace }) : this(dir, freeBytes, Files::deleteIfExists)
+    constructor(dir: File, cooldownClock: TimeSource) :
+        this(dir, { dir.usableSpace }, Files::deleteIfExists, cooldownClock, ::syncPlaylistDirectory)
 
     @Serializable
     private data class Row(val key: SongKey, val title: String, val size: Long, val sha: String,

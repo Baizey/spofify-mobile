@@ -59,17 +59,25 @@ internal class OkHttpAuthApi(
 
     // Ordinary GET connection recovery is safe; HTTP status responses are never replayed.
     private enum class UnavailableBodyPolicy { DISCARD, BOUNDED_JSON }
-    // A peer can reset an HTTP/2 stream before response headers exist. Record the
-    // negotiated protocol per attempt without coupling to OkHttp's private reset type.
-    private class OfflineRead { var multiplexed = false }
+    // Only the raw exchange reports failures here. Transparent gzip decoding can
+    // throw IOException (even EOFException) after a perfectly complete response.
+    private class OfflineRead : EventListener() {
+        private var multiplexed = false
+        var wireFailure: IOException? = null
+            private set
+
+        override fun connectionAcquired(call: Call, connection: Connection) {
+            multiplexed = connection.protocol() in setOf(Protocol.HTTP_2, Protocol.H2_PRIOR_KNOWLEDGE)
+        }
+        override fun requestFailed(call: Call, ioe: IOException) { wireFailure = ioe }
+        override fun responseFailed(call: Call, ioe: IOException) { wireFailure = ioe }
+        fun streamFailed(error: IOException) = multiplexed && wireFailure === error
+    }
     internal class ReadStatus(val response: FeatureResponse) : ProtocolException("Read status received")
     private val readClient = client.newBuilder()
         .retryOnConnectionFailure(true)
+        .eventListenerFactory { call -> call.request().tag(OfflineRead::class.java) ?: client.eventListenerFactory.create(call) }
         .addNetworkInterceptor { chain ->
-            chain.request().tag(OfflineRead::class.java)?.multiplexed = when (chain.connection()?.protocol()) {
-                Protocol.HTTP_2, Protocol.H2_PRIOR_KNOWLEDGE -> true
-                else -> false
-            }
             val response = chain.proceed(chain.request())
             if (response.code in NO_FOLLOW_UP) {
                 // Throw before OkHttp's status follow-up logic. Only opted-in JSON reads and
@@ -316,7 +324,7 @@ internal class OkHttpAuthApi(
                     calls.remove(call)
                     if (continuation.isActive) continuation.resumeWithException(
                         if (e is ReadStatus || e is AuthFailure) e
-                        else transportFailure(e, call.isCanceled(), recoverRoute, multiplexedRead = offline?.multiplexed == true),
+                        else transportFailure(e, call.isCanceled(), recoverRoute, streamFailed = offline?.streamFailed(e) == true),
                     )
                 }
                 override fun onResponse(call: Call, response: Response) {
@@ -331,13 +339,14 @@ internal class OkHttpAuthApi(
                         // Only a fully consumed, already closed value crosses the suspension.
                         continuation.resumeWith(Result.success(result))
                     } catch (error: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(
-                            if (error is IOException && error !is AuthFailure)
-                                transportFailure(error, call.isCanceled(), recoverRoute,
-                                    readingBody = response.isSuccessful && (offline != null || response.body.contentLength() >= 0),
-                                    multiplexedRead = response.isSuccessful && offline?.multiplexed == true)
-                            else error,
-                        )
+                        if (continuation.isActive) continuation.resumeWithException(when {
+                            error !is IOException || error is AuthFailure -> error
+                            offline != null && response.isSuccessful && offline.wireFailure !== error && error !is InterruptedIOException ->
+                                AuthFailure(AuthFailure.Kind.INVALID_RESPONSE)
+                            else -> transportFailure(error, call.isCanceled(), recoverRoute,
+                                readingBody = response.isSuccessful && (offline != null || response.body.contentLength() >= 0),
+                                streamFailed = response.isSuccessful && offline?.streamFailed(error) == true)
+                        })
                     } finally {
                         calls.remove(call)
                     }
@@ -361,7 +370,7 @@ internal class OkHttpAuthApi(
     }
 
     private fun transportFailure(
-        error: IOException, cancelled: Boolean, recoverRoute: Boolean, readingBody: Boolean = false, multiplexedRead: Boolean = false,
+        error: IOException, cancelled: Boolean, recoverRoute: Boolean, readingBody: Boolean = false, streamFailed: Boolean = false,
     ) = AuthFailure(
         AuthFailure.Kind.UNAVAILABLE,
         // A whole-call timeout cancels its own Call. Session probes and offline GETs
@@ -371,7 +380,7 @@ internal class OkHttpAuthApi(
             is UnknownHostException, is SocketException -> recoverRoute || error.cause is EOFException
             is SocketTimeoutException, is EOFException -> true
             is ProtocolException -> readingBody && error.message == "unexpected end of stream"
-            else -> multiplexedRead || error.cause is EOFException // Peer reset or wrapped HTTP/1 header EOF.
+            else -> streamFailed || error.cause is EOFException // Peer reset or wrapped HTTP/1 header EOF.
         },
     )
 
