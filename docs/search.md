@@ -21,8 +21,8 @@ filters query the device catalog immediately. There are no local type boosts,
 per-kind quotas or client-side reordering of the returned pages.
 
 Tap a row to play or open it. Its byline uses the shared artist credits; known
-artist links are in **More**. Swipe a playable result right to append it to the
-queue, or use **More**. The recording highlight follows playback independently
+artist and album links are in **More**. Swipe a playable result right or choose
+**Add to queue** to append it. For songs, **Play next** inserts it next instead. The recording highlight follows playback independently
 of searching, filtering and navigation.
 
 **Quick add** pins an editable manual playlist. While typing, the pin control

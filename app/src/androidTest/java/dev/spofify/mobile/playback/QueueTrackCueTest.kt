@@ -63,6 +63,16 @@ class QueueTrackCueTest {
             compose.onNode(hasText("Other song") and hasClickAction()).performClick()
             compose.onAllNodes(duplicate).assertCountEquals(0)
             compose.onNodeWithText("Repeated song").assertIsDisplayed()
+            val beforeAdd = keys()
+            menus[0].performClick()
+            compose.onNodeWithText("Add to queue").performClick()
+            val afterAdd = keys()
+            assertEquals(beforeAdd, afterAdd.dropLast(1))
+            assertFalse(afterAdd.last() in beforeAdd)
+            compose.runOnIdle {
+                assertEquals("Repeated song", controller.presentation.queue!!.queue.last().id)
+                assertEquals("Other song", controller.presentation.queue!!.current!!.id)
+            }
         } finally {
             compose.runOnIdle { playback.close(); loader.shutdown() }
         }

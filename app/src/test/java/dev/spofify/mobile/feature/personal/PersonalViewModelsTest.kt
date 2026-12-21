@@ -90,6 +90,22 @@ class PersonalViewModelsTest {
         assertEquals(PersonalIntent("addEntry", playlistId = summary.id, trackId = track.id), source.commands.last())
     }
 
+    @Test fun stalePickerCannotAddAfterAccessLossOrDisconnect() = runTest(dispatcher) {
+        val source = Source()
+        val snapshot = PersonalSnapshot(listOf(summary), emptyList())
+        source.replica.receiveSnapshot(snapshot)
+        val model = keep(PlaylistsViewModel(source, manualOnly = true))
+        runCurrent()
+        val shown = model.state.value.items.single()
+        source.replica.receiveSnapshot(PersonalSnapshot(listOf(summary.copy(
+            capabilities = summary.capabilities.copy(addTracks = false))), emptyList()))
+        model.add(track.id, shown)
+        source.replica.receiveSnapshot(snapshot)
+        source.replica.disconnected()
+        model.add(track.id, shown)
+        assertTrue(source.commands.isEmpty())
+    }
+
     @Test fun onlyAcceptedDetailBecomesLoadedAndTheExactDerivedDuplicateHasPlaybackIdentity() = runTest(dispatcher) {
         val source = Source()
         val model = keep(PlaylistDetailViewModel(source, summary.id))

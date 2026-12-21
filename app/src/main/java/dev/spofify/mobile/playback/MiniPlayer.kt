@@ -67,7 +67,7 @@ internal fun PlayerPresentation.miniPlayerState(): MiniPlayerState {
 @Composable
 internal fun MiniPlayer(
     controller: AppPlayback, loader: ImageLoader, onExpand: () -> Unit, onDevices: () -> Unit, onNavigate: NavigateMusic,
-    quickAdd: PlaylistQuickAdd? = null,
+    quickAdd: MiniPlaylistAdd? = null,
 ) {
     val playback = controller.observeState()
     val state = playback.project { it.miniPlayerState() }.value
@@ -170,20 +170,42 @@ internal fun MiniPlayer(
     }
 }
 
-@Composable
-private fun MiniAddButton(quick: PlaylistQuickAdd, track: PlaybackTrack) {
-    var choosing by remember { mutableStateOf(false) }
-    var sent by remember { mutableStateOf<PersonalPlaylistSummary?>(null) }
-    val target = sent
-    var status by remember(target) { mutableStateOf(if (target == null) AddStatus.READY else AddStatus.PENDING) }
-    val online by quick.state.collectAsStateWithLifecycle().project { it.online }
-    if (target != null) LaunchedEffect(target) {
-        status = quick.receipt(target.id, track.id)
-        delay(2_000)
-        sent = null
+/** The picker outlives the dock (hidden for the IME), but never its account or screen. */
+internal class MiniPlaylistAdd(val quick: PlaylistQuickAdd) {
+    var selection by mutableStateOf<PlaybackTrack?>(null)
+    var sent by mutableStateOf<Receipt?>(null)
+
+    class Receipt(val song: PlaybackTrack, val playlist: PersonalPlaylistSummary) {
+        var status by mutableStateOf(AddStatus.PENDING)
     }
+}
+
+@Composable
+internal fun MiniAddPicker(add: MiniPlaylistAdd) {
+    key(add) {
+        add.selection?.let { song ->
+            QuickAddPicker(add.quick, song, onSent = { add.sent = MiniPlaylistAdd.Receipt(song, it) }) {
+                add.selection = null
+            }
+        }
+        add.sent?.let { receipt ->
+            LaunchedEffect(receipt) {
+                receipt.status = add.quick.receipt(receipt.playlist.id, receipt.song.id)
+                delay(2_000)
+                if (add.sent === receipt) add.sent = null
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAddButton(add: MiniPlaylistAdd, track: PlaybackTrack) {
+    val receipt = add.sent?.takeIf { it.song.key == track.key && it.song.id == track.id }
+    val target = receipt?.playlist
+    val status = receipt?.status ?: AddStatus.READY
+    val online by add.quick.state.collectAsStateWithLifecycle().project { it.online }
     val colors = MaterialTheme.colorScheme
-    IconButton({ choosing = true }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
+    IconButton({ add.selection = track }, enabled = online, modifier = Modifier.size(PlayerTouchTarget)) {
         when (status) {
             AddStatus.PENDING -> CircularProgressIndicator(Modifier.size(18.dp).semantics {
                 contentDescription = "Adding ${track.name} to ${target?.name}"
@@ -194,7 +216,6 @@ private fun MiniAddButton(quick: PlaylistQuickAdd, track: PlaybackTrack) {
                 tint = if (online) colors.primary else colors.onSurfaceVariant)
         }
     }
-    if (choosing) QuickAddPicker(quick, track, onSent = { sent = it }) { choosing = false }
 }
 
 /** Install immediately before the miniplayer's own focusable click target. */

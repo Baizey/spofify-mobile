@@ -72,12 +72,12 @@ internal fun PlaylistDetailScreen(
             play = { track, playlist -> playback?.playTrack(track, playlist, row.track.musicItem()) == true },
             openDetails = { onNavigate(MusicDestination.Detail(MusicKind.TRACK, row.track.id)) }))
     }
-    val queueRow: (PlaylistSong) -> Unit = { row ->
+    fun queueRow(row: PlaylistSong, next: Boolean = false) {
         send {
             val current = model.state.value
             current.context == context &&
                 canQueuePlaylistRow(current, row, playback?.presentation?.forRows(), music?.hasDownloadedTrack(row.track.id)) &&
-                row.reference(context)?.let { playback?.queueTrack(it, context, preview = row.track.musicItem()) } == true
+                row.reference(context)?.let { playback?.queueTrack(it, context, next = next, preview = row.track.musicItem()) } == true
         }
     }
     DisposableEffect(model) {
@@ -163,8 +163,8 @@ internal fun PlaylistDetailScreen(
             else -> null
         }
         val rowDownloaded = music?.let { row.track.id in downloaded }
-        PersonalSongActions(api, row.track, loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
-            onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onNavigate = onNavigate,
+        PersonalSongActions(api, row.track.musicItem(), loader, canPlayPlaylistRow(state, row, player, rowDownloaded),
+            onPlay = { playRow(row) }, onQueue = { queueRow(row) }, onPlayNext = { queueRow(row, next = true) }, onNavigate = onNavigate,
             queueable = canQueuePlaylistRow(state, row, player, rowDownloaded),
             onRemove = if (state.canRemoveEntries && row.entryId != null) ({
                 removing = row

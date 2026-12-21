@@ -253,7 +253,7 @@ internal fun QueueSheet(controller: AppPlayback, loader: ImageLoader, onNavigate
                 actions = null
                 if (current()) controller.moveUpcoming(selected.key, upcoming[index + 1].key)
             }
-            SheetAction("Queue", SpofifyGlyph.Queue, state.canLoadTrack) {
+            SheetAction("Add to queue", SpofifyGlyph.Queue, state.canLoadTrack) {
                 actions = null
                 if (current()) controller.queueTrack(PlaybackTrackReference(selected.id))
             }

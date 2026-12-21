@@ -115,7 +115,7 @@ if [[ $suite != playback ]]; then
     renders=(browse-controls.png quick-add.png quick-add-picker.png track-credit-rows.png track-credit-rows-large-text.png
         search-stream-results.png search-stream-typing.png search-stream-empty.png search-stream-large.png
         settings-overview.png settings-playback.png settings-usage.png settings-tablet.png
-        playlist-credit-sheet.png track-credit-dropdown-large-text.png
+        playlist-credit-sheet.png track-credit-sheet-large-text.png history-song-sheet.png
         settings-storage-calculating.png settings-storage-estimate.png music-storage-estimate.png
         music-storage-ready.png music-storage-unavailable.png playlist-storage-rows.png playlist-counts.png
         playlist-overview.png playlist-banner.png

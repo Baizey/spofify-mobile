@@ -9,7 +9,10 @@ invalidate that line at draw time, not the artwork or gesture binding. The
 identity expands the player; a linked credit navigates independently. Swipe
 left for next or right for previous, use the same arrow directions with focus,
 or long-press for the two actions. The selected output, quick add (when
-available) and play/pause have separate touch targets.
+available) and play/pause have separate touch targets. The playlist picker
+keeps the song selected when it opened, even if playback advances or the
+keyboard hides the dock. A new playlist draft stays with that picker. A send
+or receipt for the original song never marks its successor as added.
 
 `MusicArtwork` supplies the exact decoded image it displayed, including
 retained-recording and offline fallback decisions. Bloom averages a square
@@ -33,14 +36,16 @@ never restarts the recording.
   player; there is no top-left Back button.
 - Elapsed and total time align with Shuffle and Repeat in five equal
   transport columns. The entire 56dp-high seek target remains available.
-  The footer aligns the named output and Queue to opposite edges of that
-  target. Local, remote, unselected and offline outputs stay distinct.
+  The footer aligns the named output and the **See queue** icon button to
+  opposite edges of that target. The icon opens the queue without editing it.
+  Local, remote, unselected and offline outputs stay distinct.
 - Every occurrence of the current recording shares its title highlight. Only
   the current occurrence has the playback marker. Jump, move and remove bind
   to upcoming entry keys, not recording IDs. The queue retains its list anchor
   across the action sheet and credit navigation. One-step moves remain
-  available; Play next and Move to end shortcut longer moves. Right swipe
-  appends a copy, left swipe removes the exact entry. Both have menu actions.
+  available; **Play next** and **Move to end** shortcut longer moves. Right
+  swipe or **Add to queue** appends a copy; left swipe or **Remove from queue**
+  removes the exact entry.
 - Credit navigation returns to the player, queue or lyrics only for the same
   occurrence. A changed content binding invalidates the lyrics panel.
 

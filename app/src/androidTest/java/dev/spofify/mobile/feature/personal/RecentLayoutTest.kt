@@ -11,7 +11,6 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.RecentHistoryView
 import dev.spofify.mobile.runBeforeContent
 import java.io.File
@@ -27,6 +26,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class RecentLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val source = SongActionSource()
 
     @Test fun shortRecentKeepsNewestPlayNextToSelector() {
         showRecent(2)
@@ -81,6 +81,56 @@ class RecentLayoutTest {
         compose.onNodeWithText("New 2").assertIsDisplayed()
     }
 
+    @Test fun playlistDraftFollowsARecordingAcrossNewPlaysAndRechecksAudioBeforeAdding() {
+        val history = showRecent(3)
+        val rows = requireNotNull(history.value.items)
+        val selected = rows[1]
+        compose.onNodeWithContentDescription("More actions for Track 2").performClick()
+        compose.onNodeWithText("Add to playlist").performClick()
+        compose.onNodeWithText("New playlist").performClick()
+        val field = compose.onNodeWithContentDescription("Playlist name")
+        field.performTextInput("Slow morning")
+        compose.runOnIdle { history.value = history.value.copy(items = rows.filterNot { it == selected }) }
+        field.assertTextContains("Slow morning")
+        compose.onNodeWithText("Create").assertIsNotEnabled()
+        compose.runOnIdle {
+            history.value = history.value.copy(items = listOf(selected.copy(id = "replayed"), rows[0], rows[2]))
+        }
+        field.assertTextContains("Slow morning")
+        compose.onNodeWithText("Create").performClick()
+        val list = compose.onNodeWithText(source.list.name)
+        compose.runOnIdle {
+            history.value = history.value.copy(items = listOf(rows[0], selected.copy(track = selected.track.copy(hasAudio = false))))
+        }
+        list.assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals("Slow morning", source.commands.single().name)
+            history.value = history.value.copy(items = rows.reversed())
+        }
+        list.assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(PersonalIntent("createPlaylist", name = "Slow morning", description = ""),
+                PersonalIntent("addEntry", playlistId = source.list.id, trackId = selected.track.id)), source.commands)
+        }
+    }
+
+    @Test fun menuPlayUsesTheRefreshedOrderAndNeverSubstitutesAnotherRow() {
+        val available = setOf("track-1", "track-2", "track-3")
+        val fixture = compose.runBeforeContent { OfflineHistoryPlayback(available) }
+        try {
+            val history = showRecent(3, fixture.playback, HistoryTrackAccess(true, available))
+            val rows = requireNotNull(history.value.items)
+            compose.onNodeWithContentDescription("More actions for Track 2").performClick()
+            compose.runOnIdle { history.value = history.value.copy(items = rows.filterNot { it == rows[1] }) }
+            compose.onNodeWithText("Play now").assertIsNotEnabled()
+            compose.onNodeWithText("Add to queue").assertIsNotEnabled()
+            compose.onNodeWithText("Play next").assertIsNotEnabled()
+            compose.runOnIdle { history.value = history.value.copy(items = rows.reversed()) }
+            compose.onNodeWithText("Play now").assertIsEnabled().performClick()
+            compose.runOnIdle { assertEquals(listOf("track-2", "track-1", "track-3"), fixture.order()) }
+        } finally { compose.runOnIdle { fixture.close() } }
+    }
+
     @Test fun headingsSeparateLocalDaysAboveTheirRows() {
         showRecent(4, perDay = 2)
         val yesterday = compose.onNodeWithText("Yesterday").assertIsDisplayed()
@@ -103,7 +153,7 @@ class RecentLayoutTest {
             compose.onNodeWithText("Not downloaded").assertIsDisplayed()
             compose.runOnIdle { assertEquals(expected, fixture.order()) }
             compose.onNodeWithContentDescription("More actions for Track 1").performClick()
-            compose.onNodeWithText("Queue").performClick()
+            compose.onNodeWithText("Add to queue").performClick()
             compose.runOnIdle { assertEquals(expected + "track-1", fixture.order()) }
             compose.onNodeWithContentDescription("More actions for Track 1").performClick()
             compose.onNodeWithText("Play next").performClick()
@@ -146,14 +196,7 @@ class RecentLayoutTest {
                 PersonalTrack("track", "track-$rank", "Track $rank", hasAudio(rank), PersonalCoverage(1, 1, 1),
                     artists = listOf(PersonalArtist("artist", "Synthetic artist"))))
         }
-        val source = object : LivePersonal {
-            override val replica = AccountPersonalReplica()
-            override val recent = MutableStateFlow(RecentHistoryView(rows, ready = true))
-            override fun watchRecent() = AutoCloseable {}
-            override fun watch(id: String) = AutoCloseable {}
-            override fun command(intent: PersonalIntent) = false
-            override fun refreshAccount() = Unit
-        }
+        source.recent.value = RecentHistoryView(rows, ready = true)
         compose.setContent {
             SpofifyTheme {
                 Surface {

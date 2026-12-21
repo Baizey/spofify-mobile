@@ -31,6 +31,7 @@ import coil3.ImageLoader
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spofify.mobile.playback.project
 import dev.spofify.mobile.playback.LivePersonal
+import dev.spofify.mobile.core.library.MusicItem
 import dev.spofify.mobile.core.library.MusicKind
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.core.personal.validFolderName
@@ -167,38 +168,45 @@ internal fun PlaylistNameSheet(
 
 @Composable
 internal fun PersonalSongActions(
-    api: LivePersonal,
-    track: PersonalTrack,
+    api: LivePersonal?,
+    track: MusicItem,
     loader: ImageLoader,
     playable: Boolean,
     metadataMissing: Boolean = false,
     onPlay: () -> Unit,
     onQueue: () -> Unit,
+    onPlayNext: () -> Unit,
     onNavigate: NavigateMusic,
     onRemove: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     downloadAction: Pair<String, () -> Unit>? = null,
     downloading: Boolean = false,
     queueable: Boolean = playable,
-    onPlayNext: (() -> Unit)? = null,
+    cover: TrackCoverPreference? = TrackCoverPreference.Retained(),
+    linkCredits: Boolean = false,
+    closeAfterPicker: Boolean = false,
+    addable: Boolean = !metadataMissing && track.hasAudio,
 ) {
-    var adding by remember(track.id) { mutableStateOf(false) }
-    val connected by api.replica.view.collectAsStateWithLifecycle().project { it.connected }
-    val credits = track.musicItem().artistCredits()
+    var adding by remember(api, track.id) { mutableStateOf(false) }
+    val connected = api?.replica?.view?.collectAsStateWithLifecycle()?.project { it.connected }?.value == true
+    val credits = track.artistCredits()
     val album = albumCredit(track.albumName, track.albumId)
     val openCredit: NavigateMusic = { onDismiss(); onNavigate(it) }
-    if (adding) {
-        AddTrackToPlaylistSheet(api, track.musicItem(), onDismiss = { adding = false })
+    if (adding && api != null) {
+        AddTrackToPlaylistSheet(api, track, enabled = addable) {
+            adding = false
+            if (closeAfterPicker) onDismiss()
+        }
     } else SpofifySheet(onDismiss) {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             item("heading") {
                 Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                    MusicArtwork(track.musicItem(), loader, Modifier.size(48.dp), TrackCoverPreference.Retained())
+                    MusicArtwork(track, loader, Modifier.size(48.dp), cover)
                     Column(Modifier.weight(1f)) {
                         MusicItemHeading(MusicKind.TRACK, track.id, track.name.ifBlank { "Unavailable track" },
                             MaterialTheme.typography.titleLarge.copy(fontSize = 22.5.sp, fontWeight = FontWeight(650), lineHeight = 26.1.sp))
-                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits)
+                        if (credits.any { it.label.isNotBlank() }) MusicCredits(credits, openCredit.takeIf { linkCredits })
                     }
                 }
                 SheetGroup("Listen")
@@ -207,20 +215,20 @@ internal fun PersonalSongActions(
                 onDismiss()
                 onPlay()
             } }
-            item("queue") { SheetAction("Queue", SpofifyGlyph.Queue, queueable) {
+            item("queue") { SheetAction("Add to queue", SpofifyGlyph.Queue, queueable) {
                 onDismiss()
                 onQueue()
             } }
-            onPlayNext?.let { next -> item("play-next") { SheetAction("Play next", SpofifyGlyph.Next, queueable) {
+            item("play-next") { SheetAction("Play next", SpofifyGlyph.Next, queueable) {
                 onDismiss()
-                next()
-            } } }
+                onPlayNext()
+            } }
             item("library") { SheetGroup("Library") }
             if (downloading) item("downloading") { PersonalStatus(true, "Downloading…") }
             downloadAction?.let { (label, action) -> item("download") {
                 SheetAction(label, SpofifyGlyph.Down, !downloading) { action() }
             } }
-            item("add") { SheetAction("Add to playlist", SpofifyGlyph.Plus, connected && track.hasAudio) { adding = true } }
+            item("add") { SheetAction("Add to playlist", SpofifyGlyph.Plus, connected && addable) { adding = true } }
             onRemove?.let { remove -> item("remove") { SheetAction("Remove this entry", SpofifyGlyph.Trash) {
                 onDismiss()
                 remove()

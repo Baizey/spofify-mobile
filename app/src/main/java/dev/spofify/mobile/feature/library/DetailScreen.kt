@@ -33,6 +33,7 @@ import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.SpofifySheet
 import dev.spofify.mobile.feature.personal.HistoryTrackAccess
+import dev.spofify.mobile.feature.personal.PersonalSongActions
 import dev.spofify.mobile.playback.AccountMusic
 import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
@@ -87,7 +88,7 @@ internal fun DetailScreen(
                     music.verifiedDownloads.collectAsStateWithLifecycle().value
                 } else null
                 ArtistVista(state, ranking, HistoryTrackAccess(workOffline, verified), loader, playback, onNavigate, onOpen,
-                    onToggleRank = model::toggleRankMode, onPlay = playCollection, onMore = { menuItem = item },
+                    personal = music?.personal, onToggleRank = model::toggleRankMode, onPlay = playCollection, onMore = { menuItem = item },
                     loadState = { DetailLoadState(state, model) })
             }
             MusicKind.ALBUM -> CollectionVista(state, loader, playback, onNavigate, playCollection, { menuItem = item }) { grid, _ ->
@@ -120,34 +121,33 @@ internal fun DetailScreen(
 
     val selected = menuItem
     if (selected != null) {
-        val isTrack = selected.kind == MusicKind.TRACK
         val playable = ready && selected.canPlay()
-        val selectedContext = selected.collectionContext(state.revision)
+        if (selected.kind == MusicKind.TRACK) {
+            val track = PlaybackTrackReference(selected.id)
+            PersonalSongActions(music?.personal, selected, loader, playable,
+                onPlay = { send { playback?.playTrack(track, context, selected) } },
+                onQueue = { send { playback?.queueTrack(track, context, preview = selected) } },
+                onPlayNext = { send { playback?.queueTrack(track, context, next = true, preview = selected) } },
+                onNavigate = onNavigate, onDismiss = { menuItem = null }, cover = null, linkCredits = true)
+            return
+        }
+        val selectedContext = requireNotNull(selected.collectionContext(state.revision))
         val openCredit: NavigateMusic = { menuItem = null; onNavigate(it) }
         SpofifySheet(onDismiss = { menuItem = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = Spacing.page, end = Spacing.page, bottom = 22.dp)) {
                 DetailMenuHeading(selected, loader, openCredit)
-                if (isTrack) SheetGroup("Listen")
                 SheetAction("Play now", SpofifyGlyph.Play, playable) {
                     menuItem = null
-                    send {
-                        if (selectedContext != null) playback?.playCollection(selectedContext)
-                        else playback?.playTrack(PlaybackTrackReference(selected.id), context, selected)
-                    }
+                    send { playback?.playCollection(selectedContext) }
                 }
-                SheetAction("Queue", SpofifyGlyph.Queue, playable) {
+                SheetAction("Add to queue", SpofifyGlyph.Queue, playable) {
                     menuItem = null
-                    send {
-                        if (selectedContext != null) playback?.queueCollection(selectedContext)
-                        else playback?.queueTrack(PlaybackTrackReference(selected.id), context, preview = selected)
-                    }
+                    send { playback?.queueCollection(selectedContext) }
                 }
                 // Full-size alternatives to every inline credit, including ellipsized album credits.
                 val artists = selected.artistCredits().filter { it.destination != null }
-                val album = if (isTrack) albumCredit(selected.albumName, selected.albumId) else null
-                if (artists.isNotEmpty() || album?.destination != null) SheetGroup("Go to")
+                if (artists.isNotEmpty()) SheetGroup("Go to")
                 artists.forEach { CreditSheetAction(it, SpofifyGlyph.Artist, openCredit) }
-                if (album?.destination != null) CreditSheetAction(album, SpofifyGlyph.Album, openCredit)
             }
         }
     }

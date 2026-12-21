@@ -96,6 +96,9 @@ internal fun MusicRoot(
     val entry by navigation.currentBackStackEntryAsState()
     var actionNotice by remember(player, entry?.id) { mutableStateOf<String?>(null) }
     val notice: (String?) -> Unit = remember(player, entry?.id) { { text -> actionNotice = text } }
+    val miniAdd = remember(player, target, source.local, entry?.id) {
+        if (target == null || source.local) null else MiniPlaylistAdd(player.music.quickAdd)
+    }
     val route = entry?.destination?.route
     val search = route == MusicTab.SEARCH.route
     val editingRules = route == "new-rules" || route == "rules/{id}"
@@ -253,7 +256,7 @@ internal fun MusicRoot(
                         focus.clearFocus()
                         keyboard?.hide()
                         expanded = true
-                    }, { devices = true }, navigate, quickAdd = if (source.local) null else player.music.quickAdd)
+                    }, { devices = true }, navigate, quickAdd = miniAdd)
                 }
             }
             MusicDock(tab, mini = mini, showNavigation = !editingRules, select = { destination ->
@@ -270,6 +273,7 @@ internal fun MusicRoot(
             })
         }
     }
+    if (miniAdd != null) MiniAddPicker(miniAdd)
     stores.Content {
       target?.let { active ->
         FullPlayer(active, loader, source.content, source.local, expanded = expanded,

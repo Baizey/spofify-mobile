@@ -47,6 +47,7 @@ import org.junit.Test
 class HistoryTopLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val destinations = mutableListOf<MusicDestination>()
+    private val source = SongActionSource()
     private val current = HistoryPeriod(2026, 1)
     private val manualArtistId = "manual-artist-" + "a".repeat(32)
 
@@ -226,10 +227,42 @@ class HistoryTopLayoutTest {
         compose.onAllNodes(paused or playing).assertCountEquals(0)
     }
 
+    @Test fun rankedSongsOpenKnownAlbumsAndAddOnlyToASeparateManualPlaylistAcrossPeriods() {
+        val refresh = mutableIntStateOf(0)
+        showTop(short = false, refresh = refresh)
+        val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1")
+        for (tab in listOf("Month", "Year", "Top")) {
+            compose.onNodeWithText(tab).performClick()
+            more.performClick()
+            compose.onNodeWithText("Play now").assertIsNotEnabled()
+            compose.onNodeWithText("Play next").assertIsNotEnabled()
+            compose.onNodeWithText("Add to queue").assertIsNotEnabled()
+            compose.onNodeWithText("Remove this entry").assertDoesNotExist()
+            compose.onNodeWithText("Add to playlist").assertIsEnabled()
+            compose.onNodeWithText("Synthetic album").performScrollTo().performClick()
+        }
+        compose.runOnIdle {
+            assertEquals(List(3) { MusicDestination.Detail(MusicKind.ALBUM, "record") }, destinations)
+        }
+        more.performClick()
+        saveSheet("history-song-sheet.png")
+        compose.onNodeWithText("Add to playlist").performClick()
+        compose.runOnIdle { refresh.intValue++ }
+        compose.onNodeWithText(source.list.name).performClick()
+        compose.runOnIdle {
+            assertEquals(PersonalIntent("addEntry", playlistId = source.list.id, trackId = "tracks-1"), source.commands.single())
+        }
+    }
+
     @Test fun topTracksMoreOffersExactArtistDestinationsEvenWithoutPlayback() {
         showTop(short = true)
         val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1").assertIsDisplayed()
-        more.performTouchInput { click() }
+        fun openCredits() {
+            more.performTouchInput { click() }
+            compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Play now")))
+                .performScrollToNode(hasText("Synthetic album"))
+        }
+        openCredits()
         compose.onNodeWithText("Go to").assertIsDisplayed()
         val artists = compose.onAllNodes(hasText("Shared artist") and hasClickAction()).assertCountEquals(2)
         val manual = artists[0].assertIsDisplayed()
@@ -240,9 +273,9 @@ class HistoryTopLayoutTest {
         assertEquals(manualBounds.left, providerBounds.left, 1f)
         assertEquals(manualBounds.right, providerBounds.right, 1f)
         assertTrue(manualBounds.height >= 48 * compose.activity.resources.displayMetrics.density - 1f)
-        saveSheet("track-credit-dropdown-large-text.png")
+        saveSheet("track-credit-sheet-large-text.png")
         manual.performTouchInput { click() }
-        more.performTouchInput { click() }
+        openCredits()
         provider.performTouchInput { click() }
         compose.runOnIdle {
             assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, manualArtistId),
@@ -263,7 +296,12 @@ class HistoryTopLayoutTest {
                 assertEquals(expected, fixture.order())
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.TRACK, "tracks-2")), destinations)
             }
-            choose("More actions for Synthetic track 1", "Queue")
+            compose.onNodeWithContentDescription("More actions for Synthetic track 2").performClick()
+            for (action in listOf("Play now", "Add to queue", "Play next", "Add to playlist")) {
+                compose.onNodeWithText(action).assertIsNotEnabled()
+            }
+            compose.onNodeWithContentDescription("Dismiss sheet").performClick()
+            choose("More actions for Synthetic track 1", "Add to queue")
             compose.runOnIdle { assertEquals(expected + "tracks-1", fixture.order()) }
             choose("More actions for Synthetic track 1", "Play next")
             compose.runOnIdle { assertEquals(listOf("tracks-3", "tracks-1", "tracks-4", "tracks-1", "tracks-1"), fixture.order()) }
@@ -335,7 +373,7 @@ class HistoryTopLayoutTest {
                                         }
                                     }
                                     CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone),
-                                        loader, choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
+                                        loader, source, choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
                                 }
                             }
                         }
@@ -356,7 +394,7 @@ class HistoryTopLayoutTest {
                 val credits = if (owned) listOf(
                     Artist("", "Shared artist"), Artist("provider-artist", "Shared artist"), Artist("", "Unidentified guest"),
                 ) else emptyList()
-                MusicItem(it, id, name, credits, "", "", "", 40_000, 1,
+                MusicItem(it, id, name, credits, if (owned) "record" else "", if (owned) "Synthetic album" else "", "", 40_000, 1,
                     hasAudio = available, availableTracks = if (available) 1 else 0, totalTracks = 1,
                     albumArtist = if (owned) AlbumArtist(manualArtistId, "Shared artist") else null)
             }

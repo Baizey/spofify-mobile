@@ -104,6 +104,14 @@ class PlaylistStorageRenderingTest {
                 assertEquals(1, fixture.resolved.size)
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, manualId)), destinations)
             }
+            (0..1).map { more[it] }.maxBy { it.fetchSemanticsNode().boundsInRoot.center.y }.performClick()
+            compose.onNodeWithText("Play next").performClick()
+            compose.runOnIdle {
+                assertEquals(2, fixture.resolved.size)
+                assertEquals(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary), fixture.resolved.last())
+                val queue = requireNotNull(fixture.playback.presentation.queue)
+                assertEquals("duplicate", queue.queue[queue.position + 1].entryId)
+            }
         } finally {
             compose.runOnIdle { fixture.close() }
             loader.shutdown()

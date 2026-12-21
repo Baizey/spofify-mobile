@@ -29,9 +29,15 @@ metadata or a network request.
   The calendar cannot select a future month or year.
 - Reverse layout changes only where rows appear. The entire returned window
   (up to 100 rows) is scrollable. Play now still starts at the selected track
-  and wraps in source order. Queue and Play next still act on one recording.
-  Offline playback requires a verified download. A missing cached ranking is
-  different from a period with no plays.
+  and wraps in source order. **Add to queue** and **Play next** act on one
+  recording. Offline playback requires a verified download. A missing cached
+  ranking is different from a period with no plays.
+- Recent, ranked tracks and an artist’s **Your plays** use the same song sheet.
+  **More** includes known artist and album links and **Add to playlist** for
+  eligible recordings. Only editable manual playlists are destinations; the
+  ranking is read-only. Refreshes keep the selected recording and any new
+  playlist draft. If the recording leaves the list, the draft remains but
+  playback and writes cannot target a replacement row.
 
 ## Verification
 

@@ -388,10 +388,8 @@ private fun PlayerFooter(playback: State<PlayerPresentation>, metrics: PlayerMet
             CompositionLocalProvider(LocalContentColor provides tint) { PlayerOutputGlyph(state) }
             Text(label, Modifier.clearAndSetSemantics { }, color = tint, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Row(button.semantics { contentDescription = "See queue" }.clickable(role = Role.Button, onClick = queue)
-            .padding(horizontal = padding), horizontalArrangement = Arrangement.spacedBy(space), verticalAlignment = Alignment.CenterVertically) {
-            SpofifyIcon(SpofifyGlyph.Queue, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
-            Text("Queue", Modifier.clearAndSetSemantics { }, style = style, color = colors.onSurfaceVariant)
+        IconButton(onClick = queue, modifier = Modifier.size(Spacing.target)) {
+            SpofifyIcon(SpofifyGlyph.Queue, "See queue", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
         }
     }
 }

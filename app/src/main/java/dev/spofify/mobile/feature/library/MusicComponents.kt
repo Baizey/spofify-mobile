@@ -181,7 +181,6 @@ internal fun MusicRow(
     item: MusicItem,
     loader: ImageLoader,
     onQueue: (() -> Unit)? = null,
-    onPlayNext: (() -> Unit)? = null,
     trackNumber: Int? = null,
     rank: Int? = null,
     onMore: (() -> Unit)? = null,
@@ -189,7 +188,6 @@ internal fun MusicRow(
     containerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
     availability: String? = null,
     onNavigate: NavigateMusic,
-    onMenuPlay: (() -> Unit)? = null,
     menuBinding: Any? = null,
     availabilityNote: String? = null,
     stackAvailability: Boolean = false,
@@ -205,7 +203,7 @@ internal fun MusicRow(
     val artistActions = if (onMore == null) {
         credits.filter { it.destination != null }
     } else emptyList()
-    val hasMore = onMore != null || onQueue != null || onPlayNext != null || onMenuPlay != null || artistActions.isNotEmpty()
+    val hasMore = onMore != null || onQueue != null || artistActions.isNotEmpty()
     val cue = currentTrackCue(item.kind, item.id)
     val excluded = geometry.swipeEndExclusion(hasMore) + if (quickAction != null) MusicRowGeometry.ACTION_SLOT else 0
     SwipeActionSurface(binding = gestureBinding, onRight = onQueue, excludeEnd = excluded.dp) {
@@ -215,7 +213,8 @@ internal fun MusicRow(
             // Title and credits share one row target; trailing controls handle their own taps.
             Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).trackRowCue(cue)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = if (timing == RowTiming.Playlist) 66.dp else MusicRowGeometry.MIN_HEIGHT.dp)
-                    .padding(horizontal = geometry.gutter.dp, vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
+                    .padding(start = if (rank == null) geometry.gutter.dp else MusicRowGeometry.RANK_GUTTER.dp, end = geometry.gutter.dp)
+                    .padding(vertical = MusicRowGeometry.VERTICAL_PADDING.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (rank != null) MusicRank(rank)
                     if (trackNumber != null) {
@@ -270,11 +269,9 @@ internal fun MusicRow(
                             DropdownMenu(menu, onDismissRequest = { menu = false },
                                 shape = SpofifySurfaces.panel, containerColor = colors.surface, tonalElevation = 0.dp,
                                 border = BorderStroke(1.dp, colors.outlineVariant)) {
-                                onMenuPlay?.let { play -> DropdownMenuItem(text = { Text("Play now") }, onClick = { menu = false; play() }) }
-                                onQueue?.let { queue -> DropdownMenuItem(text = { Text("Queue") }, onClick = { menu = false; queue() }) }
-                                onPlayNext?.let { next -> DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; next() }) }
+                                onQueue?.let { queue -> DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; queue() }) }
                                 if (artistActions.isNotEmpty()) {
-                                    if (onMenuPlay != null || onQueue != null || onPlayNext != null) HorizontalDivider()
+                                    if (onQueue != null) HorizontalDivider()
                                     Text("Go to", Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() },
                                         style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                                 }

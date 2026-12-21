@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
@@ -15,6 +16,7 @@ import dev.spofify.mobile.core.library.*
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
 import dev.spofify.mobile.feature.personal.OfflineHistoryPlayback
+import dev.spofify.mobile.feature.personal.SongActionSource
 import dev.spofify.mobile.feature.personal.captureSettledWindow
 import dev.spofify.mobile.core.search.SearchApi
 import dev.spofify.mobile.core.search.SearchPage
@@ -37,6 +39,80 @@ class QuickAddTest {
     private var player: OfflineHistoryPlayback? = null
     @After fun finish() {
         compose.runOnIdle { player?.close(); scope.cancel() }
+    }
+
+    @Test fun miniDraftKeepsTheOriginalRecordingWhenPlaybackAdvancesAndTheDockLeavesComposition() {
+        val source = SongActionSource()
+        val mini = MiniPlaylistAdd(PlaylistQuickAdd(source, scope))
+        val playback = compose.runBeforeContent {
+            OfflineHistoryPlayback(setOf("Lakeside", "Crossfade")).also { player = it }.playback.apply {
+                check(playTrack(PlaybackTrackReference("Lakeside")))
+                check(queueTrack(PlaybackTrackReference("Crossfade")))
+            }
+        }
+        val loader = ImageLoader(compose.activity)
+        var showDock by mutableStateOf(true)
+        compose.setContent {
+            SpofifyTheme {
+                if (showDock) MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini)
+                MiniAddPicker(mini)
+            }
+        }
+        compose.onNodeWithContentDescription("Add Lakeside to playlist").performClick()
+        compose.onNodeWithText("New playlist").performClick()
+        val field = compose.onNodeWithContentDescription("Playlist name")
+        field.performTextInput("At dusk")
+        compose.runOnIdle { playback.next() }
+        field.assertTextContains("At dusk")
+        compose.runOnIdle { showDock = false; source.replica.disconnected() }
+        compose.onNodeWithText("Create").assertIsNotEnabled()
+        field.performImeAction()
+        compose.runOnIdle {
+            assertTrue(source.commands.isEmpty())
+            source.replica.receiveSnapshot(source.snapshot)
+            showDock = true
+        }
+        field.assertTextContains("At dusk")
+        compose.onNodeWithText("Create").performClick()
+        compose.onNodeWithText("Lakeside").assertExists()
+        compose.onNodeWithText(source.list.name).performClick()
+        compose.onNodeWithContentDescription("Add Crossfade to playlist").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf(PersonalIntent("createPlaylist", name = "At dusk", description = ""),
+                PersonalIntent("addEntry", playlistId = source.list.id, trackId = "Lakeside")), source.commands)
+        }
+    }
+
+    @Test fun replacingTheAccountOwnerCannotCarryAnOpenDraftToTheSameSongAndPlaylistIds() {
+        val first = SongActionSource()
+        val second = SongActionSource()
+        var mini by mutableStateOf(MiniPlaylistAdd(PlaylistQuickAdd(first, scope)))
+        val playback = compose.runBeforeContent {
+            OfflineHistoryPlayback(setOf("Lakeside")).also { player = it }.playback.apply {
+                check(playTrack(PlaybackTrackReference("Lakeside")))
+            }
+        }
+        val loader = ImageLoader(compose.activity)
+        compose.setContent {
+            SpofifyTheme {
+                MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini)
+                MiniAddPicker(mini)
+            }
+        }
+        fun begin() {
+            compose.onNodeWithContentDescription("Add Lakeside to playlist").performClick()
+            compose.onNodeWithText("New playlist").performClick()
+        }
+        begin()
+        val field = compose.onNodeWithContentDescription("Playlist name")
+        field.performTextInput("Old account")
+        compose.runOnIdle { mini = MiniPlaylistAdd(PlaylistQuickAdd(second, scope)) }
+        field.assertDoesNotExist()
+        begin()
+        compose.onNodeWithText("Create").assertIsNotEnabled()
+        field.performTextInput("New account")
+        field.assertTextContains("New account")
+        compose.runOnIdle { assertTrue(first.commands.isEmpty() && second.commands.isEmpty()) }
     }
 
     @Test fun pinAddAndDoneLeaveTheSongAndMoreTargetsIntact() {
@@ -74,6 +150,7 @@ class QuickAddTest {
                 check(playTrack(PlaybackTrackReference("Lakeside")))
             }
         }
+        val mini = MiniPlaylistAdd(quick)
         var opened = 0
         var more = 0
         compose.setContent {
@@ -84,7 +161,8 @@ class QuickAddTest {
                             SearchScreen(model, loader, 0, onOpen = { opened++ }, onMore = { more++ },
                                 onNavigate = {}, quickAdd = quick)
                         }
-                        MiniPlayer(playback, loader, {}, {}, {}, quickAdd = quick)
+                        MiniPlayer(playback, loader, {}, {}, {}, quickAdd = mini)
+                        MiniAddPicker(mini)
                         MusicNavigationBar(MusicTab.SEARCH) {}
                     }
                 }

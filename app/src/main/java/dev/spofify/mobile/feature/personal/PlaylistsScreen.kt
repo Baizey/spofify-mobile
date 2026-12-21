@@ -219,6 +219,7 @@ private fun PlaylistPage(
 internal fun AddTrackToPlaylistSheet(
     api: LivePersonal,
     track: MusicItem,
+    enabled: Boolean,
     onDismiss: () -> Unit,
 ) {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
@@ -230,7 +231,8 @@ internal fun AddTrackToPlaylistSheet(
     val priorSent = remember(model) { model.state.value.addSent }
     LaunchedEffect(state.addSent) { if (state.addSent != priorSent) onDismiss() }
     LaunchedEffect(model) { model.refresh() }
-    if (creating) PlaylistNameSheet("New playlist", enabled = state.canCreate,
+    val available = enabled && state.canCreate && track.kind == MusicKind.TRACK && track.hasAudio
+    if (creating) PlaylistNameSheet("New playlist", enabled = available,
         onDismiss = { creating = false }, onSave = model::create)
     else SpofifySheet(onDismiss) {
         Box {
@@ -239,13 +241,13 @@ internal fun AddTrackToPlaylistSheet(
                 item("heading") {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         SheetHeading("Add to playlist")
+                        Text(track.name, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium)
                         PersonalStatus(!state.loaded || state.syncing, state.message)
                     }
-                    SheetListAction("New playlist", SpofifyGlyph.Plus, state.canCreate) { creating = true }
+                    SheetListAction("New playlist", SpofifyGlyph.Plus, available) { creating = true }
                 }
                 items(state.items.filter { it.capabilities.addTracks }, key = { it.id }) { summary ->
-                    SheetListAction(summary.name, SpofifyGlyph.Playlists,
-                        state.canCreate && track.kind == MusicKind.TRACK && track.hasAudio) {
+                    SheetListAction(summary.name, SpofifyGlyph.Playlists, available) {
                         model.add(track.id, summary)
                     }
                 }
