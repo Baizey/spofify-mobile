@@ -137,27 +137,27 @@ if [[ $suite != playback ]]; then
     for name in "${renders[@]}"; do
         test -s "$outputs/$name"
     done
+
+    # Verify the real picker on the stock emulator configuration before resizing for lyrics.
+    status=0
+    "$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test" "$runner" \
+        | tee "$outputs/device-picker-instrumentation.txt" || status=$?
+    picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
+        device-picker-trigger-unknown.png device-picker-trigger-offline.png device-picker-unselected.png
+        resume.tsv resume-{00..15}.png)
+    for name in "${picker_renders[@]}"; do
+        if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
+            "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
+        fi
+    done
+    if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
+        "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
+        exit 1
+    fi
+    for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 fi
 
 if [[ $suite == compose ]]; then exit 0; fi
-
-# Verify the real picker on the stock emulator configuration before resizing for lyrics.
-status=0
-"$adb" -s "$serial" shell am instrument -w -r -e class "$picker_test" "$runner" \
-    | tee "$outputs/device-picker-instrumentation.txt" || status=$?
-picker_renders=(device-picker-trigger.png device-picker-swapped-labels.png device-picker-rename.png
-    device-picker-trigger-unknown.png device-picker-trigger-offline.png device-picker-unselected.png
-    resume.tsv resume-{00..15}.png)
-for name in "${picker_renders[@]}"; do
-    if "$adb" -s "$serial" shell run-as dev.spofify.mobile test -s "cache/$name"; then
-        "$adb" -s "$serial" exec-out run-as dev.spofify.mobile cat "cache/$name" > "$outputs/$name"
-    fi
-done
-if [[ "$status" != 0 ]] || ! grep -Eq '^OK \(2 tests\)' "$outputs/device-picker-instrumentation.txt"; then
-    "$adb" -s "$serial" logcat -d -t 200 > "$outputs/device-picker-logcat.txt"
-    exit 1
-fi
-for name in "${picker_renders[@]}"; do test -s "$outputs/$name"; done
 
 # Render the real horizontal seek control and appearance picker at two Android screen widths.
 "$adb" -s "$serial" shell wm density 320
