@@ -2,38 +2,27 @@ package dev.spofify.mobile.feature.settings
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 import dev.spofify.mobile.designsystem.SpofifySurfaces
+import dev.spofify.mobile.feature.library.MusicQueryField
 import dev.spofify.mobile.playback.MusicStorageStatus
 
 @Composable
@@ -71,13 +60,14 @@ internal fun SettingsOverview(
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier.fillMaxHeight().then(if (wide) Modifier.background(colors.surfaceContainerLow) else Modifier)) {
         val layout = SettingsLayout(maxWidth, maxHeight)
-        val gutter = if (wide) (maxWidth * .07f).coerceIn(16.dp, 23.dp) else layout.gutter
+        val gutter = if (wide && maxWidth >= 260.dp) (maxWidth * .07f).coerceAtMost(23.dp) else layout.gutter
         val highlightInset = if (wide) 8.dp else 0.dp
         Column(Modifier.fillMaxSize().padding(horizontal = gutter - highlightInset).semantics { isTraversalGroup = true }) {
             Column(Modifier.padding(horizontal = highlightInset)) {
                 // Leave room to type and choose a result even in landscape with the IME open.
                 if (layout.height >= 210.dp * fontScale) SettingsHeading("Settings", layout.header)
-                SettingsSearch(query, onQuery, onEditing, wide, entries.firstOrNull().takeIf { filtered }?.let { { open(it) } })
+                val onSearch = entries.firstOrNull()?.takeIf { filtered }?.let { match -> { open(match) } }
+                MusicQueryField(query, onQuery, label = "Search settings", onSubmit = onSearch, onFocus = onEditing)
             }
             Spacer(Modifier.height(if (layout.compact) 6.dp else (layout.height * .024f).coerceIn(10.dp, 22.dp)))
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -122,41 +112,6 @@ internal fun SettingsOverview(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSearch(query: String, onQuery: (String) -> Unit, onEditing: (Boolean) -> Unit,
-    wide: Boolean, onSearch: (() -> Unit)?) {
-    val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = if (wide) 14.sp else 15.sp, letterSpacing = (-.3).sp)
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focus = LocalFocusManager.current
-    val requester = remember { FocusRequester() }
-    var editing by remember { mutableStateOf(false) }
-    val shape = SpofifySurfaces.panel
-    Row(Modifier.fillMaxWidth().heightIn(min = 51.dp).background(lerp(colors.surface, colors.surfaceVariant, .4f), shape)
-        .then(if (editing) Modifier.border(1.5.dp, colors.primary, shape) else Modifier)
-        .padding(start = if (wide) 12.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        SpofifyIcon(SpofifyGlyph.Search, null, Modifier.size(21.dp), if (editing) colors.primary else colors.onSurfaceVariant)
-        BasicTextField(query, onQuery, Modifier.weight(1f).padding(horizontal = if (wide) 9.dp else 12.dp)
-            .heightIn(min = 51.dp).focusRequester(requester).onFocusChanged {
-                editing = it.isFocused
-                onEditing(it.isFocused)
-            }.semantics { contentDescription = "Search settings" },
-            singleLine = true, textStyle = style.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onSearch = {
-                if (onSearch != null) onSearch() else { focus.clearFocus(); keyboard?.hide() }
-            }), decorationBox = { input ->
-                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) Text("Search settings", style = style, color = colors.onSurfaceVariant)
-                    input()
-                }
-            })
-        if (query.isNotEmpty()) IconButton({ onQuery(""); requester.requestFocus(); keyboard?.show() }) {
-            SpofifyIcon(SpofifyGlyph.Close, "Clear search", Modifier.size(21.dp), colors.onSurfaceVariant)
         }
     }
 }

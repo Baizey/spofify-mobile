@@ -10,8 +10,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.spofify.mobile.designsystem.SpofifyTheme
@@ -105,6 +107,10 @@ class SettingsNavigationTest {
         val rail = field.fetchSemanticsNode().boundsInRoot
         val detail = compose.onNodeWithText("Keep cached songs").fetchSemanticsNode().boundsInRoot
         assertTrue(rail.right < detail.left)
+        val placeholder = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Search settings", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(placeholder) }
+        assertTrue("Search settings must fit the 240 dp pane", !placeholder.single().isLineEllipsized(0))
         compose.onNodeWithText("Playback").performClick()
         compose.onNode(hasText("Playback") and hasClickAction()).assertIsSelected()
         compose.onNodeWithText("Crossfade").performScrollTo().performClick()
@@ -116,6 +122,8 @@ class SettingsNavigationTest {
         compose.runOnIdle { width = 660 }
         storage.assertIsSelected()
         field.performTextReplacement("ribbon")
+        val clear = compose.onNodeWithContentDescription("Clear search").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(field.fetchSemanticsNode().boundsInRoot.right <= clear.left && clear.right < detail.left)
         compose.onNodeWithText("Threaded ribbon").performClick()
         field.assert(hasText("ribbon"))
         compose.onNode(hasText("Threaded ribbon") and isSelectable() and isNotSelected()).performClick()
