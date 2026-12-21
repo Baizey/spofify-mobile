@@ -4,16 +4,23 @@ import dev.spofify.mobile.core.auth.AuthFailure
 import dev.spofify.mobile.core.offline.OfflineException
 import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
+import dev.spofify.mobile.core.offline.syncPlaylistDirectory
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.nio.file.Files
 import java.security.MessageDigest
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+
+internal fun timedStore(dir: File, clock: TestTimeSource) =
+    MusicBlobStore(dir, { dir.usableSpace }, Files::deleteIfExists, clock, ::syncPlaylistDirectory)
 
 internal val bytes = "complete track".toByteArray()
 internal fun descriptor(id: String): OfflineMediaDescriptor {
@@ -50,7 +57,8 @@ class MusicBlobStoreTest {
     }
 
     @Test fun joinedPlaylistInheritsTheRejectedTracksCooldownInsteadOfOpeningAnotherRequest() = runBlocking {
-        val store = MusicBlobStore(root.root)
+        val clock = TestTimeSource()
+        val store = timedStore(root.root, clock)
         for (error in listOf(OfflineException(OfflineFailure.BUSY, 429, 120_000),
             AuthFailure(AuthFailure.Kind.UNAVAILABLE, transient = true, retryAfterMs = 45_000))) {
             val gate = CompletableDeferred<Unit>()
@@ -74,7 +82,46 @@ class MusicBlobStoreTest {
             assertEquals(if (error is OfflineException) 0 else 1, opens)
             assertTrue(store.songs.value.isEmpty())
             assertTrue(root.root.listFiles()!!.isEmpty())
+            clock += 120_000.milliseconds
         }
+    }
+
+    @Test fun queuedThirdPlaylistCannotRepeatTheRejectedRecordingRequest() = runBlocking {
+        val clock = TestTimeSource()
+        val store = timedStore(root.root, clock)
+        val gate = CompletableDeferred<Unit>()
+        val busy = OfflineException(OfflineFailure.BUSY, 429, 120_000)
+        var admitted = 0
+        var requests = 0
+        fun save(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                store.attemptPlaylist(owner, id, null) {
+                    admitted++
+                    store.stage(id, key, "same", 3, { true }, prepare = {
+                        requests++; gate.await(); throw busy
+                    }) { _, _ -> error("Rejected preparation") }
+                }
+            }.exceptionOrNull()
+        }
+        val first = save("first"); val waiter = save("waiter"); val queued = save("queued")
+        assertEquals(2, admitted)
+        gate.complete(Unit)
+        assertSame(busy, first.await()); assertSame(busy, waiter.await())
+        val rejection = queued.await() as OfflineException
+        assertEquals(3, admitted)
+        assertEquals(1, requests)
+        assertTrue(rejection.isBackpressure)
+        assertEquals(120_000L, rejection.retryAfterMs)
+
+        val otherAccount = key.copy(owner = owner.copy(accountId = "456"))
+        val otherRecording = key.copy(id = "b")
+        store.put(otherAccount); store.put(otherRecording)
+        clock += 119_999.milliseconds
+        assertEquals(1L, (save("late").await() as OfflineException).retryAfterMs)
+        assertEquals(1, requests)
+        clock += 1.milliseconds
+        store.put(key)
+        assertEquals(setOf(key, otherAccount, otherRecording), store.songs.value.map { it.key }.toSet())
     }
 
     @Test fun cancellationOfOnePlaylistDoesNotPoisonItsSharedFillTicket() = runBlocking {

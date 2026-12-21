@@ -27,13 +27,16 @@ class OfflineClientTest {
         override fun write(value: StoredSession?) { this.value = value }
     }
 
-    private suspend fun fixture(block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
+    private suspend fun fixture(protocol: Protocol? = null, block: suspend (MockWebServer, SessionRepository, AccountIdentity) -> Unit) {
         loopbackServer().use { server ->
+            if (protocol != null) server.protocols = listOf(protocol)
             server.start()
             val origin = ServerOrigin.parse(server.url("/").toString())
             val summary = SessionSummary("account", "fixture-user", "user", "fixture-csrf")
             val cookie = "spofify_session=fixture-token; Path=/; HttpOnly; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
-            val transport = OkHttpAuthApi.defaultClient()
+            val transport = OkHttpAuthApi.defaultClient().newBuilder().apply {
+                if (protocol != null) protocols(listOf(protocol))
+            }.build()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val sessions = SessionRepository(Sessions(StoredSession(origin.value, cookie, summary)), object : LoginStore {
                 override fun read(): RememberedLogin? = null
@@ -140,6 +143,44 @@ class OfflineClientTest {
             assertEquals(listOf("api", "me", "offline", "v1", "tracks", id, "media"), request.requestUrl!!.pathSegments)
             assertNull(request.requestUrl!!.query)
             assertEquals(4, server.requestCount) // auth, two manifests, descriptor; NO audio download
+        }
+    }
+
+    @Test fun interruptedChunkedMetadataIsRecoverableButMalformedDataAndDenialAreNot() = runBlocking {
+        fixture(Protocol.HTTP_1_1) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            val body = OfflineTestData.media()
+            server.enqueue(json("").setChunkedBody(body, 4096).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val interrupted = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.UNAVAILABLE, interrupted.failure)
+            assertTrue(interrupted.isTransientRead)
+            server.enqueue(json(body))
+            assertEquals("one", client.prepareMedia("one").trackId)
+            for ((response, expected) in listOf(json("{") to OfflineFailure.INVALID_RESPONSE, json("{}", 403) to OfflineFailure.FORBIDDEN)) {
+                server.enqueue(response)
+                val failure = runCatching { client.prepareMedia("one") }.exceptionOrNull() as OfflineException
+                assertEquals(expected, failure.failure)
+                assertFalse(failure.isTransientRead)
+            }
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun peerResetOfAnOfflineHttp2StreamIsRecoverable() = runBlocking {
+        fixture(Protocol.H2_PRIOR_KNOWLEDGE) { server, sessions, identity ->
+            val client = OfflineClient(sessions, identity)
+            server.enqueue(json("{"))
+            fails(OfflineFailure.INVALID_RESPONSE) { client.prepareMedia("one") }
+            server.enqueue(json("{}", 403))
+            fails(OfflineFailure.FORBIDDEN) { client.prepareMedia("one") }
+            // Also reset any fresh route OkHttp tries after losing the pooled connection.
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun peek() = MockResponse().setSocketPolicy(SocketPolicy.RESET_STREAM_AT_START).setHttp2ErrorCode(8) // CANCEL
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = peek()
+            }
+            val interrupted = runCatching { withTimeout(3_000) { client.prepareMedia("one") } }.exceptionOrNull() as OfflineException
+            assertEquals(OfflineFailure.UNAVAILABLE, interrupted.failure)
+            assertTrue(interrupted.isTransientRead)
         }
     }
 

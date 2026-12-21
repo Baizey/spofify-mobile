@@ -2,6 +2,8 @@ package dev.spofify.mobile.core.cache
 
 import dev.spofify.mobile.core.offline.OfflineAttemptTrace
 import dev.spofify.mobile.core.offline.OfflineDiagnosticStage.*
+import dev.spofify.mobile.core.offline.OfflineException
+import dev.spofify.mobile.core.offline.OfflineFailure
 import dev.spofify.mobile.core.offline.OfflineManifest
 import dev.spofify.mobile.core.offline.OfflineMediaDescriptor
 import dev.spofify.mobile.core.offline.OfflineTrackAdmission
@@ -31,6 +33,9 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,9 +78,9 @@ data class MusicStorageUsage(
  * Only .playlist files publish playlist membership; download holds never authorize playback.
  */
 class MusicBlobStore internal constructor(private val dir: File, private val freeBytes: () -> Long,
-    private val unlink: (Path) -> Boolean, syncDirectory: (File) -> Unit) {
+    private val unlink: (Path) -> Boolean, private val cooldownClock: TimeSource = TimeSource.Monotonic, syncDirectory: (File) -> Unit) {
     internal constructor(dir: File, freeBytes: () -> Long, unlink: (Path) -> Boolean) :
-        this(dir, freeBytes, unlink, ::syncPlaylistDirectory)
+        this(dir, freeBytes, unlink, syncDirectory = ::syncPlaylistDirectory)
     constructor(dir: File, freeBytes: () -> Long = { dir.usableSpace }) : this(dir, freeBytes, Files::deleteIfExists)
 
     @Serializable
@@ -103,6 +108,8 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
         val finished = CompletableDeferred<Exception?>()
     }
     private val pending = mutableMapOf<SongKey, Ticket>()
+    // Queued playlists can enter after a rejected ticket has already retired.
+    private val mediaCooldowns = mutableMapOf<SongKey, TimeMark>()
     private val autoJoining = mutableMapOf<SongKey, Ticket>()
     private val mutable = MutableStateFlow<List<StoredSong>>(emptyList())
     val songs = mutable.asStateFlow()
@@ -619,6 +626,16 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
                         return
                     }
                 }
+                // A verified local hit above needs no admission. Otherwise respect the
+                // remaining server floor before taking a new ticket, across all fill owners.
+                mediaCooldowns[key]?.let { deadline ->
+                    val left = -deadline.elapsedNow()
+                    if (left.isPositive()) {
+                        val ms = left.inWholeMilliseconds
+                        throw OfflineException(OfflineFailure.BUSY, retryAfterMs = if (left > ms.milliseconds) ms + 1 else ms)
+                    }
+                    mediaCooldowns.remove(key)
+                }
                 pending[key].also {
                     if (it == null) pending[key] = ticket
                     else if (auto) {
@@ -732,7 +749,13 @@ class MusicBlobStore internal constructor(private val dir: File, private val fre
             throw e
         } finally {
             stage?.delete()
-            lock.withLock { pending.remove(key, ticket) }
+            lock.withLock {
+                cooldown?.let {
+                    mediaCooldowns.entries.removeAll { (_, deadline) -> deadline.hasPassedNow() }
+                    mediaCooldowns[key] = cooldownClock.markNow() + it.offlineCooldownMs().milliseconds
+                }
+                pending.remove(key, ticket)
+            }
             ticket.finished.complete(cooldown)
         }
     }
