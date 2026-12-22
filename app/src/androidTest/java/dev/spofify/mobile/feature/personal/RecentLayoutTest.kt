@@ -3,14 +3,24 @@ package dev.spofify.mobile.feature.personal
 import android.graphics.Bitmap
 import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.CalendarHistoryView
+import dev.spofify.mobile.playback.TopSelection
 import dev.spofify.mobile.playback.RecentHistoryView
 import dev.spofify.mobile.runBeforeContent
 import java.io.File
@@ -28,7 +38,7 @@ class RecentLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val source = SongActionSource()
 
-    @Test fun shortRecentKeepsNewestPlayNextToSelector() {
+    @Test fun shortRecentKeepsNewestPlayAtTheBottom() {
         showRecent(2)
         assertNewestAtBottom()
         compose.onNodeWithText("Today").assertIsDisplayed()
@@ -36,6 +46,15 @@ class RecentLayoutTest {
             compose.activity.resources.configuration.locales[0])
         compose.onNode(hasText("Track 1") and hasText(time.format(today.atTime(12, 0)))).assertIsDisplayed()
         saveScreenshot("recent-short.png")
+    }
+
+    @Test fun restingAboveThePlayerLeavesNoSliverOfAnOlderDay() {
+        showRecent(24, dockViewport = true)
+        val list = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
+        val yesterday = compose.onNodeWithText("Yesterday").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(list.top, yesterday.top, 1f)
+        row(8).assertIsDisplayed()
+        row(9).assertIsNotDisplayed()
     }
 
     @Test fun hundredRowsScrollUpToOldestAndReselectReturnsToNewest() {
@@ -49,9 +68,15 @@ class RecentLayoutTest {
         row(100).assertIsDisplayed()
         assertTrue(top(row(100)) < top(row(99)))
         row(1).assertDoesNotExist()
-        assertEquals(edge, top(selector), 1f)
+        assertTrue(top(selector) < edge)
         saveScreenshot("recent-100-top.png")
+        val anchor = top(row(100))
+        compose.onNodeWithText("Top").performTouchInput { click() }
+        compose.onNodeWithText("Top").assertIsSelected()
+        selector.performTouchInput { click() }
+        assertEquals(anchor, top(row(100)), 1f)
         selector.performClick()
+        assertEquals(edge, top(selector), 1f)
         assertNewestAtBottom()
     }
 
@@ -177,8 +202,9 @@ class RecentLayoutTest {
         val tab = compose.onNodeWithText("Recent")
         val first = compose.onNodeWithText("Track 1").fetchSemanticsNode().boundsInRoot
         assertTrue(top(heading) < top(row(2)) && top(row(2)) < top(row(1)))
-        assertTrue(first.bottom <= top(tab))
-        assertTrue(top(tab) - first.bottom <= 10 * compose.activity.resources.displayMetrics.density)
+        val bottom = compose.onRoot().fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue(top(tab) < first.top && first.bottom <= bottom)
+        assertTrue(bottom - first.bottom <= 10 * compose.activity.resources.displayMetrics.density)
     }
 
     private fun row(rank: Int) = compose.onNodeWithText("Track $rank", useUnmergedTree = true)
@@ -187,7 +213,7 @@ class RecentLayoutTest {
     private val today = LocalDate.now()
 
     private fun showRecent(count: Int, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
-        hasAudio: (Int) -> Boolean = { it % 2 == 0 }, perDay: Int = 4): MutableStateFlow<RecentHistoryView> {
+        hasAudio: (Int) -> Boolean = { it % 2 == 0 }, perDay: Int = 4, dockViewport: Boolean = false): MutableStateFlow<RecentHistoryView> {
         val loader = ImageLoader.Builder(compose.activity).build()
         val rows = List(count) { index ->
             val rank = index + 1
@@ -199,8 +225,14 @@ class RecentLayoutTest {
         source.recent.value = RecentHistoryView(rows, ready = true)
         compose.setContent {
             SpofifyTheme {
-                Surface {
-                    RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access, selectTab = {})
+                // Use integral pixels for the exact 742dp window; fractional densities round each row separately.
+                val density = if (dockViewport) Density(2f) else LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides density) {
+                    Surface(if (dockViewport) Modifier.height(742.dp) else Modifier) {
+                        val recent = remember { mutableStateOf(true) }
+                        HistoryContent(CalendarHistoryView(TopSelection()), loader, source, recent = recent.value,
+                            showRecent = { recent.value = it }, choose = {}, navigate = {}, playback = playback, access = access)
+                    }
                 }
             }
         }

@@ -136,6 +136,7 @@ if [[ $suite != playback ]]; then
         api-token-create.png api-token-lifetime.png api-token-setup-preview.png api-token-list.png api-token-revoke.png
         api-token-date.png api-token-limit.png api-token-duplicate.png api-token-offline.png
         recent-short.png recent-100-top.png recent-100-bottom.png
+        history-top-folded.png history-period.png history-short-landscape.png
         history-top-full.png history-top-playing.png history-top-past-artists.png history-top-all.png history-top-short-large-text.png
         history-rank-sheet.png history-rank-sheet-large-text.png history-top-large-text-facts.png rule-filters.png rule-song-options.png
         history-recent-ordered-play.png history-top-ordered-play.png

@@ -8,6 +8,7 @@ import android.icu.util.ULocale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -64,6 +66,7 @@ internal val historySelectionSaver = Saver<MutableStateFlow<TopSelection>, Any>(
 private fun restoreTopSelection(value: Any): TopSelection? {
     val fields = (value as? List<*>)?.takeIf { it.size == 5 } ?: return null
     val tab = HistoryTab.entries.firstOrNull { it.name == fields[0] } ?: return null
+    if (tab == HistoryTab.RECENT) return null
     val unit = HistoryUnit.entries.firstOrNull { it.name == fields[1] } ?: return null
     val kind = HistoryTopKind.entries.firstOrNull { it.name == fields[2] } ?: return null
     val year = fields[3] as? Int ?: return null
@@ -78,100 +81,111 @@ private fun restoreTopSelection(value: Any): TopSelection? {
 internal fun HistoryScreen(
     music: AccountMusic, loader: ImageLoader, playback: AppPlayback?, workOffline: Boolean, visible: Boolean, navigate: NavigateMusic,
 ) {
-    val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.RECENT)) }
-    val selected by selection.collectAsStateWithLifecycle()
+    var recent by rememberSaveable { mutableStateOf(true) }
+    val selection = rememberSaveable(saver = historySelectionSaver) { MutableStateFlow(TopSelection(tab = HistoryTab.MONTH)) }
     val access = HistoryTrackAccess(workOffline, music.observeVerifiedDownloads())
     val source = music.personal.calendarHistory
-    if (selected.tab == HistoryTab.RECENT) {
-        RecentScreen(music.personal, loader, playback, navigate, access, visible) {
-            selection.value = selection.value.changeTab(it, source.snapshot(selection.value).currentMonth)
-        }
-    } else CalendarTop(music.personal, selection, loader, visible, navigate, playback, access)
-}
-
-@Composable
-private fun CalendarTop(
-    personal: AccountPersonalSource, selection: MutableStateFlow<TopSelection>, loader: ImageLoader,
-    visible: Boolean, navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
-) {
-    val source = personal.calendarHistory
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    CivilClockEffect(visible, source::clockChanged)
+    val watchRanking = visible && !recent
+    CivilClockEffect(watchRanking, source::clockChanged)
     val view by key(source, selection) {
         val initial = remember { source.snapshot(selection.value) }
         remember { source.view(selection) }.collectAsStateWithLifecycle(initial)
     }
-    LaunchedEffect(source, selection, lifecycle, visible) {
-        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { source.watch(selection) }
+    LaunchedEffect(source, selection, lifecycle, watchRanking) {
+        if (watchRanking) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { source.watch(selection) }
     }
-    CalendarTopContent(view, loader, personal, choose = { selection.value = it }, navigate = navigate, playback = playback, access = access)
+    HistoryContent(view, loader, music.personal, recent, showRecent = { recent = it }, choose = { selection.value = it },
+        navigate = navigate, playback = playback, access = access, visible = visible)
 }
 
 @Composable
-internal fun CalendarTopContent(
-    view: CalendarHistoryView, loader: ImageLoader, personal: LivePersonal, choose: (TopSelection) -> Unit,
-    navigate: NavigateMusic, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
+internal fun HistoryContent(
+    view: CalendarHistoryView, loader: ImageLoader, personal: LivePersonal, recent: Boolean, showRecent: (Boolean) -> Unit,
+    choose: (TopSelection) -> Unit, navigate: NavigateMusic, playback: AppPlayback? = null,
+    access: HistoryTrackAccess = HistoryTrackAccess(), visible: Boolean = true,
 ) {
+    val selected = view.selection
+    val log = if (recent) rememberRecentDaybook(personal, visible) else null
+    val days = remember(log?.rows) { log?.rows?.map { it.day } }
+    val recentList = rememberDaybookList(log?.rows?.firstOrNull()?.entry?.track?.id)
+    val rankedList = key(selected.tab, view.period, selected.kind, view.timeZone) {
+        rememberDaybookList(view.result?.items?.firstOrNull()?.id)
+    }
     val locale = LocalConfiguration.current.locales[0]
+    var sheet by rememberSaveable(recent, selected.tab) { mutableStateOf<HistorySheet?>(null) }
+    Daybook(if (recent) HistoryTab.RECENT else selected.tab, if (recent) recentList else rankedList, showRecent,
+        totalPlays = if (recent) null else view.result?.totalPlays, days = days,
+        filters = { singleRow ->
+            TopToolbar(view, locale, singleRow,
+                step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
+                openDate = { sheet = HistorySheet.PERIOD }, openRank = { sheet = HistorySheet.RANK })
+        }) {
+        if (log != null) RecentContent(log, recentList, personal, loader, playback, navigate, access)
+        else RankedContent(view, rankedList, loader, personal, navigate, playback, access)
+    }
+    when (sheet) {
+        HistorySheet.RANK -> RankSheet(selected.kind, onDismiss = { sheet = null }) {
+            sheet = null
+            choose(selected.copy(kind = it))
+        }
+        HistorySheet.PERIOD -> view.currentMonth?.let { current ->
+            DateSheet(selected, current, locale, onDismiss = { sheet = null }) {
+                sheet = null
+                choose(it)
+            }
+        }
+        null -> Unit
+    }
+}
+
+private enum class HistorySheet { PERIOD, RANK }
+
+@Composable
+private fun RankedContent(
+    view: CalendarHistoryView, listState: LazyListState, loader: ImageLoader, personal: LivePersonal,
+    navigate: NavigateMusic, playback: AppPlayback?, access: HistoryTrackAccess,
+) {
     val largeText = LocalDensity.current.fontScale > 1.3f
     val result = view.result
     val selected = view.selection
-    val listState = key(selected.tab, view.period, selected.kind, view.timeZone) {
-        rememberDaybookList(result?.items?.firstOrNull()?.id)
-    }
     val player = playback?.observeRows()
     val notice = LocalActionNotice.current
-    var rankSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
-    var dateSheet by rememberSaveable(selected.tab) { mutableStateOf(false) }
     val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
     var song by remember(personal, selected) { mutableStateOf<MusicItem?>(null) }
-    HistoryTabs(selected.tab, onSelect = { choose(selected.changeTab(it, view.currentMonth)) }, list = listState,
-        totalPlays = result?.totalPlays, filters = {
-            TopToolbar(view, locale, step = { earlier -> view.currentMonth?.let { choose(selected.move(earlier, it)) } },
-                openDate = { dateSheet = true }, openRank = { rankSheet = true })
-        }) {
-        Column(Modifier.fillMaxSize()) {
-            when {
-                result == null && view.status == TopStatus.OFFLINE -> DaybookStatus("Top not available offline")
-                result == null && view.status == TopStatus.UNAVAILABLE -> DaybookStatus("Top unavailable")
-                else -> Column(Modifier.padding(horizontal = gutter)) {
-                    PersonalStatus(view.status == TopStatus.LOADING, "Couldn’t update Top".takeIf { view.status == TopStatus.UNAVAILABLE })
-                }
+    Column(Modifier.fillMaxSize()) {
+        when {
+            result == null && view.status == TopStatus.OFFLINE -> DaybookStatus("Top not available offline")
+            result == null && view.status == TopStatus.UNAVAILABLE -> DaybookStatus("Top unavailable")
+            else -> Column(Modifier.padding(horizontal = gutter)) {
+                PersonalStatus(view.status == TopStatus.LOADING, "Couldn’t update Top".takeIf { view.status == TopStatus.UNAVAILABLE })
             }
-            if (result != null && result.items.isEmpty()) {
-                DaybookStatus(when {
-                    result.totalPlays != 0L -> "No ${selected.kind.wire} attributed"
-                    result.key.period == null -> "Nothing played yet"
-                    else -> "No plays in this period"
-                })
-            } else if (result != null) {
-                // The response is already in rank and playback order. Only reverse the visual axis.
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
-                    contentPadding = PaddingValues(bottom = DaybookBottomPadding)) {
-                    itemsIndexed(result.items, key = { _, row -> "row:${result.key.kind.wire}:${row.id}" }) { index, row ->
-                        RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText,
-                            rank = index + 1, notice = notice, onMore = { song = it })
-                    }
+        }
+        if (result != null && result.items.isEmpty()) {
+            DaybookStatus(when {
+                result.totalPlays != 0L -> "No ${selected.kind.wire} attributed"
+                result.key.period == null -> "Nothing played yet"
+                else -> "No plays in this period"
+            })
+        } else if (result != null) {
+            // The response is already in rank and playback order. Only reverse the visual axis.
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
+                contentPadding = PaddingValues(bottom = DaybookBottomPadding)) {
+                itemsIndexed(result.items, key = { _, row -> "row:${result.key.kind.wire}:${row.id}" }) { index, row ->
+                    RankedMusicRow(row, result, trackIds, loader, navigate, playback, access, player, largeText,
+                        rank = index + 1, notice = notice, onMore = { song = it })
                 }
             }
         }
     }
     song?.let { RankedSongActions(personal, it, result, loader, playback, access, navigate) { song = null } }
-    if (rankSheet) RankSheet(selected.kind, onDismiss = { rankSheet = false }) {
-        rankSheet = false
-        choose(selected.copy(kind = it))
-    }
-    val current = view.currentMonth
-    val period = view.period
-    if (dateSheet && current != null && period != null) DateSheet(period, current, locale, onDismiss = { dateSheet = false }) {
-        dateSheet = false
-        choose(selected.choosePeriod(it, current))
-    }
 }
 
 @Composable
-private fun TopToolbar(view: CalendarHistoryView, locale: Locale, step: (Boolean) -> Unit, openDate: () -> Unit, openRank: () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+private fun TopToolbar(view: CalendarHistoryView, locale: Locale, singleRow: Boolean, step: (Boolean) -> Unit,
+    openDate: () -> Unit, openRank: () -> Unit) {
+    val spacing = if (singleRow) 0.dp else (DaybookToolbarHeight - Spacing.target) / 2
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = spacing)) {
         val narrow = maxWidth < 400.dp
         val inset = if (narrow) 6.dp else 12.dp
         val density = LocalDensity.current
@@ -179,13 +193,16 @@ private fun TopToolbar(view: CalendarHistoryView, locale: Locale, step: (Boolean
         val kindWidth = with(density) { 14.sp.toDp() * 4.25f } + 32.dp // seven mono glyphs, chevron and gap
         val rankWidth = maxOf(if (narrow) 94.dp else 115.dp, kindWidth)
         val dateWidth = maxWidth - inset * 2 - rankWidth - Spacing.target * 2
-        val stack = view.selection.tab.calendarUnit != null && dateWidth < with(density) { 12.5.sp.toDp() * 8.8f }
+        val stack = !singleRow && view.selection.tab.calendarUnit != null && dateWidth < with(density) { 12.5.sp.toDp() * 8.8f }
         Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
             if (stack) CalendarStepper(view, locale, Modifier.fillMaxWidth(), step, openDate)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 when {
-                    view.selection.tab.calendarUnit == null -> Text("All time", Modifier.weight(1f).padding(start = 10.dp),
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                    view.selection.tab.calendarUnit == null -> TextButton(openDate, Modifier.weight(1f).heightIn(min = Spacing.target),
+                        enabled = view.currentMonth != null) {
+                        Text("All time", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                        SpofifyIcon(SpofifyGlyph.Down, null, Modifier.padding(start = 6.dp).size(15.dp))
+                    }
                     stack -> Spacer(Modifier.weight(1f))
                     else -> CalendarStepper(view, locale, Modifier.weight(1f), step, openDate)
                 }
@@ -260,13 +277,16 @@ private fun RankSheet(selectedKind: HistoryTopKind, onDismiss: () -> Unit, choos
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale: Locale, onDismiss: () -> Unit, choose: (HistoryPeriod) -> Unit) {
+private fun DateSheet(selection: TopSelection, currentMonth: HistoryPeriod, locale: Locale,
+    onDismiss: () -> Unit, choose: (TopSelection) -> Unit) {
+    val period = selection.period(currentMonth)
+    var range by rememberSaveable { mutableStateOf(selection.tab) }
     var year by rememberSaveable { mutableStateOf(period.year.toString()) }
-    var month by rememberSaveable { mutableIntStateOf(period.month ?: 1) }
+    var month by rememberSaveable { mutableIntStateOf(period.month ?: if (period.year == currentMonth.year) requireNotNull(currentMonth.month) else 12) }
     val pickedYear = year.toIntOrNull()?.takeIf { it in 1..currentMonth.year }
-    val monthMode = period.month != null
+    val monthMode = range == HistoryTab.MONTH
     val latestMonth = if (pickedYear == currentMonth.year) requireNotNull(currentMonth.month) else 12
-    val valid = pickedYear != null && (!monthMode || month <= latestMonth)
+    val valid = range == HistoryTab.TOP || pickedYear != null && (!monthMode || month <= latestMonth)
     fun changeYear(text: String) {
         year = text.mapNotNull { it.digitToIntOrNull() }.take(4).joinToString("")
         if (year.toIntOrNull() == currentMonth.year) month = minOf(month, requireNotNull(currentMonth.month))
@@ -274,21 +294,35 @@ private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale
     SpofifySheet(onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
             .padding(start = gutter, end = gutter, bottom = 12.dp)) {
-            SheetHeading(if (monthMode) "Choose month" else "Choose year")
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PeriodStep(true, "Previous year", pickedYear != null && pickedYear > 1) {
-                    pickedYear?.let { changeYear((it - 1).toString()) }
+            SheetHeading("Period")
+            val colors = MaterialTheme.colorScheme
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp).selectableGroup()
+                .background(colors.background, SpofifySurfaces.control).padding(4.dp)) {
+                for (choice in listOf(HistoryTab.TOP, HistoryTab.YEAR, HistoryTab.MONTH)) {
+                    val active = choice == range
+                    Box(Modifier.weight(1f).heightIn(min = Spacing.target).clip(SpofifySurfaces.control)
+                        .background(if (active) colors.primary.copy(alpha = .14f) else Color.Transparent)
+                        .selectable(active, role = Role.RadioButton) { range = choice }, contentAlignment = Alignment.Center) {
+                        Text(if (choice == HistoryTab.TOP) "All time" else choice.label, textAlign = TextAlign.Center,
+                            color = if (active) colors.primary else colors.onSurface, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
-                OutlinedTextField(year, ::changeYear, Modifier.weight(1f), label = { Text("Year") }, singleLine = true,
-                    isError = year.isNotEmpty() && pickedYear == null, shape = SpofifySurfaces.control,
-                    textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                PeriodStep(false, "Next year", pickedYear != null && pickedYear < currentMonth.year) {
-                    pickedYear?.let { changeYear((it + 1).toString()) }
+            }
+            if (range != HistoryTab.TOP) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    PeriodStep(true, "Previous year", pickedYear != null && pickedYear > 1) {
+                        pickedYear?.let { changeYear((it - 1).toString()) }
+                    }
+                    OutlinedTextField(year, ::changeYear, Modifier.weight(1f), label = { Text("Calendar year") }, singleLine = true,
+                        isError = year.isNotEmpty() && pickedYear == null, shape = SpofifySurfaces.control,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    PeriodStep(false, "Next year", pickedYear != null && pickedYear < currentMonth.year) {
+                        pickedYear?.let { changeYear((it + 1).toString()) }
+                    }
                 }
             }
             if (monthMode) {
-                val colors = MaterialTheme.colorScheme
                 FlowRow(Modifier.fillMaxWidth().padding(top = 14.dp).selectableGroup(), maxItemsInEachRow = 3,
                     horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     for (candidate in 1..12) {
@@ -312,7 +346,11 @@ private fun DateSheet(period: HistoryPeriod, currentMonth: HistoryPeriod, locale
             }
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onDismiss, Modifier.weight(1f).heightIn(min = Spacing.target)) { Text("Cancel") }
-                Button(onClick = { pickedYear?.let { choose(HistoryPeriod(it, month.takeIf { monthMode })) } },
+                Button(onClick = {
+                    val next = selection.changeTab(range, currentMonth)
+                    if (range == HistoryTab.TOP) choose(next)
+                    else pickedYear?.let { choose(next.choosePeriod(HistoryPeriod(it, month.takeIf { monthMode }), currentMonth)) }
+                },
                     modifier = Modifier.weight(1f).heightIn(min = Spacing.target), enabled = valid) { Text("Done") }
             }
         }

@@ -71,7 +71,7 @@ revoke it and create another.
   Use **Quick add** in Search to pin an editable playlist, then tap **+** on songs across searches. A check means the song is in the playlist. Tap **Done** to unpin. The mini-player’s **+** adds the current song to a playlist without changing the pin.
 - In [**Playlists**](docs/playlist-library.md), create manual or rule playlists and organize them in folders. Choose **Custom order → Edit order** to drag whole rows. Swipe right outside edit mode to queue a playlist.
 - Scroll an album, artist or playlist to collapse its header. Tap the title to expand it without losing your place.
-- **History** puts the newest play nearest the bottom. Switch to **Top**, **Year** or **Month** for rankings.
+- **History** switches between **Recent** and **Top**. Tap the period in Top for all-time, yearly or monthly rankings.
 - Manage the queue, control playback on another connected device signed in to
   the same account, or transfer playback with **Playback devices**.
 - The player uses saved artwork, waveforms and lyrics first. While online, it fills gaps

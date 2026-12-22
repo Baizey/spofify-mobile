@@ -34,7 +34,7 @@ import dev.spofify.mobile.designsystem.Spacing
 import dev.spofify.mobile.designsystem.SpofifyGlyph
 import dev.spofify.mobile.designsystem.SpofifyIcon
 
-private val HorizonEasing = CubicBezierEasing(.2f, .7f, .25f, 1f)
+internal val HorizonEasing = CubicBezierEasing(.2f, .7f, .25f, 1f)
 
 internal class HorizonState(
     private val scroll: ScrollableState,

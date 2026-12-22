@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -55,16 +54,17 @@ class HistoryTopLayoutTest {
         showTop(short = false, landscape = true)
         val row = compose.onNodeWithText("Synthetic track 1").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val rank = compose.onNodeWithContentDescription("Rank by: Tracks").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val month = compose.onNodeWithText("Month").assertIsSelected().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(row.height >= 48f && row.bottom <= rank.top)
-        assertEquals(rank.center.y, month.center.y, 1f)
+        val top = compose.onNodeWithText("Top").assertIsSelected().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(top.right <= rank.left && rank.bottom <= row.top && row.height >= 48f)
+        assertEquals(rank.center.y, top.center.y, 1f)
+        saveScreenshot("history-short-landscape.png", compose.onNodeWithTag("history-viewport"))
         compose.onNodeWithContentDescription("Previous month").performClick()
         compose.onNodeWithText("December 2025").assertIsDisplayed()
     }
 
     @Test fun compactTabsPeriodJumpAndRankSheetUseTheDisplayedChoice() {
         showTop(short = false)
-        compose.onNodeWithText("Month").assertIsSelected()
+        compose.onNodeWithText("Top").assertIsSelected()
         compose.onNodeWithContentDescription("Next month").assertIsNotEnabled()
         assertPeriodAlignment("January 2026", "month")
         compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
@@ -78,8 +78,9 @@ class HistoryTopLayoutTest {
         val filters = compose.onNodeWithContentDescription("Rank by: Tracks").fetchSemanticsNode().boundsInRoot
         val tabs = selectorBounds()
         assertTrue(second.bottom <= first.top + 1f)
-        assertTrue(first.bottom <= filters.top && filters.bottom <= tabs.first().top)
-        assertTrue(filters.top - first.bottom < 20 * compose.activity.resources.displayMetrics.density)
+        val bottom = compose.onNodeWithTag("history-viewport").fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue(tabs.first().bottom <= filters.top && filters.bottom <= second.top)
+        assertTrue(first.bottom <= bottom && bottom - first.bottom < 10 * compose.activity.resources.displayMetrics.density)
         saveScreenshot("history-top-full.png")
 
         val prev = compose.onNodeWithContentDescription("Previous month")
@@ -87,15 +88,17 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText("December 2025").assertIsDisplayed()
         prev.performClick()
         compose.onNodeWithText("November 2025").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Choose month").assertIsDisplayed()
+        compose.onNodeWithText("Period").assertIsDisplayed()
+        compose.onNodeWithText("Month").assertIsSelected()
+        saveSheet("history-period.png")
         compose.onNode(hasSetTextAction()).performTextReplacement("2024")
         compose.onNodeWithText("Mar").performClick()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("March 2024").assertIsDisplayed()
-        compose.onNodeWithText("Year").performClick()
+        choosePeriod("March 2024", "Year")
         assertPeriodAlignment("2024", "year")
         assertEquals(tabs, selectorBounds())
-        compose.onNodeWithText("Month").performClick()
+        choosePeriod("2024", "Month")
         compose.onNodeWithText("December 2024").assertIsDisplayed()
 
         openRank("Tracks")
@@ -107,7 +110,7 @@ class HistoryTopLayoutTest {
             assertEquals(listOf(MusicDestination.Detail(MusicKind.ARTIST, "artists-1")), destinations)
         }
         saveScreenshot("history-top-past-artists.png")
-        compose.onNodeWithText("Top").performClick()
+        choosePeriod("December 2024", "All time")
         compose.onNodeWithContentDescription("Previous month").assertDoesNotExist()
         compose.onNodeWithContentDescription("Previous year").assertDoesNotExist()
         compose.onNodeWithText("All time").assertIsDisplayed()
@@ -117,7 +120,9 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText("Recent").performClick()
         compose.onNodeWithContentDescription("Rank by: Artists").assertDoesNotExist()
         assertEquals(tabs, selectorBounds())
-        compose.onNodeWithText("Month").performClick()
+        compose.onNodeWithText("Top").performTouchInput { click() }
+        compose.onNodeWithText("All time").assertIsDisplayed()
+        choosePeriod("All time", "Month")
         compose.onNodeWithText("December 2024").assertIsDisplayed()
         compose.onNodeWithContentDescription("Rank by: Artists").assertIsDisplayed()
     }
@@ -148,7 +153,7 @@ class HistoryTopLayoutTest {
         val last = compose.onNodeWithContentDescription("Rank 100").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals(first.center.x, last.center.x, 1f)
         assertTrue(last.top < compose.onNodeWithContentDescription("Rank 99").fetchSemanticsNode().boundsInRoot.top)
-        compose.onNodeWithText("Month").performClick()
+        compose.onNodeWithText("Top").performClick()
         compose.onNodeWithContentDescription("Rank 1").assertIsDisplayed()
         compose.onNodeWithText("Fact 0").assertIsDisplayed()
     }
@@ -190,7 +195,7 @@ class HistoryTopLayoutTest {
         compose.onNodeWithText("Artists").performClick()
         compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed()
         list.performScrollToIndex(14)
-        compose.onNodeWithText("Top").performClick()
+        choosePeriod("December 2025", "All time")
         compose.onNodeWithText("Synthetic artist 1").assertIsDisplayed()
         list.performScrollToIndex(14)
         compose.runOnIdle { zone.value = "+05:30" }
@@ -214,8 +219,9 @@ class HistoryTopLayoutTest {
         val playing = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Playing")
         val paused = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Current track")
         showTop(short = false, cue = cue, rows = rows)
-        for (tab in listOf("Month", "Year", "Top")) {
-            compose.onNodeWithText(tab).performClick()
+        for (period in listOf("Month", "Year", "All time")) {
+            if (period == "Year") choosePeriod("January 2026", period)
+            if (period == "All time") choosePeriod("2026", period)
             compose.onNode(hasText(second.name) and hasText("Astra Blue") and playing and hasContentDescription("Rank 2")).assertIsDisplayed()
         }
         saveScreenshot("history-top-playing.png")
@@ -231,8 +237,9 @@ class HistoryTopLayoutTest {
         val refresh = mutableIntStateOf(0)
         showTop(short = false, refresh = refresh)
         val more = compose.onNodeWithContentDescription("More actions for Synthetic track 1")
-        for (tab in listOf("Month", "Year", "Top")) {
-            compose.onNodeWithText(tab).performClick()
+        for (period in listOf("Month", "Year", "All time")) {
+            if (period == "Year") choosePeriod("January 2026", period)
+            if (period == "All time") choosePeriod("2026", period)
             more.performClick()
             compose.onNodeWithText("Play now").assertIsNotEnabled()
             compose.onNodeWithText("Play next").assertIsNotEnabled()
@@ -313,8 +320,74 @@ class HistoryTopLayoutTest {
         }
     }
 
-    private fun selectorBounds() = HistoryTab.entries.map { tab ->
-        compose.onNodeWithText(tab.label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    @Test fun resizingKeepsTheDraftAndOnlyFiltersScrollInShortNarrowWindows() {
+        val height = mutableIntStateOf(430)
+        showTop(short = true, height = height)
+        compose.onNodeWithText("January 2026").performClick()
+        compose.onNodeWithContentDescription("Previous year").performClick()
+        compose.onNodeWithText("Mar").performScrollTo().performClick()
+        compose.runOnIdle { height.intValue = 200 }
+        compose.onNodeWithText("Mar").assertIsSelected()
+        compose.onNodeWithText("Done").performScrollTo().performClick()
+        compose.onNodeWithText("March 2025").assertIsDisplayed()
+        val targets = selectorBounds()
+        compose.onNodeWithContentDescription("Rank by: Tracks").performScrollTo().assertIsDisplayed()
+        assertEquals(targets, selectorBounds())
+        compose.onNodeWithText("Synthetic track 1").assertIsDisplayed()
+        compose.onNodeWithText("Recent").performClick()
+        assertEquals(targets, selectorBounds())
+        compose.onNodeWithText("Top").performClick()
+        assertEquals(targets, selectorBounds())
+        compose.runOnIdle { height.intValue = 430 }
+        compose.onNodeWithText("March 2025").assertIsDisplayed()
+    }
+
+    @Test fun changingViewKeepsTheSameTitleAndTargetsEvenWhenFolded() {
+        showTop(short = false)
+        val expanded = selectorBounds()
+        fun switchAndCheck() {
+            val before = selectorBounds()
+            compose.mainClock.autoAdvance = false
+            try {
+                compose.onNodeWithText("Recent").performTouchInput { click() }
+                compose.mainClock.advanceTimeBy(96)
+                compose.onNodeWithText("Recent").assertIsSelected()
+                assertEquals(before, selectorBounds())
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            assertEquals(before, selectorBounds())
+            compose.onNodeWithText("Top").performTouchInput { click() }
+            compose.onNodeWithText("Top").assertIsSelected()
+            assertEquals(before, selectorBounds())
+            compose.onNodeWithText("January 2026").assertIsDisplayed()
+        }
+        switchAndCheck()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(14)
+        compose.onNodeWithText("475 plays").assertDoesNotExist()
+        assertTrue(selectorBounds().first().top < expanded.first().top)
+        val anchor = compose.onNodeWithText("Synthetic track 15").fetchSemanticsNode().boundsInRoot
+        saveScreenshot("history-top-folded.png")
+        switchAndCheck()
+        compose.onNodeWithText("History").performTouchInput { click() }
+        assertEquals(expanded, selectorBounds())
+        assertEquals(anchor, compose.onNodeWithText("Synthetic track 15").fetchSemanticsNode().boundsInRoot)
+        list.performScrollToIndex(19)
+        compose.onNodeWithText("475 plays").assertDoesNotExist()
+        list.performScrollToIndex(0)
+        assertEquals(expanded, selectorBounds())
+        compose.onNodeWithText("475 plays").assertIsDisplayed()
+    }
+
+    private fun selectorBounds() = listOf("Recent", "Top", "History").map { label ->
+        compose.onNodeWithText(label, useUnmergedTree = label == "History").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    }
+
+    private fun choosePeriod(current: String, period: String) {
+        compose.onNodeWithText(current).performClick()
+        compose.onNodeWithText(period).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Done").performScrollTo().performClick()
     }
 
     private fun assertPeriodAlignment(label: String, unit: String) {
@@ -343,7 +416,7 @@ class HistoryTopLayoutTest {
 
     private fun showTop(short: Boolean, playback: AppPlayback? = null, access: HistoryTrackAccess = HistoryTrackAccess(),
         refresh: IntState? = null, zone: State<String>? = null, cue: State<CurrentTrackCue?>? = null,
-        rows: List<HistoryTopRow>? = null, totalPlays: Long? = null, landscape: Boolean = false) {
+        rows: List<HistoryTopRow>? = null, totalPlays: Long? = null, landscape: Boolean = false, height: IntState? = null) {
         val loader = ImageLoader.Builder(compose.activity).build()
         compose.setContent {
             SpofifyTheme {
@@ -355,26 +428,24 @@ class HistoryTopLayoutTest {
                         Box {
                             val viewport = when {
                                 landscape -> Modifier.width(640.dp).height(162.dp)
-                                short -> Modifier.width(320.dp).height(430.dp)
+                                short -> Modifier.width(320.dp).height((height?.intValue ?: 430).dp)
                                 else -> Modifier.fillMaxSize()
                             }
                             Surface(viewport.testTag("history-viewport")) {
                                 var selection by remember { mutableStateOf(TopSelection(tab = HistoryTab.MONTH)) }
-                                if (selection.tab == HistoryTab.RECENT) {
-                                    HistoryTabs(selection.tab, { selection = selection.changeTab(it, current) }, rememberLazyListState()) { }
-                                } else {
-                                    val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
-                                    val timeZone = zone?.value ?: "UTC"
-                                    val version = refresh?.intValue ?: 0
-                                    val result = remember(period, selection.kind, timeZone, version) {
-                                        result(period, selection.kind, rows).let {
-                                            it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong()),
-                                                totalPlays = totalPlays ?: it.totalPlays)
-                                        }
+                                var recent by remember { mutableStateOf(false) }
+                                val period = selection.period(current).takeIf { selection.tab.calendarUnit != null }
+                                val timeZone = zone?.value ?: "UTC"
+                                val version = refresh?.intValue ?: 0
+                                val result = remember(period, selection.kind, timeZone, version) {
+                                    result(period, selection.kind, rows).let {
+                                        it.copy(key = it.key.copy(timeZone = timeZone), asOf = it.asOf.plusSeconds(version.toLong()),
+                                            totalPlays = totalPlays ?: it.totalPlays)
                                     }
-                                    CalendarTopContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone),
-                                        loader, source, choose = { selection = it }, navigate = { destinations += it }, playback = playback, access = access)
                                 }
+                                HistoryContent(CalendarHistoryView(selection, current, period, result, TopStatus.READY, timeZone = timeZone),
+                                    loader, source, recent, showRecent = { recent = it }, choose = { selection = it },
+                                    navigate = { destinations += it }, playback = playback, access = access)
                             }
                         }
                     }
