@@ -42,42 +42,23 @@ import dev.spofify.mobile.feature.library.TrackCoverPreference
 import dev.spofify.mobile.feature.library.forRows
 import dev.spofify.mobile.feature.library.observeRows
 import dev.spofify.mobile.playback.AppPlayback
-import dev.spofify.mobile.playback.HistoryTab
 import dev.spofify.mobile.playback.LivePersonal
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** History's Recent list: latest occurrence of each recording. */
+internal data class RecentDaybook(val state: RecentState, val rows: List<RecentPlay>, val today: LocalDate)
+
 @Composable
-internal fun RecentScreen(
-    api: LivePersonal,
-    loader: ImageLoader,
-    playback: AppPlayback?,
-    onNavigate: NavigateMusic,
-    access: HistoryTrackAccess = HistoryTrackAccess(),
-    visible: Boolean = true,
-    selectTab: (HistoryTab) -> Unit,
-) {
+internal fun rememberRecentDaybook(api: LivePersonal, visible: Boolean): RecentDaybook {
     val owner = requireNotNull(LocalViewModelStoreOwner.current)
     val model: RecentViewModel = viewModel(owner, key = "recent-${System.identityHashCode(api)}",
         factory = viewModelFactory { initializer { RecentViewModel(api) } })
     val state by key(model) { model.state.collectAsStateWithLifecycle() }
-    val player = playback?.observeRows()
-    var menu by remember(model) { mutableStateOf<PersonalHistoryEntry?>(null) }
-    val notice = LocalActionNotice.current
-    val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
-    val play: (PersonalHistoryEntry) -> Unit = { entry ->
-        playHistoryTrack(entry.track, trackIds, playback,
-            openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
-            notice = notice, access = access, shownPlayer = player)
-    }
     LifecycleResumeEffect(model) {
         val watch = model.watch()
         onPauseOrDispose { watch.close() }
     }
-    val list = rememberDaybookList(trackIds.firstOrNull())
-    val largeText = LocalDensity.current.fontScale > 1.3f
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
@@ -92,25 +73,41 @@ internal fun RecentScreen(
         val time = DateTimeFormatter.ofPattern(if (clock24) "HH:mm" else "h:mm a", locale)
         recentPlays(state.items.orEmpty(), zone, time)
     }
-    val days = remember(rows) { rows.map { it.day } }
-    HistoryTabs(HistoryTab.RECENT, selectTab, list, days = days) {
-        Column(Modifier.fillMaxSize()) {
-            val error = state.error
-            when {
-                rows.isEmpty() && error != null -> DaybookStatus(error)
-                state.items?.isEmpty() == true -> DaybookStatus("Nothing played yet")
-                else -> Column(Modifier.padding(horizontal = Spacing.page)) { PersonalStatus(state.items == null, error) }
-            }
-            if (rows.isNotEmpty()) RecentList(rows, today, list) { row ->
-                val entry = row.entry
-                val item = entry.track.musicItem()
-                MusicRow(item, loader, onNavigate = onNavigate, onOpen = { play(entry) }, onMore = { menu = entry },
-                    onQueue = if (access.canQueue(item.id, item.hasAudio, player)) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
-                    gestureBinding = playback to personalGestureBinding(entry, null, player),
-                    cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
-                    availability = row.time, stackAvailability = largeText,
-                    availabilityNote = access.badge(entry.track.id, metadataKnown = !entry.metadataMissing))
-            }
+    return RecentDaybook(state, rows, today)
+}
+
+@Composable
+internal fun RecentContent(
+    daybook: RecentDaybook, list: LazyListState, api: LivePersonal, loader: ImageLoader,
+    playback: AppPlayback?, onNavigate: NavigateMusic, access: HistoryTrackAccess,
+) {
+    val (state, rows, today) = daybook
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    val player = playback?.observeRows()
+    var menu by remember(api) { mutableStateOf<PersonalHistoryEntry?>(null) }
+    val notice = LocalActionNotice.current
+    val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
+    val play: (PersonalHistoryEntry) -> Unit = { entry ->
+        playHistoryTrack(entry.track, trackIds, playback,
+            openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),
+            notice = notice, access = access, shownPlayer = player)
+    }
+    Column(Modifier.fillMaxSize()) {
+        val error = state.error
+        when {
+            rows.isEmpty() && error != null -> DaybookStatus(error)
+            state.items?.isEmpty() == true -> DaybookStatus("Nothing played yet")
+            else -> Column(Modifier.padding(horizontal = Spacing.page)) { PersonalStatus(state.items == null, error) }
+        }
+        if (rows.isNotEmpty()) RecentList(rows, today, list) { row ->
+            val entry = row.entry
+            val item = entry.track.musicItem()
+            MusicRow(item, loader, onNavigate = onNavigate, onOpen = { play(entry) }, onMore = { menu = entry },
+                onQueue = if (access.canQueue(item.id, item.hasAudio, player)) ({ queueHistoryTrack(item, playback, access, notice) }) else null,
+                gestureBinding = playback to personalGestureBinding(entry, null, player),
+                cover = TrackCoverPreference.Retained(access.workOffline || player?.requiresDownloadedRecording == true),
+                availability = row.time, stackAvailability = largeText,
+                availabilityNote = access.badge(entry.track.id, metadataKnown = !entry.metadataMissing))
         }
     }
     menu?.let { selected ->

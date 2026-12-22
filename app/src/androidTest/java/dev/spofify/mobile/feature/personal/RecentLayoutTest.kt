@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -11,6 +13,8 @@ import coil3.ImageLoader
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.designsystem.SpofifyTheme
 import dev.spofify.mobile.playback.AppPlayback
+import dev.spofify.mobile.playback.CalendarHistoryView
+import dev.spofify.mobile.playback.TopSelection
 import dev.spofify.mobile.playback.RecentHistoryView
 import dev.spofify.mobile.runBeforeContent
 import java.io.File
@@ -28,7 +32,7 @@ class RecentLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val source = SongActionSource()
 
-    @Test fun shortRecentKeepsNewestPlayNextToSelector() {
+    @Test fun shortRecentKeepsNewestPlayAtTheBottom() {
         showRecent(2)
         assertNewestAtBottom()
         compose.onNodeWithText("Today").assertIsDisplayed()
@@ -49,9 +53,15 @@ class RecentLayoutTest {
         row(100).assertIsDisplayed()
         assertTrue(top(row(100)) < top(row(99)))
         row(1).assertDoesNotExist()
-        assertEquals(edge, top(selector), 1f)
+        assertTrue(top(selector) < edge)
         saveScreenshot("recent-100-top.png")
+        val anchor = top(row(100))
+        compose.onNodeWithText("Top").performTouchInput { click() }
+        compose.onNodeWithText("Top").assertIsSelected()
+        selector.performTouchInput { click() }
+        assertEquals(anchor, top(row(100)), 1f)
         selector.performClick()
+        assertEquals(edge, top(selector), 1f)
         assertNewestAtBottom()
     }
 
@@ -177,8 +187,9 @@ class RecentLayoutTest {
         val tab = compose.onNodeWithText("Recent")
         val first = compose.onNodeWithText("Track 1").fetchSemanticsNode().boundsInRoot
         assertTrue(top(heading) < top(row(2)) && top(row(2)) < top(row(1)))
-        assertTrue(first.bottom <= top(tab))
-        assertTrue(top(tab) - first.bottom <= 10 * compose.activity.resources.displayMetrics.density)
+        val bottom = compose.onRoot().fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue(top(tab) < first.top && first.bottom <= bottom)
+        assertTrue(bottom - first.bottom <= 10 * compose.activity.resources.displayMetrics.density)
     }
 
     private fun row(rank: Int) = compose.onNodeWithText("Track $rank", useUnmergedTree = true)
@@ -200,7 +211,9 @@ class RecentLayoutTest {
         compose.setContent {
             SpofifyTheme {
                 Surface {
-                    RecentScreen(source, loader, playback = playback, onNavigate = {}, access = access, selectTab = {})
+                    val recent = remember { mutableStateOf(true) }
+                    HistoryContent(CalendarHistoryView(TopSelection()), loader, source, recent = recent.value, showRecent = { recent.value = it },
+                        choose = {}, navigate = {}, playback = playback, access = access)
                 }
             }
         }

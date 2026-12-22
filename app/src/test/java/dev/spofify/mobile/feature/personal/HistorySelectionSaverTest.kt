@@ -14,6 +14,7 @@ class HistorySelectionSaverTest {
             listOf("MONTH", "TRACKS", 2024, 3), // former four-field Calendar saver
             true, // former Recent/Top toggle, should it reach the same slot
             listOf("UNKNOWN", "MONTH", "TRACKS", 2024, 3),
+            listOf("RECENT", "MONTH", "TRACKS", 2024, 3), // Recent is not a ranking period
             listOf("MONTH", "YEAR", "TRACKS", 2024, 0),
             listOf("TOP", "MONTH", "TRACKS", 0, 3),
             listOf("TOP", "MONTH", "TRACKS", 2024, 13),

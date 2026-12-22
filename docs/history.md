@@ -14,11 +14,16 @@ Artist detail requests the same all-time tracks ranking with an exact `artistId`
 
 ## Daybook
 
-The four History views share a bottom selector. Recent puts the newest play
-next to it. Top, Year and Month put rank 1 above their filters. Scroll toward
-the top to see older plays or lower ranks; tapping the selected tab returns to
-the resting edge. The scenery comes from bundled playlist banners, not album
-metadata or a network request.
+**Recent** and **Top** share a fixed switch beside the History title. Top's
+period picker offers All time, Year and Month. The period and ranking controls
+stay below the banner while scrolling. Switching to Recent and back keeps the
+period, ranking and each list's reading position.
+
+The newest play or rank 1 rests directly above playback and navigation.
+Scrolling away folds the scenery into a compact title. Tap that title to
+expand without moving the list, or return to the bottom to restore the banner.
+Tapping the selected view returns to the resting edge. The scenery comes from
+bundled playlist banners, not album metadata or a network request.
 
 - Recent shows the latest occurrence of each recording. Day headings and times
   use `playedAt` in the device zone, including for locally recorded plays.
@@ -43,7 +48,7 @@ metadata or a network request.
 
 `DaybookDatesTest` covers clock changes and tie order. The Android Compose
 fixtures `RecentLayoutTest` and `HistoryTopLayoutTest` exercise the resting
-edge, long lists, date and rank selection, playback actions and scaled text
+edge, fixed header targets, folding, period and rank selection, playback actions and scaled text
 without an account or live server.
 
 Run the exact authenticated request test:
