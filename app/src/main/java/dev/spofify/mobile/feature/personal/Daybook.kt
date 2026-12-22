@@ -100,9 +100,11 @@ internal fun Daybook(
                 val artwork = MusicRowGeometry.ARTWORK_SLOT.dp.roundToPx() + 2 * MusicRowGeometry.VERTICAL_PADDING.dp.roundToPx()
                 val row = maxOf(MusicRowGeometry.MIN_HEIGHT.dp.roundToPx(), artwork) + 1.dp.roundToPx()
                 val toolbar = if (recent) 0 else DaybookToolbarHeight.roundToPx() + 1.dp.roundToPx()
+                // Recent may need to fit a day heading as well as a track at the upper edge.
                 val min = (preferred - 4.dp).roundToPx()
+                val range = if (recent) 72.dp.roundToPx()..144.dp.roundToPx() else min..(min + row)
                 fitDaybookHeading(available - toolbar - DaybookBottomPadding.roundToPx(), preferred.roundToPx(),
-                    min..(min + row), row, DaybookDayHeight.roundToPx(), days).toDp()
+                    range, row, DaybookDayHeight.roundToPx(), days).toDp()
             }
         }
         val select: (Boolean) -> Unit = { requested ->
