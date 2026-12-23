@@ -173,7 +173,9 @@ class HistoryRowPlayGoFixtureTest {
         val root = Files.createDirectory(folder.root.toPath().resolve("go"),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath()
         val errors = File(folder.root, "go-stderr")
-        val process = ProcessBuilder(binary!!, mode, "--root", root.toString(), "--listen", "127.0.0.1:0").redirectError(errors).start()
+        val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
+        val process = ProcessBuilder(binary!!, mode, "--root", root.toString(), "--listen", "127.0.0.1:$port")
+            .redirectError(errors).start()
         var verified = false
         try {
             val ready = process.inputStream.bufferedReader().use { reader ->
