@@ -16,7 +16,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.serialization.json.*
 
-private val historyTopPath = listOf("api", "me", "history", "v1", "top")
+private val historyPath = listOf("api", "me", "history", "v1")
 private val namedZones by lazy { ZoneId.getAvailableZoneIds() + "UTC" }
 private val fixedOffset = Regex("[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00")
 
@@ -78,6 +78,9 @@ data class HistoryTopResult(
     val totalPlays: Long, val items: List<HistoryTopRow>,
 )
 
+/** Server calendar date in the requested zone; counts run from six days ago through today. */
+data class HistoryWeek(val today: LocalDate, val counts: List<Long>)
+
 fun interface HistoryCalendarApi {
     suspend fun top(grant: OnlineGrant, key: HistoryTopKey): HistoryTopResult
 }
@@ -88,10 +91,31 @@ class HistoryCalendarHttpFailure(val status: Int, val retryAfterMs: Long?) : IOE
 
 class HistoryCalendarClient(private val sessions: SessionRepository, private val identity: AccountIdentity) : HistoryCalendarApi {
     override suspend fun top(grant: OnlineGrant, key: HistoryTopKey): HistoryTopResult {
-        val response = sessions.get(identity, historyTopPath, key.query, requiredGrant = grant)
+        val response = sessions.get(identity, historyPath + "top", key.query, requiredGrant = grant)
         if (response.status != 200) throw HistoryCalendarHttpFailure(response.status, response.retryAfterMs)
         return decodeHistoryTop(response.bytes, key)
     }
+
+    suspend fun week(grant: OnlineGrant, timeZone: String): HistoryWeek {
+        require(timeZone in namedZones || fixedOffset.matches(timeZone))
+        val response = sessions.get(identity, historyPath + "week", listOf("timeZone" to timeZone), requiredGrant = grant)
+        if (response.status != 200) throw HistoryCalendarHttpFailure(response.status, response.retryAfterMs)
+        return decodeHistoryWeek(response.bytes)
+    }
+}
+
+internal fun decodeHistoryWeek(bytes: ByteArray): HistoryWeek {
+    val body = StrictJsonObject.parse(bytes, 4096)
+    require(body.keys == setOf("today", "counts"))
+    val date = body.string("today")
+    require(date.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")))
+    val counts = body.getValue("counts").jsonArray
+    require(counts.size == 7)
+    return HistoryWeek(LocalDate.parse(date), counts.map { element ->
+        val value = element.jsonPrimitive
+        require(!value.isString && whole.matches(value.content))
+        value.content.toLong()
+    })
 }
 
 internal fun decodeHistoryTop(bytes: ByteArray, key: HistoryTopKey): HistoryTopResult {

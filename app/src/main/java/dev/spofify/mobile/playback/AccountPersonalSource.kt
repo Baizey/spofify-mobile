@@ -2,17 +2,18 @@ package dev.spofify.mobile.playback
 
 import android.util.Log
 import dev.spofify.mobile.core.auth.*
-import dev.spofify.mobile.core.offline.OfflineManifest
-import dev.spofify.mobile.core.offline.OfflinePlaylistKind
+import dev.spofify.mobile.core.offline.*
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.AccountChannel
 import dev.spofify.mobile.core.playback.PlaybackContext
 import dev.spofify.mobile.core.playback.PlaybackTrackReference
+import dev.spofify.mobile.core.playback.QualifiedPlay
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -55,14 +56,20 @@ internal class AccountPersonalSource(
     private val beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {},
     private val wantedOfflinePlaylists: () -> Set<String>? = { null },
     recentRead: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
+    receiptNetwork: Flow<Boolean> = flowOf(true),
+    submitReceipt: suspend (OfflinePlayReceipt, OnlineGrant) -> OfflineReceiptAck = OfflineClient(sessions, identity)::submitReceipt,
+    calendar: HistoryCalendarApi = HistoryCalendarClient(sessions, identity),
 ) : LivePersonal {
     private val codec = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val file = PersonalCacheFile(root, identity)
     val artwork = PlaylistArtworkCache(root, identity, sessions, replica)
-    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, recentRead)
+    private val receipts = PlayReceiptSync(root, identity, sessions, scope, io, monotonicMs, receiptNetwork,
+        submitReceipt, ::historyChanged)
+    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, receipts.overlay,
+        receipts::observed, recentRead)
     override val recent = recentHistory.view
     override val rules = RulePlaylistClient(sessions, identity)
-    val calendarHistory = CalendarHistorySource(identity, sessions, io = io, monotonicMs = monotonicMs)
+    val calendarHistory = CalendarHistorySource(identity, sessions, calendar, io = io, monotonicMs = monotonicMs)
     private val persisted = MutableStateFlow(PersonalCacheSnapshot())
     private val watching = mutableMapOf<String, Int>()
     private class PendingPart(val transfer: PlaylistTransfer, val deadline: Job)
@@ -88,6 +95,7 @@ internal class AccountPersonalSource(
             val saved = withContext(io) { file.read() }
             if (!sessions.isCurrent(identity)) return@launch
             persisted.value = saved
+            receipts.observed(saved.recent + saved.recentV1?.items.orEmpty())
             replica.restore(saved)
             while (beforeRestore.isNotEmpty()) beforeRestore.removeFirst().invoke()
             var last = saved
@@ -227,6 +235,7 @@ internal class AccountPersonalSource(
                 val snapshot = update.snapshot
                 if (snapshot != null) {
                     val wasStopped = stopped
+                    val reconnect = !replica.view.value.connected
                     val watchedVersions = watching.keys.associateWith(replica::version)
                     try { replica.receiveSnapshot(snapshot) } catch (_: IllegalArgumentException) {
                         recover(permanent = true)
@@ -234,8 +243,10 @@ internal class AccountPersonalSource(
                     }
                     stopAccountTimers()
                     if (wasStopped) retries = 0
+                    receipts.observed(snapshot.recent)
                     recentHistory.historyChanged()
                     calendarHistory.accountRefreshed()
+                    if (reconnect) receipts.reconnect()
                     for ((id, version) in watchedVersions) {
                         if (replica.version(id) != version) failedUntil.remove(id)
                         requestDetail(id)
@@ -246,8 +257,14 @@ internal class AccountPersonalSource(
                             val before = replica.snapshots.value
                             val repair = replica.receiveChange(change)
                             val after = replica.snapshots.value
-                            if (before.historyReset != after.historyReset) calendarHistory.clear()
-                            if (before.recent != after.recent) recentHistory.historyChanged()
+                            // Even an empty edit means account history changed outside the raw tail.
+                            if (change.recent != null) {
+                                receipts.observed(after.recent)
+                                if (before.historyReset != after.historyReset) {
+                                    recentHistory.historyChanged()
+                                    calendarHistory.clear()
+                                } else historyChanged()
+                            }
                             repair?.let { id ->
                                 failedUntil.remove(id)
                                 requestDetail(id)
@@ -432,8 +449,16 @@ internal class AccountPersonalSource(
         else replica.offlinePlaylistDetail(context.id, wantedOfflinePlaylists()?.contains(context.id)))
             ?.let { cachedPlaylistRows(it.rows, context, selected, downloads) }
 
-    fun recordLocal(entry: PersonalHistoryEntry) = afterRestore {
-        if (sessions.isCurrent(identity)) replica.recordLocal(entry)
+    private fun historyChanged() {
+        recentHistory.historyChanged()
+        calendarHistory.historyChanged()
+    }
+
+    fun recordLocal(play: QualifiedPlay) {
+        receipts.record(play)
+        // A live report might already have qualified before the owner detached.
+        val saved = replica.snapshots.value
+        receipts.observed(saved.recent + saved.recentV1?.items.orEmpty())
     }
 }
 

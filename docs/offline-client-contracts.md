@@ -8,13 +8,13 @@
 - Valid playlist manifest pages reporting fewer recorded-audio occurrences than total occurrences fail as `SOURCE_UNAVAILABLE`. This covers both playlist kinds on servers that include unavailable entries; no playable prefix is returned or staged.
 - Android follows all manifest pages. Page validation bounds each response. Offline audio streams to disk with a free-space reserve, declared-length checks, and SHA-256 verification.
 - Current media descriptor preparation: expected track, version/digest agreement, positive length, coordinated format/MIME and the exact documented relative download route. A descriptor neither authorizes arbitrary URLs nor proves downloaded bytes or codec playability.
-- Exact immutable six-field offline receipt submission and matching ACK validation. IDs and actual-progression evidence must come from a future durable recorder/outbox. This client generates neither and never retries a mutation itself.
+- Exact immutable six-field private and detached receipt submission and matching ACK validation. The [history recorder and outbox](history.md#offline-and-detached-listens) own the IDs, actual playback evidence and grant-scoped retries. `OfflineClient` never retries a mutation itself.
 - Shared bounded strict-JSON structural validation, retaining each consumer's own byte, depth and domain limits. Responses with duplicate/escaped-alias keys, invalid UTF-8 or excessive nesting are rejected.
 
 Successes and failures both check coroutine activity and the live account/session identity before leaving the client. Credentials remain in SessionRepository. Wire diagnostics are not exposed to presentation.
 
-## Not yet implemented
+## Separate owners
 
-Verified streaming transfers, ETag/Content-Range checks, private durable storage, crash-safe promotion, shared-track retention, download cancellation/retry/progress, disk-budget policy, offline startup/access grants, local-only playback, receipt recording/outbox and upload scheduling remain separate work. Those owners must be implemented before Saved music or offline mode is exposed as working.
+See [Android offline mode](android-offline-v2.md) for verified downloads, storage and local playback, and [the manual network boundary](manual-network-boundary.md) for grants.
 
-Offline GET transport retains the default suppression of HTTP 408/421/503 replay and discards those bodies. A bodyless 503 is reported as unavailable, not guessed to be a particular media/evaluation timeout. The separate Search client explicitly opts into bounded JSON 503 codes; that opt-in does not change offline or media reads. No backend probe or fixture execution was used for this slice; verification is local JVM contract/fencing tests and Android compilation.
+Offline GET transport retains the default suppression of HTTP 408/421/503 replay and discards those bodies. A bodyless 503 is reported as unavailable, not guessed to be a particular media/evaluation timeout. The separate Search client explicitly opts into bounded JSON 503 codes; that opt-in does not change offline or media reads.

@@ -72,6 +72,7 @@ class AccountChannelTest {
         val audio = Audio()
         var socket = Socket()
         var opens = 0
+        var session = "room"
         var wallShift = 0L
         var upgradeDelay = 0L
         val clock = object : PlaybackClock {
@@ -79,6 +80,7 @@ class AccountChannelTest {
             override fun wallTimeMs() = WALL + monotonicMs() + wallShift
         }
         var offer: PlaybackReturn? = null
+        val plays = mutableListOf<QualifiedPlay>()
         val channel = AccountChannel(PlaybackTransport { _, _, returning ->
             offer = returning
             opens++
@@ -87,7 +89,7 @@ class AccountChannelTest {
         }, audio, test.backgroundScope, clock, library = object : LocalPlaybackLibrary {
             override suspend fun hasAudio(track: PlaybackTrack, isAuthorized: () -> Boolean) = checkAudio(track, isAuthorized)
             override fun resolve(track: PlaybackTrackReference?, context: PlaybackContext?) = localRows(track, context)
-        }, canPlaySharedPlaylist = confirmedPlaylist, canRevalidateManualOccurrence = revalidate)
+        }, recordPlay = plays::add, canPlaySharedPlaylist = confirmedPlaylist, canRevalidateManualOccurrence = revalidate)
         private val defaultRoster = listOf(AccountDevice("self", "Phone", true), AccountDevice("other", "Other", true))
         val view get() = channel.state.value
         fun connect() { channel.connect("Phone", "self"); test.runCurrent() }
@@ -103,7 +105,7 @@ class AccountChannelTest {
                 observation?.let { add("observation" to encode(it)) }
                 orderedTrackPlay?.let { add("orderedTrackPlay" to it) }
             }.toTypedArray()
-            socket.frame("type" to "snapshot", "sessionId" to "room", "connectionId" to connection,
+            socket.frame("type" to "snapshot", "sessionId" to session, "connectionId" to connection,
                 "revision" to revision, "owner" to encode(AccountOwner(generation, owner)),
                 "devices" to encode(roster),
                 "player" to encode(player), "serverTimeMs" to WALL + clock.monotonicMs(), *optional)
@@ -123,6 +125,70 @@ class AccountChannelTest {
             test.runCurrent()
         }
         fun disconnect() { socket.close(); test.runCurrent(); socket = Socket() }
+    }
+
+    @Test fun attachedQualificationFallsBackAtDisconnectWithItsOriginalEvidenceEvenWithoutAnotherSample() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        repeat(130) { n ->
+            f.audio.facts = f.audio.facts.copy(elapsed = (n + 1) * 0.25)
+            advanceTimeBy(250); runCurrent()
+        }
+        assertTrue(f.plays.isEmpty())
+        f.disconnect()
+        val receipt = f.plays.single().receipt
+        assertEquals("v3:5cf544a336b6821ada1384f222d7d4b91ef6bd98342f07cd95bed254e73290e5", receipt.eventId)
+        assertEquals(WALL + 30_250, receipt.occurredAtMs)
+        assertEquals(30_250L, receipt.progressedMs)
+        f.channel.setOffline(true)
+        advanceTimeBy(1_000)
+        assertEquals(1, f.plays.size)
+    }
+
+    @Test fun retainedManualAudioKeepsProgressAndSharedEventAcrossAChangedRoom() = runTest {
+        val f = Fixture(this)
+        f.connect(); f.snapshot()
+        repeat(200) { n ->
+            if (n == 40) f.channel.setOffline(true)
+            if (n == 80) {
+                f.channel.setOffline(false)
+                f.session = "other-room"
+                f.socket = Socket(); f.connect(); f.snapshot(connection = "next")
+                assertTrue(f.view.isolatedOutput)
+            }
+            f.audio.facts = f.audio.facts.copy(elapsed = (n + 1) * 0.25)
+            advanceTimeBy(250); runCurrent()
+        }
+        val receipt = f.plays.single().receipt
+        assertEquals("v3:5cf544a336b6821ada1384f222d7d4b91ef6bd98342f07cd95bed254e73290e5", receipt.eventId)
+        assertEquals(WALL + 30_250, receipt.occurredAtMs)
+    }
+
+    @Test fun disconnectedOwnerKeepsSharedVisitIdentityAndNewManualPlaysStayPrivate() = runTest {
+        val f = Fixture(this)
+        f.connect()
+        f.snapshot()
+        f.disconnect()
+        fun listen() {
+            repeat(121) { n ->
+                f.audio.facts = f.audio.facts.copy(elapsed = (n + 1) * 0.25)
+                advanceTimeBy(250)
+                runCurrent()
+            }
+        }
+        listen()
+        val shared = f.plays.single().receipt
+        assertTrue(shared.eventId.matches(Regex("v3:[0-9a-f]{64}")))
+        assertEquals("online", shared.origin)
+        assertEquals(30_250L, shared.progressedMs)
+        assertEquals(WALL + 30_250, shared.occurredAtMs)
+        f.channel.setOffline(true)
+        assertTrue(f.channel.playTrack(PlaybackTrackReference(rows.first().id)))
+        runCurrent()
+        listen()
+        assertEquals(listOf("online", "offline"), f.plays.map { it.receipt.origin })
+        assertTrue(f.plays.last().receipt.eventId.startsWith("mobile:"))
+        f.channel.close()
     }
 
     @Test fun previousUsesTheMeasuredPositionNotTheCommandCursorOrExtrapolatedDisplayClock() = runTest {

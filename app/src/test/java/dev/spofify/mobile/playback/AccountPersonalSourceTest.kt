@@ -3,6 +3,7 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.cache.*
 import dev.spofify.mobile.core.offline.*
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -11,6 +12,7 @@ import dev.spofify.mobile.core.origin.ServerOrigin
 import dev.spofify.mobile.core.personal.*
 import dev.spofify.mobile.core.playback.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -335,14 +337,13 @@ class AccountPersonalSourceTest {
     }
 
     @Test fun socketReconnectKeepsDistinctRecentRowsAndLocalUnmatchedOccurrence() = runTest {
-        val f = Fixture(this, temporary.root, stale = false)
         val track = PersonalTrack("track", "same-track", "Song", true, PersonalCoverage(1, 1, 1))
         val one = PersonalHistoryEntry("same-event", at.toString(), track)
         val two = one.copy(origin = "offline")
         val three = two.copy(id = "offline-device-only")
+        val f = Fixture(this, temporary.root, stale = false, initial = PersonalCacheSnapshot(localPlays = listOf(three)))
         f.open()
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(listOf(summary), listOf(one, two))))
-        f.source.recordLocal(three)
         f.socket.close()
         runCurrent()
         assertFalse(f.source.replica.view.value.connected)
@@ -1032,7 +1033,8 @@ class AccountPersonalSourceTest {
         val beforeClearWrite = CompletableDeferred<Unit>()
         val releaseClearWrite = CompletableDeferred<Unit>()
         var calls = 0
-        val f = Fixture(this, temporary.root, stale = false, beforePersist = { candidate ->
+        val f = Fixture(this, temporary.root, stale = false, initial = PersonalCacheSnapshot(localPlays = listOf(confirmed)),
+            beforePersist = { candidate ->
             if (candidate.recent.firstOrNull()?.id == "second") {
                 beforeWrite.complete(Unit)
                 releaseWrite.await()
@@ -1050,8 +1052,8 @@ class AccountPersonalSourceTest {
         val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
         f.open()
         f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(old))))
-        f.source.replica.recordLocal(confirmed)
-        f.source.replica.recordLocal(local)
+        val pending = QualifiedPlay(OfflinePlayReceipt(local.id, local.track.id, at.toEpochMilli() + 100, 31_000, 31_000), local.track)
+        f.source.recordLocal(pending)
         f.source.watchRecent().use {
             advanceTimeBy(600)
             assertEquals(full, f.saved.read().recentV1)
@@ -1080,12 +1082,13 @@ class AccountPersonalSourceTest {
             assertEquals(1L, persisted.historyReset)
             assertNull(persisted.recentV1)
             assertTrue(persisted.recent.isEmpty())
-            assertEquals(listOf(local), persisted.localPlays)
+            assertTrue(persisted.localPlays.isEmpty()) // Pending evidence never lives in the replaceable cache.
 
             f.sessions.setManualOffline(true)
             val identity = (f.sessions.state.value as AuthState.Authenticated).identity
             val reopened = AccountPersonalSource(temporary.root, identity, f.sessions, backgroundScope,
                 io = StandardTestDispatcher(testScheduler), recentRead = { error("No offline history read") })
+            runCurrent()
             val afterRestart = reopened.recent.first { it.ready }
             assertEquals(listOf(local.track.id), afterRestart.items?.map { it.track.id })
         }
@@ -1104,12 +1107,235 @@ class AccountPersonalSourceTest {
         assertEquals(emptyList<PersonalHistoryEntry>(), state.value.items)
     }
 
+    private fun play(index: Int): QualifiedPlay {
+        val track = PersonalTrack("track", "song-${index % 110}", "Local", true, PersonalCoverage(1, 1, 0))
+        return QualifiedPlay(OfflinePlayReceipt("mobile:$index", track.id, at.toEpochMilli() + index, 31_000, 31_000), track)
+    }
+
+    @Test fun attachedVisitClearedBeforeDetachNeverReappearsAsAnOfflineOverlay() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val play = play(1).let { it.copy(receipt = it.receipt.copy(eventId = "v3:" + "2".repeat(64), origin = "online")) }
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(play.entry))))
+        f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(removed = listOf(RecentKey(play.receipt.eventId))))))
+        f.socket.close(); runCurrent()
+        f.source.recordLocal(play)
+        runCurrent()
+        assertTrue(f.source.recent.first { it.ready }.items!!.isEmpty())
+        val observed = mutableListOf<String>()
+        val store = PlayReceiptStore(temporary.root, requireNotNull(f.sessions.onlineGrant.value).identity)
+        assertEquals(listOf(play), store.read { observed += it })
+        assertEquals(listOf(play.receipt.eventId), observed)
+    }
+
+    @Test fun transientUnreadableRecordIsRecoveredOnBoundedRestoreRetry() = runTest {
+        val owner = AccountIdentity(origin.value, "account", "Listener", 1)
+        val store = PlayReceiptStore(temporary.root, owner)
+        assertTrue(store.save(play(1)) { it(); true })
+        val path = temporary.root.walk().single { it.extension == "json" }.toPath()
+        val held = path.resolveSibling("held.tmp")
+        Files.move(path, held)
+        Files.createDirectory(path) // Opening it as an ordinary receipt raises IOException.
+        val f = Fixture(this, temporary.root, stale = false)
+        runCurrent()
+        Files.delete(path)
+        Files.move(held, path)
+        advanceTimeBy(2_001)
+        assertEquals(play(1).receipt.eventId, f.source.recent.first { it.ready }.items?.single()?.id)
+    }
+
+    @Test fun observedPendingEventsStayHiddenAfterLostAckClearAndOfflineRestartWithoutSuppressingOtherOrigins() = runTest {
+        val ws = play(1)
+        val rest = play(2).let { it.copy(receipt = it.receipt.copy(eventId = "v3:" + "1".repeat(64), origin = "online")) }
+        val newer = play(3)
+        val rows = listOf(ws, rest, newer)
+        val calls = mutableListOf<OfflinePlayReceipt>()
+        val f = Fixture(this, temporary.root, stale = false, recentRead = { RecentHistorySnapshot(listOf(rest.entry)) },
+            submit = { receipt, _ -> calls += receipt; awaitCancellation() })
+        rows.forEach(f.source::recordLocal)
+        runCurrent()
+        f.network.value = true
+        f.open(); f.update(healthy)
+        val grant = requireNotNull(f.sessions.onlineGrant.value)
+        val store = PlayReceiptStore(temporary.root, grant.identity)
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        f.source.watchRecent().use {
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(
+                RecentInsertion(0, newer.entry.copy(origin = null)), RecentInsertion(1, ws.entry))))))
+            advanceTimeBy(600)
+            assertEquals(listOf(ws.receipt), calls)
+            val observed = mutableSetOf<String>()
+            assertEquals(rows, store.read { observed += it })
+            assertEquals(setOf(ws.receipt.eventId, rest.receipt.eventId), observed)
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(removed = listOf(
+                RecentKey(newer.receipt.eventId), RecentKey(ws.receipt.eventId, "offline"))))))
+            assertEquals(listOf(newer.receipt.eventId), state.value.items?.map { it.id })
+            f.sessions.setManualOffline(true)
+            runCurrent()
+        }
+        assertEquals(rows, store.read()) // Only a POST ACK can retire the evidence.
+        val reopened = AccountPersonalSource(temporary.root, grant.identity, f.sessions, backgroundScope,
+            io = StandardTestDispatcher(testScheduler), monotonicMs = { currentTime })
+        runCurrent()
+        val restored = reopened.recent.first { it.ready }.items!!
+        assertEquals(listOf(newer.receipt.eventId), restored.map { it.id })
+        assertEquals("offline", restored.single().origin)
+    }
+
+    @Test fun uploadsBeyondBothDisplayWindowsAndDefersClockErrorsAndUnmatchedAcksWithoutBlockingOthers() = runTest {
+        val plays = List(125, ::play)
+        val attempts = mutableListOf<OfflinePlayReceipt>()
+        var recovered = false
+        val f = Fixture(this, temporary.root, stale = false, submit = { receipt, _ ->
+            attempts += receipt
+            when {
+                !recovered && receipt == plays[0].receipt -> throw OfflineException(OfflineFailure.CLOCK_ERROR, 422)
+                !recovered && receipt == plays[1].receipt -> OfflineReceiptAck("wrong", 10, true)
+                receipt == plays[2].receipt -> throw OfflineException(OfflineFailure.RECEIPT_CONFLICT, 409)
+                else -> OfflineReceiptAck(receipt.eventId, 10, recovered)
+            }
+        })
+        val store = PlayReceiptStore(temporary.root, requireNotNull(f.sessions.onlineGrant.value).identity)
+        plays.forEach(f.source::recordLocal)
+        runCurrent()
+        assertTrue(attempts.isEmpty())
+        assertEquals(plays, store.read())
+        assertEquals(100, f.source.recent.first { it.ready }.items?.size)
+        f.network.value = true
+        runCurrent()
+        assertEquals(plays.map { it.receipt }, attempts)
+        assertEquals(plays.take(2), store.read())
+        recovered = true
+        f.network.value = false; runCurrent()
+        f.network.value = true; runCurrent()
+        assertEquals((plays + plays.take(2)).map { it.receipt }, attempts)
+        assertTrue(store.read().isEmpty())
+    }
+
+    @Test fun retryAfterAndExhaustionKeepTheSameReceiptUntilAuthenticatedReconnect() = runTest {
+        val calls = mutableListOf<Pair<Long, OnlineGrant>>()
+        val original = play(1)
+        val f = Fixture(this, temporary.root, stale = false, network = MutableStateFlow(true), submit = { receipt, grant ->
+            assertEquals(original.receipt, receipt)
+            calls += currentTime to grant
+            when (calls.size) {
+                1 -> throw OfflineException(OfflineFailure.BUSY, 429, retryAfterMs = 7_000)
+                in 2..4 -> throw OfflineException(OfflineFailure.UNAVAILABLE, 503)
+                else -> OfflineReceiptAck(receipt.eventId, 50, true)
+            }
+        })
+        val owner = requireNotNull(f.sessions.onlineGrant.value)
+        val store = PlayReceiptStore(temporary.root, owner.identity)
+        f.source.recordLocal(original)
+        advanceTimeBy(60_000)
+        assertEquals(listOf(0L, 7_000L, 11_000L, 19_000L), calls.map { it.first })
+        assertEquals(listOf(original), store.read())
+        f.sessions.setManualOffline(true)
+        advanceTimeBy(60_000)
+        assertEquals(4, calls.size)
+        f.sessions.setManualOffline(false)
+        runCurrent()
+        assertEquals(5, calls.size)
+        assertNotSame(owner, calls.last().second)
+        assertTrue(store.read().isEmpty())
+    }
+
+    @Test fun manualOfflineCancelsTheGrantAndRetainsUncertainCommitUntilTheExactRetry() = runTest {
+        val attempts = mutableListOf<OfflinePlayReceipt>()
+        var cancelled = false
+        val f = Fixture(this, temporary.root, stale = false, network = MutableStateFlow(true), submit = { receipt, _ ->
+            attempts += receipt
+            if (attempts.size == 1) try { awaitCancellation() } finally { cancelled = true }
+            OfflineReceiptAck(receipt.eventId, 10, true)
+        })
+        val store = PlayReceiptStore(temporary.root, requireNotNull(f.sessions.onlineGrant.value).identity)
+        f.source.recordLocal(play(1)); runCurrent()
+        assertEquals(listOf(play(1)), store.read())
+        f.sessions.setManualOffline(true); runCurrent()
+        assertTrue(cancelled)
+        f.source.recordLocal(play(2)); runCurrent()
+        assertEquals(listOf(play(1), play(2)), store.read())
+        assertEquals(1, attempts.size)
+        f.sessions.setManualOffline(false); runCurrent()
+        assertEquals(listOf(play(1).receipt, play(1).receipt, play(2).receipt), attempts)
+        assertTrue(store.read().isEmpty())
+    }
+
+    @Test fun exhaustedDiskWritesRetainEvidenceUntilTheNextPlayAndNeverSendVolatileRecords() = runTest {
+        val blocked = temporary.newFile("history-outbox-v1")
+        val calls = mutableListOf<OfflinePlayReceipt>()
+        val f = Fixture(this, temporary.root, stale = false, network = MutableStateFlow(true), submit = { receipt, _ ->
+            calls += receipt
+            OfflineReceiptAck(receipt.eventId, 50, false)
+        })
+        f.source.recordLocal(play(1))
+        advanceTimeBy(60_000)
+        assertTrue(calls.isEmpty())
+        assertEquals(play(1).receipt.eventId, f.source.recent.first { it.ready }.items?.single()?.id)
+        assertTrue(blocked.delete())
+        f.source.recordLocal(play(2))
+        runCurrent()
+        assertEquals(listOf(play(1).receipt, play(2).receipt), calls)
+    }
+
+    @Test fun emptyRecentEditAndAcknowledgementRefreshAllWatchedHistoryWithoutClearing() = runTest {
+        val prior = recentRow("known", "known-track", "100000003")
+        val oldLocal = recentRow("unverified", "old-track", "100000004")
+        var reads = 0
+        val requested = mutableListOf<HistoryTopKey>()
+        val f = Fixture(this, temporary.root, stale = false, initial = PersonalCacheSnapshot(localPlays = listOf(oldLocal)),
+            recentRead = { reads++; RecentHistorySnapshot(listOf(prior)) },
+            calendar = HistoryCalendarApi { _, key ->
+                requested += key
+                HistoryTopResult(key, null, null, at, requested.size.toLong(), emptyList())
+            }, submit = { receipt, _ -> OfflineReceiptAck(receipt.eventId, 42, true) })
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(prior))))
+        val calendar = f.source.calendarHistory
+        val selected = MutableStateFlow(TopSelection(tab = HistoryTab.YEAR, unit = HistoryUnit.YEAR))
+        backgroundScope.launch { calendar.watch(selected) }
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        f.source.watchRecent().use {
+            advanceTimeBy(600)
+            assertEquals(1, reads)
+            assertEquals(1, requested.size)
+            assertEquals(listOf(prior.id), state.value.items?.map { it.id })
+            assertTrue(f.saved.read().localPlays.isEmpty())
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange())))
+            assertEquals(0L, f.source.replica.snapshots.value.historyReset)
+            assertEquals(1L, calendar.snapshot(selected.value).result?.totalPlays)
+            assertEquals(listOf(prior), f.source.replica.snapshots.value.recent)
+            advanceTimeBy(600)
+            assertEquals(2, reads)
+            assertEquals(2, requested.size)
+            val pending = QualifiedPlay(OfflinePlayReceipt("mobile:later", oldLocal.track.id, at.toEpochMilli() + 500,
+                31_000, 31_000), oldLocal.track)
+            f.source.recordLocal(pending)
+            runCurrent()
+            assertEquals(listOf(pending.receipt.eventId, prior.id), state.value.items?.map { it.id })
+            f.network.value = true
+            advanceTimeBy(600)
+            assertEquals(listOf(prior.id), state.value.items?.map { it.id })
+            assertEquals(3, reads)
+            assertEquals(3, requested.size)
+            assertEquals(3L, calendar.snapshot(selected.value).result?.totalPlays)
+            val inserted = recentRow("newest", "added", "900000000")
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(RecentInsertion(0, inserted))))))
+            advanceTimeBy(600)
+            assertEquals(4, reads)
+            assertEquals(4, requested.size)
+        }
+    }
+
     private fun recentRow(eventId: String, trackId: String, fraction: String) = PersonalHistoryEntry(
         eventId, "2026-01-01T00:00:00.${fraction}Z", PersonalTrack("track", trackId, "Song", true, PersonalCoverage(1, 1, 1)))
 
     private inner class Fixture(private val test: TestScope, root: java.io.File, stale: Boolean,
         initial: PersonalCacheSnapshot? = null, beforePersist: suspend (PersonalCacheSnapshot) -> Unit = {},
-        recentRead: suspend (OnlineGrant) -> RecentHistorySnapshot? = { error("Unexpected Recent HTTP") }) {
+        recentRead: suspend (OnlineGrant) -> RecentHistorySnapshot? = { error("Unexpected Recent HTTP") },
+        val network: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        submit: suspend (OfflinePlayReceipt, OnlineGrant) -> OfflineReceiptAck = { _, _ -> error("Unexpected receipt") },
+        calendar: HistoryCalendarApi = HistoryCalendarApi { _, _ -> error("Unexpected Top HTTP") }) {
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
         var clock = Clock.fixed(at, ZoneOffset.UTC)
         private val clockProxy = object : Clock() {
@@ -1181,7 +1407,8 @@ class AccountPersonalSourceTest {
             assertEquals(identity, sessions.onlineGrant.value?.identity)
             source = AccountPersonalSource(root, identity, sessions, test.backgroundScope,
                 replica = AccountPersonalReplica(clockProxy), io = dispatcher,
-                monotonicMs = { test.testScheduler.currentTime }, beforePersist = beforePersist, recentRead = recentRead)
+                monotonicMs = { test.testScheduler.currentTime }, beforePersist = beforePersist, recentRead = recentRead,
+                receiptNetwork = network, submitReceipt = submit, calendar = calendar)
             source.attach(channel)
         }
     }

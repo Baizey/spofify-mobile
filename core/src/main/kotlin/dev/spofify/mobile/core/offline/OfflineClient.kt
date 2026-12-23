@@ -108,12 +108,15 @@ class OfflineClient(
         sessions.withOnlineGrant(grant) { action(grant) }
     }
 
-    override suspend fun submitReceipt(receipt: OfflinePlayReceipt): OfflineReceiptAck = perform {
+    override suspend fun submitReceipt(receipt: OfflinePlayReceipt): OfflineReceiptAck =
+        submitReceipt(receipt, sessions.onlineGrant.value ?: throw CancellationException("No online grant"))
+
+    suspend fun submitReceipt(receipt: OfflinePlayReceipt, grant: OnlineGrant): OfflineReceiptAck = perform {
         // All six fields are value-copied val properties. The caller/outbox, never this client,
         // generates IDs and owns identical retries after an uncertain commit or lost ACK.
         val body = json.encodeToString(receipt)
         request(body.toByteArray(Charsets.UTF_8).size <= 65_536)
-        val response = sessions.mutate(identity, root + "play-receipts", "POST", body)
+        val response = sessions.mutate(identity, root + "play-receipts", "POST", body, requiredGrant = grant)
         expect(response, receipt = true)
         OfflineParser.ack(response.bytes, receipt)
     }

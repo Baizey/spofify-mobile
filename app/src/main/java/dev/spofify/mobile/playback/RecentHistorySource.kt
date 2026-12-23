@@ -24,7 +24,8 @@ internal data class RecentHistoryView(
 internal class RecentHistorySource(
     private val identity: AccountIdentity, private val sessions: SessionRepository,
     replica: AccountPersonalReplica, scope: CoroutineScope, io: CoroutineDispatcher,
-    monotonicMs: () -> Long,
+    monotonicMs: () -> Long, pending: StateFlow<List<PersonalHistoryEntry>>,
+    private val observed: (List<PersonalHistoryEntry>) -> Unit,
     private val fetch: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
 ) {
     private val watches = MutableStateFlow(0)
@@ -40,7 +41,9 @@ internal class RecentHistorySource(
         a.recent == b.recent && a.localPlays == b.localPlays && a.recentV1 == b.recentV1 &&
             a.historyReset == b.historyReset && (a.recentAt == null) == (b.recentAt == null)
     }
-    val view = combine(recent,
+    // Do not write an outbox overlay to the browse cache: it could outlive an ACK after restart.
+    private val rows = combine(recent, pending) { data, plays -> data.copy(localPlays = plays + data.localPlays) }
+    val view = combine(rows,
         replica.view.map { LegacyStatus(it.ready, it.connected, it.syncIssue) }.distinctUntilChanged(),
         availability, failed, sessions.onlineGrant) { data, status, (online, ids), failure, grant ->
         val items = if (status.ready) recentHistoryRows(data.recentV1, data, online, ids,
@@ -69,7 +72,10 @@ internal class RecentHistorySource(
                         if (refreshes.value == access.refresh && replica.snapshots.value.historyReset == access.clearGeneration &&
                             watches.value > 0) {
                             failed.value = if (read.value == null) Failure(access.grant, read.temporaryFailure) else null
-                            read.value?.let(replica::receiveRecentHistory)
+                            read.value?.let { snapshot ->
+                                observed(snapshot.items)
+                                replica.receiveRecentHistory(snapshot)
+                            }
                         }
                     }
                 }

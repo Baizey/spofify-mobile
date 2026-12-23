@@ -2,7 +2,7 @@
 # Paired Android/Go test; no provider or production network access.
 set -euo pipefail
 # The sole source pin; the JVM test checks the fixture's reported revision against it.
-revision=fee7e065dd57f4e7e7cfdf115a8971042024163a
+revision=c63fbf8278217866ba84c0810e6eb848804010b9
 repo=${1:?Usage: bash scripts/test-current-go-offline.sh /path/to/spofify-go [Gradle options]}
 shift
 root=$(mktemp -d "${TMPDIR:-/tmp}/spofify-android-go.XXXXXXXX")
@@ -18,4 +18,5 @@ if [[ $(realpath -m "$GRADLE_USER_HOME") == $(realpath -m "$HOME/.gradle") ]]; t
 fi
 export GRADLE_USER_HOME
 SPOFIFY_GO_FIXTURE_BIN="$root/fixture" SPOFIFY_GO_FIXTURE_REVISION="$revision" \
-    ./gradlew --no-daemon "$@" :app:testDebugUnitTest --tests '*AccountPersonalGoFixtureTest'
+SPOFIFY_GO_HISTORY_FIXTURE_BIN="$root/fixture" SPOFIFY_GO_HISTORY_FIXTURE_REVISION="$revision" \
+    ./gradlew --no-daemon "$@" :app:testDebugUnitTest --tests '*AccountPersonalGoFixtureTest' --tests '*HistoryRecentGoFixtureTest'

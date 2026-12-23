@@ -90,7 +90,8 @@ internal class AccountMusic(app: Application, private val identity: AccountIdent
     }
 
     val personal = AccountPersonalSource(app.noBackupFilesDir, identity, sessions, scope,
-        wantedOfflinePlaylists = { offlinePlaylists.wanted.value })
+        wantedOfflinePlaylists = { offlinePlaylists.wanted.value }, receiptNetwork = cache.link.map { it != null },
+        submitReceipt = api::submitReceipt)
     private val localSources = MusicSources(catalog, catalog, personal, catalog.trackContent(ownerActive), true)
     private val onlinePlayback = MutableStateFlow(false)
     private val mutableSources = MutableStateFlow(localSources)

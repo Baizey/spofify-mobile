@@ -111,14 +111,17 @@ class OfflineParserTest {
         val receipt = OfflineTestData.receipt
         assertEquals(receipt, receipt.copy())
         assertEquals("offline", receipt.origin)
-        assertEquals(1000L, OfflinePlayReceipt(".", "one", 1000, 1000, 1000).occurredAtMs)
+        assertEquals(30_001L, OfflinePlayReceipt(".", "one", 30_001, 30_001, 30_001).occurredAtMs)
+        val detached = receipt.copy(origin = "online", eventId = "v3:" + "a0".repeat(32))
+        assertEquals("online", detached.origin)
         assertEquals(Long.MAX_VALUE, receipt.copy(occurredAtMs = Long.MAX_VALUE, elapsedMs = Long.MAX_VALUE).elapsedMs)
         for (invalid in listOf<() -> Any?>(
             { receipt.copy(eventId = "") }, { receipt.copy(eventId = "x".repeat(129)) },
             { receipt.copy(eventId = " leading") }, { receipt.copy(trackId = "one\n") },
             { receipt.copy(eventId = "\uD800") }, { receipt.copy(origin = "online") },
-            { receipt.copy(elapsedMs = 999) }, { receipt.copy(progressedMs = 999) },
-            { receipt.copy(progressedMs = 1501) }, { receipt.copy(occurredAtMs = 1499) },
+            { detached.copy(eventId = "v3:" + "A".repeat(64)) }, { detached.copy(eventId = detached.eventId.dropLast(1)) },
+            { receipt.copy(elapsedMs = 30_000) }, { receipt.copy(progressedMs = 30_000) },
+            { receipt.copy(progressedMs = 31_001) }, { receipt.copy(occurredAtMs = 30_999) },
         )) rejects(invalid)
     }
 

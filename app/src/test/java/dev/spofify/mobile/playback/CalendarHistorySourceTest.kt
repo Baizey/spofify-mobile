@@ -184,7 +184,7 @@ class CalendarHistorySourceTest {
         assertEquals(TopStatus.READY, f.snapshot().status)
         f.source.accountRefreshed()
         runCurrent()
-        assertEquals(6, f.requested.size)
+        assertEquals(7, f.requested.size) // A reconnect may have missed an out-of-tail play.
     }
 
     @Test fun changingRankingHonorsServerCooldownAndLeavingStopsRetries() = runTest {

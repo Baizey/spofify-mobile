@@ -94,6 +94,8 @@ tasks.withType<Test>().configureEach {
     maxParallelForks = 1
     inputs.property("goOfflineFixture", providers.environmentVariable("SPOFIFY_GO_FIXTURE_BIN").orElse(""))
     inputs.property("goOfflineFixturePort", providers.environmentVariable("SPOFIFY_GO_FIXTURE_PORT").orElse("0"))
+    inputs.property("goHistoryFixture", providers.environmentVariable("SPOFIFY_GO_HISTORY_FIXTURE_BIN").orElse(""))
+    inputs.property("goHistoryRevision", providers.environmentVariable("SPOFIFY_GO_HISTORY_FIXTURE_REVISION").orElse(""))
     System.getenv("TMPDIR")?.let { systemProperty("java.io.tmpdir", it) }
     System.getenv("HOME")?.let { systemProperty("user.home", it) }
 }

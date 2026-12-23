@@ -90,9 +90,10 @@ with Offline mode off, the app reconnects in the background.
 
 Offline mode plays only saved or cached audio. Browse cached playlists and
 folders offline, or choose **Saved** for completed playlist downloads. Playlist
-edits require a connection. Waveforms and lyrics
-are available when previously saved. **History** shows a cached snapshot;
-offline plays aren't recorded or synced. **Settings → Music storage** lets you
+edits require a connection. Waveforms and lyrics are available when previously
+saved. After more than 30 seconds of playback, an offline listen appears in
+**Recent**. It syncs to your account when you reconnect and counts toward
+**Top** on the day you listened. **Settings → Music storage** lets you
 clear the automatic cache without removing saved playlists.
 
 ## Development

@@ -41,6 +41,25 @@ class HistoryCalendarClientTest {
         assertFalse(error.temporary)
         assertEquals(grant, sessions.onlineGrant.value)
         assertEquals(2, transport.reads)
+        transport.status = 200
+        val week = client.week(grant, key.timeZone)
+        assertEquals("2024-02-29", week.today.toString())
+        assertEquals(listOf(0L, 1L, 2L, 1L, 3L, 4L, 50L), week.counts)
+        assertTrue(runCatching { client.week(grant, "+15:00") }.isFailure)
+        assertEquals(3, transport.reads)
+        sessions.refresh()
+        runCurrent()
+        assertTrue(runCatching { client.week(grant, "UTC") }.isFailure)
+        assertEquals(3, transport.reads)
+    }
+
+    @Test fun weekRequiresExactlySevenNonnegativeIntegersAndServerCalendarDate() {
+        val valid = """{"today":"2024-02-29","counts":[0,1,2,1,3,4,50]}"""
+        for (bad in listOf(valid.replace("2024", "2023"), valid.replace(",50", ""), valid.replace("50", "50,0"),
+            valid.replace("50", "-1"), valid.replace("50", "1.0"), valid.replace("50", "\"50\""),
+            valid.replace("{", "{\"extra\":true,"), valid.replace("{", "{\"today\":null,"))) {
+            assertTrue(bad, runCatching { decodeHistoryWeek(bad.encodeToByteArray()) }.isFailure)
+        }
     }
 
     private class Transport(override val origin: ServerOrigin, private val identity: SessionSummary,
@@ -54,13 +73,18 @@ class HistoryCalendarClientTest {
         override suspend fun logout(cookie: String, csrfToken: String) = error("no logout needed")
         override suspend fun get(segments: List<String>, query: List<Pair<String, String>>, cookie: String, artwork: Boolean,
             preserveUnavailableBody: Boolean, onHeaders: (Int, String?) -> Unit): FeatureResponse {
-            assertEquals(listOf("api", "me", "history", "v1", "top"), segments)
-            assertEquals(listOf("period" to "all", "kind" to "tracks", "timeZone" to "+05:30"), query)
             assertEquals(expectedCookie, cookie)
             assertFalse(artwork)
             reads++
             onHeaders(status, null)
-            val json = """{"period":"all","kind":"tracks","timeZone":"+05:30","asOf":"2026-03-20T14:10:42Z","totalPlays":0,"items":[]}"""
+            val json = if (segments == listOf("api", "me", "history", "v1", "week")) {
+                assertEquals(listOf("timeZone" to "+05:30"), query)
+                """{"today":"2024-02-29","counts":[0,1,2,1,3,4,50]}"""
+            } else {
+                assertEquals(listOf("api", "me", "history", "v1", "top"), segments)
+                assertEquals(listOf("period" to "all", "kind" to "tracks", "timeZone" to "+05:30"), query)
+                """{"period":"all","kind":"tracks","timeZone":"+05:30","asOf":"2026-03-20T14:10:42Z","totalPlays":0,"items":[]}"""
+            }
             return FeatureResponse(status, json.toByteArray(), "application/json")
         }
         override suspend fun mutate(segments: List<String>, method: String, body: String, cookie: String,
