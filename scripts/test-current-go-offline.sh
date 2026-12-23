@@ -2,7 +2,7 @@
 # Paired Android/Go test; no provider or production network access.
 set -euo pipefail
 # The sole source pin; the JVM test checks the fixture's reported revision against it.
-revision=98ceed13fa1e3eeaba0c87c088e548537d62e5d1
+revision=c63fbf8278217866ba84c0810e6eb848804010b9
 repo=${1:?Usage: bash scripts/test-current-go-offline.sh /path/to/spofify-go [Gradle options]}
 shift
 root=$(mktemp -d "${TMPDIR:-/tmp}/spofify-android-go.XXXXXXXX")

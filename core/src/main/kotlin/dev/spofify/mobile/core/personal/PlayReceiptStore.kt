@@ -17,18 +17,25 @@ import kotlinx.serialization.json.Json
 class PlayReceiptStore(root: File, identity: AccountIdentity) {
     private val directory = File(root, "history-outbox-v1/${identity.personalCacheKey}").toPath()
     private fun path(id: String) = directory.resolve("${personalCacheKey(id)}.json")
+    private fun observed(id: String) = directory.resolve("${personalCacheKey(id)}.seen.json")
     private fun rejected(id: String) = directory.resolve("${personalCacheKey(id)}.rejected")
     private fun sync() = FileChannel.open(directory, READ).use { it.force(true) }
 
     /** Ignore incomplete staging and isolate a malformed file without losing its siblings. */
-    fun read(): List<QualifiedPlay> {
-        if (!Files.exists(directory)) return emptyList()
+    fun read(onUnreadable: () -> Unit = {}, onObserved: (String) -> Unit = {}): List<QualifiedPlay> {
+        if (Files.notExists(directory)) return emptyList()
         return Files.newDirectoryStream(directory, "*.json").use { files ->
             files.mapNotNull { file ->
                 try {
-                    if (Files.size(file) !in 1..MAX_RECORD_BYTES) return@mapNotNull null
-                    Json.decodeFromString<QualifiedPlay>(file.toFile().readText()).takeIf { path(it.receipt.eventId) == file }
-                } catch (_: IOException) { null }
+                    if (Files.size(file) > MAX_RECORD_BYTES) return@mapNotNull null
+                    val play = Json.decodeFromString<QualifiedPlay>(file.toFile().readText())
+                    val id = play.receipt.eventId
+                    when (file) {
+                        path(id) -> play
+                        observed(id) -> play.also { onObserved(id) }
+                        else -> null
+                    }
+                } catch (_: IOException) { onUnreadable(); null }
                 catch (_: IllegalArgumentException) { null }
             }.sortedBy { it.receipt.occurredAtMs }
         }
@@ -38,7 +45,7 @@ class PlayReceiptStore(root: File, identity: AccountIdentity) {
         Files.createDirectories(directory)
         val id = play.receipt.eventId
         val target = path(id)
-        if (Files.exists(rejected(id))) return false
+        if (Files.exists(rejected(id)) || Files.exists(observed(id))) return false
         if (Files.exists(target)) {
             // A retry after a failed directory sync must not overwrite the original evidence.
             if (Json.decodeFromString<QualifiedPlay>(target.toFile().readText()) != play) return false
@@ -58,12 +65,25 @@ class PlayReceiptStore(root: File, identity: AccountIdentity) {
         return true
     }
 
+    /** Seeing the matching server event retires only its overlay. Keep the immutable POST until
+     * its ACK, even across a subsequent clear. Rename under the same account fence as finish. */
+    fun markObserved(id: String, commit: (() -> Unit) -> Boolean): Boolean {
+        val file = path(id)
+        val target = observed(id)
+        if (!commit { if (Files.exists(file)) Files.move(file, target, ATOMIC_MOVE) }) return false
+        sync()
+        return true
+    }
+
     /** A permanent payload rejection is quarantined, not treated as an acknowledgement. */
     fun finish(receipt: OfflinePlayReceipt, acknowledged: Boolean, commit: (() -> Unit) -> Boolean): Boolean {
-        val file = path(receipt.eventId)
+        val plain = path(receipt.eventId)
+        val seen = observed(receipt.eventId)
+        val quarantine = rejected(receipt.eventId)
         if (!commit {
+            val file = if (Files.exists(seen)) seen else plain
             if (acknowledged) Files.deleteIfExists(file)
-            else Files.move(file, rejected(receipt.eventId), ATOMIC_MOVE)
+            else Files.move(file, quarantine, ATOMIC_MOVE)
         }) return false
         sync()
         return true

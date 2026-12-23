@@ -3,6 +3,7 @@ package dev.spofify.mobile.playback
 import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.cache.*
 import dev.spofify.mobile.core.offline.*
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -1109,6 +1110,76 @@ class AccountPersonalSourceTest {
     private fun play(index: Int): QualifiedPlay {
         val track = PersonalTrack("track", "song-${index % 110}", "Local", true, PersonalCoverage(1, 1, 0))
         return QualifiedPlay(OfflinePlayReceipt("mobile:$index", track.id, at.toEpochMilli() + index, 31_000, 31_000), track)
+    }
+
+    @Test fun attachedVisitClearedBeforeDetachNeverReappearsAsAnOfflineOverlay() = runTest {
+        val f = Fixture(this, temporary.root, stale = false)
+        val play = play(1).let { it.copy(receipt = it.receipt.copy(eventId = "v3:" + "2".repeat(64), origin = "online")) }
+        f.open()
+        f.update(PersonalUpdate(snapshot = PersonalSnapshot(emptyList(), listOf(play.entry))))
+        f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(removed = listOf(RecentKey(play.receipt.eventId))))))
+        f.socket.close(); runCurrent()
+        f.source.recordLocal(play)
+        runCurrent()
+        assertTrue(f.source.recent.first { it.ready }.items!!.isEmpty())
+        val observed = mutableListOf<String>()
+        val store = PlayReceiptStore(temporary.root, requireNotNull(f.sessions.onlineGrant.value).identity)
+        assertEquals(listOf(play), store.read { observed += it })
+        assertEquals(listOf(play.receipt.eventId), observed)
+    }
+
+    @Test fun transientUnreadableRecordIsRecoveredOnBoundedRestoreRetry() = runTest {
+        val owner = AccountIdentity(origin.value, "account", "Listener", 1)
+        val store = PlayReceiptStore(temporary.root, owner)
+        assertTrue(store.save(play(1)) { it(); true })
+        val path = temporary.root.walk().single { it.extension == "json" }.toPath()
+        val held = path.resolveSibling("held.tmp")
+        Files.move(path, held)
+        Files.createDirectory(path) // Opening it as an ordinary receipt raises IOException.
+        val f = Fixture(this, temporary.root, stale = false)
+        runCurrent()
+        Files.delete(path)
+        Files.move(held, path)
+        advanceTimeBy(2_001)
+        assertEquals(play(1).receipt.eventId, f.source.recent.first { it.ready }.items?.single()?.id)
+    }
+
+    @Test fun observedPendingEventsStayHiddenAfterLostAckClearAndOfflineRestartWithoutSuppressingOtherOrigins() = runTest {
+        val ws = play(1)
+        val rest = play(2).let { it.copy(receipt = it.receipt.copy(eventId = "v3:" + "1".repeat(64), origin = "online")) }
+        val newer = play(3)
+        val rows = listOf(ws, rest, newer)
+        val calls = mutableListOf<OfflinePlayReceipt>()
+        val f = Fixture(this, temporary.root, stale = false, recentRead = { RecentHistorySnapshot(listOf(rest.entry)) },
+            submit = { receipt, _ -> calls += receipt; awaitCancellation() })
+        rows.forEach(f.source::recordLocal)
+        runCurrent()
+        f.network.value = true
+        f.open(); f.update(healthy)
+        val grant = requireNotNull(f.sessions.onlineGrant.value)
+        val store = PlayReceiptStore(temporary.root, grant.identity)
+        val state = f.source.recent.stateIn(backgroundScope, SharingStarted.Eagerly, RecentHistoryView())
+        f.source.watchRecent().use {
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(inserted = listOf(
+                RecentInsertion(0, newer.entry.copy(origin = null)), RecentInsertion(1, ws.entry))))))
+            advanceTimeBy(600)
+            assertEquals(listOf(ws.receipt), calls)
+            val observed = mutableSetOf<String>()
+            assertEquals(rows, store.read { observed += it })
+            assertEquals(setOf(ws.receipt.eventId, rest.receipt.eventId), observed)
+            f.update(PersonalUpdate(change = PersonalChange(recent = RecentChange(removed = listOf(
+                RecentKey(newer.receipt.eventId), RecentKey(ws.receipt.eventId, "offline"))))))
+            assertEquals(listOf(newer.receipt.eventId), state.value.items?.map { it.id })
+            f.sessions.setManualOffline(true)
+            runCurrent()
+        }
+        assertEquals(rows, store.read()) // Only a POST ACK can retire the evidence.
+        val reopened = AccountPersonalSource(temporary.root, grant.identity, f.sessions, backgroundScope,
+            io = StandardTestDispatcher(testScheduler), monotonicMs = { currentTime })
+        runCurrent()
+        val restored = reopened.recent.first { it.ready }.items!!
+        assertEquals(listOf(newer.receipt.eventId), restored.map { it.id })
+        assertEquals("offline", restored.single().origin)
     }
 
     @Test fun uploadsBeyondBothDisplayWindowsAndDefersClockErrorsAndUnmatchedAcksWithoutBlockingOthers() = runTest {

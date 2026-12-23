@@ -65,7 +65,8 @@ internal class AccountPersonalSource(
     val artwork = PlaylistArtworkCache(root, identity, sessions, replica)
     private val receipts = PlayReceiptSync(root, identity, sessions, scope, io, monotonicMs, receiptNetwork,
         submitReceipt, ::historyChanged)
-    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, receipts.overlay, recentRead)
+    private val recentHistory = RecentHistorySource(identity, sessions, replica, scope, io, monotonicMs, receipts.overlay,
+        receipts::observed, recentRead)
     override val recent = recentHistory.view
     override val rules = RulePlaylistClient(sessions, identity)
     val calendarHistory = CalendarHistorySource(identity, sessions, calendar, io = io, monotonicMs = monotonicMs)
@@ -94,6 +95,7 @@ internal class AccountPersonalSource(
             val saved = withContext(io) { file.read() }
             if (!sessions.isCurrent(identity)) return@launch
             persisted.value = saved
+            receipts.observed(saved.recent + saved.recentV1?.items.orEmpty())
             replica.restore(saved)
             while (beforeRestore.isNotEmpty()) beforeRestore.removeFirst().invoke()
             var last = saved
@@ -241,6 +243,7 @@ internal class AccountPersonalSource(
                     }
                     stopAccountTimers()
                     if (wasStopped) retries = 0
+                    receipts.observed(snapshot.recent)
                     recentHistory.historyChanged()
                     calendarHistory.accountRefreshed()
                     if (reconnect) receipts.reconnect()
@@ -256,6 +259,7 @@ internal class AccountPersonalSource(
                             val after = replica.snapshots.value
                             // Even an empty edit means account history changed outside the raw tail.
                             if (change.recent != null) {
+                                receipts.observed(after.recent)
                                 if (before.historyReset != after.historyReset) {
                                     recentHistory.historyChanged()
                                     calendarHistory.clear()
@@ -450,7 +454,12 @@ internal class AccountPersonalSource(
         calendarHistory.historyChanged()
     }
 
-    fun recordLocal(play: QualifiedPlay) = receipts.record(play)
+    fun recordLocal(play: QualifiedPlay) {
+        receipts.record(play)
+        // A live report might already have qualified before the owner detached.
+        val saved = replica.snapshots.value
+        receipts.observed(saved.recent + saved.recentV1?.items.orEmpty())
+    }
 }
 
 private val MAX_LAYOUT_COMMAND_BYTES = 64 * 1024 - """{"type":"personal","command":}""".length

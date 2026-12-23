@@ -25,6 +25,7 @@ internal class RecentHistorySource(
     private val identity: AccountIdentity, private val sessions: SessionRepository,
     replica: AccountPersonalReplica, scope: CoroutineScope, io: CoroutineDispatcher,
     monotonicMs: () -> Long, pending: StateFlow<List<PersonalHistoryEntry>>,
+    private val observed: (List<PersonalHistoryEntry>) -> Unit,
     private val fetch: suspend (OnlineGrant) -> RecentHistorySnapshot? = RecentHistoryClient(sessions, identity)::read,
 ) {
     private val watches = MutableStateFlow(0)
@@ -71,7 +72,10 @@ internal class RecentHistorySource(
                         if (refreshes.value == access.refresh && replica.snapshots.value.historyReset == access.clearGeneration &&
                             watches.value > 0) {
                             failed.value = if (read.value == null) Failure(access.grant, read.temporaryFailure) else null
-                            read.value?.let(replica::receiveRecentHistory)
+                            read.value?.let { snapshot ->
+                                observed(snapshot.items)
+                                replica.receiveRecentHistory(snapshot)
+                            }
                         }
                     }
                 }

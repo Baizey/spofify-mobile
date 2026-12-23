@@ -36,6 +36,10 @@ internal class PlaybackHistory(private val clock: PlaybackClock, private val rec
      * original qualification, not a later sample, and let Go deduplicate by the shared event ID. */
     fun detach(event: String, session: String) {
         if (event != visit) begin(event, session) // Loss can precede the first native sample.
+        markDetached()
+    }
+
+    private fun markDetached() {
         detached = true
         fallback?.let(record)
         fallback = null
@@ -46,11 +50,7 @@ internal class PlaybackHistory(private val clock: PlaybackClock, private val rec
         // A retained private decoder can outlive the socket session. Only an authoritative
         // owner sample may start another session's visit with the same occurrence string.
         if (event != visit || !offline && session != sharedSession) begin(event, session)
-        if (offline) {
-            detached = true
-            fallback?.let(record)
-            fallback = null
-        }
+        if (offline && !detached) markDetached()
         if (credited) return
         val playing = facts.isPlaying && !facts.isBuffering && !facts.ended && facts.error.isEmpty()
         val now = clock.monotonicMs()
@@ -66,9 +66,10 @@ internal class PlaybackHistory(private val clock: PlaybackClock, private val rec
         anchor = if (playing) Anchor(facts.binding, now, position) else null
         if (progress > 30_000) {
             credited = true
+            val occurredAtMs = clock.wallTimeMs()
             val serverId = sharedSession?.let { serverEvent(it, event) }
             val receipt = try {
-                OfflinePlayReceipt(serverId ?: "mobile:$event", row.id, clock.wallTimeMs(), progress, progress,
+                OfflinePlayReceipt(serverId ?: "mobile:$event", row.id, occurredAtMs, progress, progress,
                     if (serverId == null) "offline" else "online")
             } catch (_: IllegalArgumentException) { return } // Never invent evidence for a bad clock or ID.
             val metadata = PersonalTrack("track", row.id, row.name, true, PersonalCoverage(1, 1, 0),

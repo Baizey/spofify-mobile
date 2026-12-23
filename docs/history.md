@@ -28,7 +28,10 @@ the visit detaches; the fallback then uses the original evidence.
 Android stores one atomic record per play in private, non-backed-up storage,
 scoped to server origin and account ID. The queue is independent of the cached
 40-event socket tail, **Recent**'s 100 distinct exact track IDs, and downloads.
-Only the newest pending play per recording needs an overlay. Pre-outbox cache
+Only the newest pending play per recording needs an overlay. Seeing the same
+origin and event ID in a server snapshot, edit or Recent read durably suppresses
+that overlay but keeps the receipt until its ACK. A clear followed by an offline
+restart cannot bring an already-observed event back after a lost ACK. Pre-outbox cache
 rows have no measured evidence: they aren't uploaded, and the next successful
 full Recent read retires them. A failed disk write stays in memory for a later
 save attempt; only durable records are sent.
@@ -99,7 +102,8 @@ authenticated request test:
 ```
 
 Run `bash scripts/test-current-go-offline.sh /path/to/spofify-go` to build the
-pinned synthetic Go fixture and run both paired account tests. The history test
+synthetic Go fixture from the landed server revision
+`c63fbf8278217866ba84c0810e6eb848804010b9` and run both paired account tests. The history test
 uses `--history-recent --history-sync`, a real verified 45-second WAV, a simulated
 decoder clock, offline restart, two clients and a separate account. It checks
 backfill outside the live tail, repeated private plays, a detached receipt,

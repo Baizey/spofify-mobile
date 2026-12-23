@@ -6,12 +6,12 @@ import dev.spofify.mobile.core.auth.SessionRepository
 import dev.spofify.mobile.core.offline.*
 import dev.spofify.mobile.core.personal.PersonalHistoryEntry
 import dev.spofify.mobile.core.personal.PlayReceiptStore
+import dev.spofify.mobile.core.personal.RecentKey
 import dev.spofify.mobile.core.personal.personalRetryDelayMs
 import dev.spofify.mobile.core.playback.QualifiedPlay
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.*
-import java.time.Instant
 import kotlinx.coroutines.flow.*
 
 /** Account looper owns the queue. Recording is local work; only draining belongs to the online grant.
@@ -27,6 +27,12 @@ internal class PlayReceiptSync(
     private val persist = MutableStateFlow(0L)
     private val pending = linkedMapOf<String, OfflinePlayReceipt>()
     private val deferred = mutableSetOf<String>()
+    private var beforeRestore: MutableSet<RecentKey>? = mutableSetOf()
+    private val seen = mutableSetOf<String>()
+    // A confirmed live qualification can be cleared before the decoder loses its socket.
+    // Keep that observation through the clear, without collecting the entire account history.
+    private val recentShared = linkedSetOf<String>()
+    private val markSeen = mutableSetOf<String>()
     private val visible = MutableStateFlow<List<PersonalHistoryEntry>>(emptyList())
     val overlay = visible.asStateFlow()
     private val wake = MutableStateFlow(0L)
@@ -53,7 +59,29 @@ internal class PlayReceiptSync(
         val id = play.receipt.eventId
         if (!sessions.isCurrent(identity) || id in pending || id in staged) return
         staged[id] = play
-        show(listOf(play.entry) + visible.value)
+        if (id in recentShared && play.receipt.origin == "online") observe(RecentKey(id))
+        else show(listOf(play.entry) + visible.value)
+        persist.value++
+    }
+
+    fun observed(rows: List<PersonalHistoryEntry>) {
+        for (row in rows) {
+            val key = RecentKey(row.id, row.origin.orEmpty())
+            if (key.origin.ifEmpty { "online" } == "online" && key.id.startsWith("v3:")) {
+                recentShared.add(key.id)
+                if (recentShared.size > 200) recentShared.remove(recentShared.first())
+            }
+            beforeRestore?.add(key)
+            observe(key)
+        }
+    }
+
+    private fun observe(key: RecentKey) {
+        val receipt = pending[key.id] ?: staged[key.id]?.receipt ?: return
+        // The online namespace is omitted on history rows. A matching track alone proves nothing.
+        if (key.origin.ifEmpty { "online" } != receipt.origin || !seen.add(key.id)) return
+        visible.value = visible.value.filterNot { it.id == key.id }
+        markSeen += key.id
         persist.value++
     }
 
@@ -64,16 +92,28 @@ internal class PlayReceiptSync(
     }
 
     private suspend fun restore() {
-        val plays = disk { store.read() } ?: return
+        val observed = hashSetOf<String>()
+        var plays = emptyList<QualifiedPlay>()
+        disk {
+            var incomplete = false
+            plays = store.read(onUnreadable = { incomplete = true }) { observed += it }
+            // Retry temporary IO failures but keep readable siblings even after exhaustion.
+            if (incomplete) throw IOException("Incomplete receipt read")
+        }
         if (!sessions.isCurrent(identity)) return
         for (play in plays) pending[play.receipt.eventId] = play.receipt
         staged.keys.removeAll(pending.keys)
-        val newest = plays.asReversed().asSequence().distinctBy { it.track.id }.take(100).map { it.entry }
+        seen += observed
+        beforeRestore?.forEach(::observe)
+        beforeRestore = null
+        val newest = plays.asReversed().asSequence().filterNot { it.receipt.eventId in seen }
+            .distinctBy { it.track.id }.take(100).map { it.entry }
         show(visible.value.filterNot { it.id in pending } + newest)
     }
 
     private fun show(rows: List<PersonalHistoryEntry>) {
-        visible.value = rows.sortedByDescending { Instant.parse(it.playedAt) }.distinctBy { it.track.id }.take(100)
+        visible.value = rows.sortedByDescending { (pending[it.id] ?: staged.getValue(it.id).receipt).occurredAtMs }
+            .distinctBy { it.track.id }.take(100)
     }
 
     private suspend fun saveStaged() {
@@ -88,6 +128,10 @@ internal class PlayReceiptSync(
                 pending[id] = play.receipt
                 wake.value++
             } else visible.value = visible.value.filterNot { it.id == id }
+        }
+        for (id in markSeen.toList()) {
+            if (id in pending && disk { store.markObserved(id) { sessions.commitLocalIfCurrent(identity, it) } } == true)
+                markSeen.remove(id)
         }
     }
 
@@ -113,12 +157,21 @@ internal class PlayReceiptSync(
                 continue
             }
             val acknowledged = result == Result.ACK
+            if (acknowledged) sessions.publishIfCurrent(grant) {
+                // Disk cleanup can fail after acceptance. Don't keep displaying an ACKed overlay.
+                visible.value = visible.value.filterNot { it.id == receipt.eventId }
+                historyChanged()
+            }
             val finished = disk { store.finish(receipt, acknowledged) { sessions.publishIfCurrent(grant, it) } }
-            if (finished != true) continue
+            if (finished != true) {
+                if (acknowledged) observe(RecentKey(receipt.eventId, receipt.origin))
+                continue
+            }
             sessions.publishIfCurrent(grant) {
                 pending.remove(receipt.eventId)
-                visible.value = visible.value.filterNot { it.id == receipt.eventId }
-                if (acknowledged) historyChanged()
+                seen.remove(receipt.eventId)
+                markSeen.remove(receipt.eventId)
+                if (!acknowledged) visible.value = visible.value.filterNot { it.id == receipt.eventId }
             }
         }
     }
