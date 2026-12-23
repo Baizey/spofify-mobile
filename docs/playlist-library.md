@@ -13,6 +13,8 @@ The first playlist is nearest the player. Tap the picture or title for the full 
 
 The banner collapses as you scroll away from the player. The song filter stays visible. Tap the compact title to restore the controls in place, or scroll back to the bottom. Clearing the filter restores the previous position. Neither scrolling nor filtering changes playback or queue order.
 
+Tapping a song or choosing **Play now** on its row starts at that exact occurrence in the full playlist, even if the same recording appears earlier. Only songs below it are up next.
+
 The banner uses the same artwork and download state as the overview. Play starts the playlist or pauses/resumes its current occurrence. Shuffle controls the active queue. Song rows show known durations, with the current recording highlighted across all its occurrences. Swipe right or choose **Add to queue** to append the selected entry. **Play next** inserts that occurrence next instead.
 
 ## Organize

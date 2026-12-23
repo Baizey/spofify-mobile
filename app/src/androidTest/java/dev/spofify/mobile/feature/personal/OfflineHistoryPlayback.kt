@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.playback.*
 import dev.spofify.mobile.playback.AppPlayback
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Assert.assertEquals
 
 /** Hosted render fixtures exercise the production local controller without a socket or device audio. */
 internal class OfflineHistoryPlayback(
@@ -42,6 +43,13 @@ internal class OfflineHistoryPlayback(
         }).also { it.setOffline(true) }
     val playback = AppPlayback(channel) { true }
     fun order() = channel.state.value.queue.map { it.id }
+
+    fun assertQueue(expected: List<String>, position: Int) {
+        val state = requireNotNull(playback.presentation.queue)
+        assertEquals(expected, state.queue.map { it.id })
+        assertEquals(position, state.position)
+        assertEquals(expected[position], state.current?.id)
+    }
 
     override fun close() {
         channel.close()

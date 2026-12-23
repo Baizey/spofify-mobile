@@ -45,6 +45,10 @@ never restarts the recording.
   The footer aligns the named output and the **See queue** icon button to
   opposite edges of that target. The icon opens the queue without editing it.
   Local, remote, unselected and offline outputs stay distinct.
+- Selecting a song without shuffle keeps the list in order. With A, B, C, D
+  from top to bottom, selecting C leaves A and B available through Previous.
+  The queue shows C as current and only D under **Up next**. At the end of D,
+  Repeat off stops and Repeat all wraps to A. Repeat one replays C when it ends.
 - Every occurrence of the current recording shares its title highlight. Only
   the current occurrence has the playback marker. Jump, move and remove bind
   to upcoming entry keys, not recording IDs. The queue retains its list anchor

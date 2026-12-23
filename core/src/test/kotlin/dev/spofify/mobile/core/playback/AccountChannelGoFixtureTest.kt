@@ -298,7 +298,11 @@ class AccountChannelGoFixtureTest {
             val playing = owner.await { it.isPlaying && it.current?.entryId == entryId && it.queue.size == total }
             val followed = follower.await { it.isPlaying && it.snapshot?.state?.occurrence == playing.snapshot?.state?.occurrence }
             assertEquals(trackId, playing.current?.id)
-            assertEquals(entryId, playing.queue.first().entryId)
+            assertEquals(1, playing.snapshot!!.state.position)
+            assertEquals(1, followed.snapshot!!.state.position)
+            assertEquals(trackId, playing.queue.first().id)
+            assertNotEquals(entryId, playing.queue.first().entryId)
+            assertEquals(entryId, playing.queue[1].entryId)
             assertEquals(3, playing.queue.count { it.id == trackId })
             assertTrue(playing.queue.all { isPublishedQueueKey(it.key) })
             assertEquals(playing.queue, followed.queue)

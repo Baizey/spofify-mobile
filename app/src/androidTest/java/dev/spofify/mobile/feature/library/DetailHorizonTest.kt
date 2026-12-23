@@ -293,14 +293,15 @@ class DetailHorizonTest {
             more("Song 3").performClick()
             compose.onNodeWithText("Add to playlist").assertIsNotEnabled()
             compose.onNodeWithText("Play now").performClick()
-            compose.runOnIdle { assertEquals(listOf("track-3", "track-4", "track-1"), fixture.order()) }
+            val expected = listOf("track-1", "track-3", "track-4")
+            compose.runOnIdle { fixture.assertQueue(expected, 1) }
             more("Song 1").performClick()
             compose.onNodeWithText("Play next").performClick()
-            compose.runOnIdle { assertEquals(listOf("track-3", "track-1", "track-4", "track-1"), fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(listOf("track-1", "track-3", "track-1", "track-4"), 1) }
             compose.onNodeWithText("Song 3").performClick()
             compose.onNode(hasText("Song 2") and hasText("Not downloaded")).performClick()
             compose.runOnIdle {
-                assertEquals(listOf("track-3", "track-4", "track-1"), fixture.order())
+                fixture.assertQueue(expected, 1)
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.TRACK, "track-2")), destinations)
             }
             val missing = hasText("Not saved on this device.")

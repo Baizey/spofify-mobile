@@ -66,7 +66,7 @@ internal fun DetailScreen(
             playback == null -> onOpen(row)
             !row.hasAudio -> notice("Audio unavailable for this song.")
             !ready -> onOpen(row)
-            // The server selects/rotates the complete album, not a local page or subset.
+            // The server selects the row in the complete album, not a local page or subset.
             else -> activateTrackRow(row.id, true, play = { playback.playTrack(it, context, row) },
                 openDetails = null, notice = notice,
                 connectionLost = { playback.lostConnectionSince(player.onlineReady) })

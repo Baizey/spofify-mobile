@@ -251,10 +251,9 @@ class LocalPlaybackController(
 
     private fun replace(rows: LocalPlaybackRows, context: PlaybackContext?, shuffle: Boolean, selectedAudioChecked: Boolean = false) {
         val allocated = allocate(rows.tracks, context, "low")
-        val order = if (shuffle) allocated.shuffled(random)
-            else allocated.drop(rows.selectedIndex) + allocated.take(rows.selectedIndex)
+        val order = if (shuffle) allocated.shuffled(random) else allocated
         val next = PlaybackQueueState(queue = order, context = context, shuffle = shuffle, repeat = state.value.repeat)
-        start(newVisit(next, 0), audioChecked = selectedAudioChecked)
+        start(newVisit(next, if (shuffle) 0 else rows.selectedIndex), audioChecked = selectedAudioChecked)
     }
 
     private fun enqueue(track: PlaybackTrackReference?, context: PlaybackContext?, next: Boolean): Boolean {

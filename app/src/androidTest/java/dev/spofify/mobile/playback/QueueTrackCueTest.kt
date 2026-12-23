@@ -20,6 +20,36 @@ import org.junit.Test
 class QueueTrackCueTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun middleSelectionShowsOnlyTheSuffixUpNextAndLeavesEarlierTracksReachable() {
+        val ids = listOf("Song A", "Song B", "Song C", "Song D")
+        val fixture = compose.runBeforeContent { OfflineHistoryPlayback(ids.toSet()) }
+        val controller = fixture.playback
+        val loader = ImageLoader.Builder(compose.activity).build()
+        try {
+            compose.runBeforeContent { assertTrue(controller.controller.playOrderedTrack("Song C", ids)) }
+            compose.setContent {
+                SpofifyTheme {
+                    CompositionLocalProvider(LocalCurrentTrackCue provides controller.observe().currentTrackCue) {
+                        QueueSheet(controller, loader, {}, ids.toSet()) {}
+                    }
+                }
+            }
+            compose.runOnIdle { fixture.assertQueue(ids, 2) }
+            compose.onNodeWithText("Song A").assertDoesNotExist()
+            compose.onNodeWithText("Song B").assertDoesNotExist()
+            compose.onNodeWithText("Song C").assertIsDisplayed()
+            compose.onNode(hasText("Song D") and hasClickAction()).assertIsDisplayed().performClick()
+            compose.onNodeWithText("Nothing up next").assertIsDisplayed()
+            compose.runOnIdle { fixture.assertQueue(ids, 3); controller.previous() }
+            compose.runOnIdle { controller.previous() }
+            compose.runOnIdle { fixture.assertQueue(ids, 1) }
+            compose.onNodeWithText("Song B").assertIsDisplayed()
+            compose.onNode(hasText("Song C") and hasClickAction()).assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { fixture.close(); loader.shutdown() }
+        }
+    }
+
     @Test fun upcomingCopiesShareTheHighlightAndKeepTheirOwnQueueActions() {
         val playback = compose.runBeforeContent { OfflineHistoryPlayback(setOf("Repeated song", "Other song")) }
         val controller = playback.playback

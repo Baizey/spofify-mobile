@@ -290,17 +290,24 @@ class HistoryTopLayoutTest {
         }
     }
 
-    @Test fun offlineTopTracksRotateDisplayedRanksAndKeepQueueActionsOnOneTrack() {
+    @Test fun offlineTopTracksPlayTopDownInEveryPeriodAndKeepQueueActionsOnOneTrack() {
         val available = setOf("tracks-1", "tracks-3", "tracks-4")
         val fixture = compose.runBeforeContent { OfflineHistoryPlayback(available) }
         try {
             showTop(short = false, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available))
-            val expected = listOf("tracks-3", "tracks-4", "tracks-1")
+            val expected = listOf("tracks-4", "tracks-3", "tracks-1")
+            for (period in listOf("Month", "Year", "All time")) {
+                if (period == "Year") choosePeriod("January 2026", period)
+                if (period == "All time") choosePeriod("2026", period)
+                compose.onNodeWithText("Synthetic track 3").performClick()
+                compose.runOnIdle { fixture.assertQueue(expected, 1) }
+                choose("More actions for Synthetic track 1", "Play now")
+                compose.runOnIdle { fixture.assertQueue(expected, 2) }
+            }
             compose.onNodeWithText("Synthetic track 3").performClick()
-            compose.runOnIdle { assertEquals(expected, fixture.order()) }
             compose.onNode(hasText("Synthetic track 2") and hasText("Not downloaded")).assertIsDisplayed().performClick()
             compose.runOnIdle {
-                assertEquals(expected, fixture.order())
+                fixture.assertQueue(expected, 1)
                 assertEquals(listOf(MusicDestination.Detail(MusicKind.TRACK, "tracks-2")), destinations)
             }
             compose.onNodeWithContentDescription("More actions for Synthetic track 2").performClick()
@@ -309,11 +316,11 @@ class HistoryTopLayoutTest {
             }
             compose.onNodeWithContentDescription("Dismiss sheet").performClick()
             choose("More actions for Synthetic track 1", "Add to queue")
-            compose.runOnIdle { assertEquals(expected + "tracks-1", fixture.order()) }
-            choose("More actions for Synthetic track 1", "Play next")
-            compose.runOnIdle { assertEquals(listOf("tracks-3", "tracks-1", "tracks-4", "tracks-1", "tracks-1"), fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(expected + "tracks-1", 1) }
+            choose("More actions for Synthetic track 4", "Play next")
+            compose.runOnIdle { fixture.assertQueue(listOf("tracks-4", "tracks-3", "tracks-4", "tracks-1", "tracks-1"), 1) }
             choose("More actions for Synthetic track 3", "Play now")
-            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(expected, 1) }
             saveScreenshot("history-top-ordered-play.png")
         } finally {
             compose.runOnIdle { fixture.close() }

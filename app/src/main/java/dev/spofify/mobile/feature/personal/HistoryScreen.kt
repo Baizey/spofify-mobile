@@ -151,7 +151,9 @@ private fun RankedContent(
     val selected = view.selection
     val player = playback?.observeRows()
     val notice = LocalActionNotice.current
-    val trackIds = remember(result) { result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty().map { it.id } }
+    val trackIds = remember(result) {
+        if (result?.key?.kind == HistoryTopKind.TRACKS) daybookPlaybackIds(result.items) { it.id } else emptyList()
+    }
     var song by remember(personal, selected) { mutableStateOf<MusicItem?>(null) }
     Column(Modifier.fillMaxSize()) {
         when {
@@ -168,7 +170,6 @@ private fun RankedContent(
                 else -> "No plays in this period"
             })
         } else if (result != null) {
-            // The response is already in rank and playback order. Only reverse the visual axis.
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, reverseLayout = true,
                 contentPadding = PaddingValues(bottom = DaybookBottomPadding)) {
                 itemsIndexed(result.items, key = { _, row -> "row:${result.key.kind.wire}:${row.id}" }) { index, row ->
@@ -178,7 +179,7 @@ private fun RankedContent(
             }
         }
     }
-    song?.let { RankedSongActions(personal, it, result, loader, playback, access, navigate) { song = null } }
+    song?.let { RankedSongActions(personal, it, result, trackIds, loader, playback, access, navigate) { song = null } }
 }
 
 @Composable
@@ -359,12 +360,12 @@ private fun DateSheet(selection: TopSelection, currentMonth: HistoryPeriod, loca
 
 @Composable
 internal fun RankedSongActions(
-    personal: LivePersonal?, selection: MusicItem, result: HistoryTopResult?, loader: ImageLoader,
+    personal: LivePersonal?, selection: MusicItem, result: HistoryTopResult?, trackIds: List<String>, loader: ImageLoader,
     playback: AppPlayback?, access: HistoryTrackAccess, navigate: NavigateMusic, onDismiss: () -> Unit,
 ) {
     val rows = result?.takeIf { it.key.kind == HistoryTopKind.TRACKS }?.items.orEmpty()
     val row = rows.firstOrNull { it.id == selection.id }
-    HistorySongActions(personal, selection, row?.item, row?.metadataMissing == true, rows.map { it.id },
+    HistorySongActions(personal, selection, row?.item, row?.metadataMissing == true, trackIds,
         loader, playback, access, navigate, onDismiss)
 }
 
