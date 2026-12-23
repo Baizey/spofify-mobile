@@ -4,7 +4,7 @@ See the shared [Offline Mode v2 specification](offline-mode-v2.md).
 
 ## Account data
 
-Connection admission and top-level `sync` supply the complete account playlist list and the newest 40 server play occurrences. History identity is `(event ID, origin)`, not track ID. Unmatched local plays remain separately durable and are merged into the view. There is no REST refresh path.
+Connection admission and top-level `sync` supply the complete account playlist list and the newest 40 server play occurrences. The tail identifies events by `(event ID, origin)`, not track ID. [History](history.md) refreshes Recent and rankings over REST; every `change.recent` invalidates these reads, even when the tail did not move. Qualified local plays are kept in a separate account outbox until acknowledged.
 
 A watched playlist uses `syncPlaylist`. Continuations use the current token and accepted row count; Go can restart at offset zero with a new token. Android validates the binding, offset, summary, count, ordering and occurrence identities. A scoped `missing` for the active transfer has the local effect of confirmed deletion without disconnecting. A partial, invalid, disconnected, or superseded transfer cannot advance freshness. When a remove delta does not describe exact resulting positions, Android keeps the accepted rows while performing a scoped repair.
 

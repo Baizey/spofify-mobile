@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 internal object OfflineTestData {
     val playlist = OfflineCollectionRef(OfflineCollectionKind.PLAYLIST, "list-one")
     const val hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    val receipt = OfflinePlayReceipt("stable-event", "one", 10_000, 1500, 1000)
+    val receipt = OfflinePlayReceipt("stable-event", "one", 100_000, 31_000, 30_001)
 
     fun page(ref: OfflineCollectionRef = playlist, start: Int = 0, ids: List<String> = listOf("one"),
         total: Int = start + ids.size, next: String? = null, fence: String = "fence-a", revision: Long = 1): String = buildJsonObject {

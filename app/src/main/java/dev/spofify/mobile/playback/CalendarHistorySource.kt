@@ -82,7 +82,7 @@ internal class CalendarHistorySource(
     private val clock: () -> Instant = Instant::now,
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val monotonicMs: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     private data class ClockReading(val instant: Instant, val zone: ZoneId, val wireZone: String?) {
         val currentMonth: HistoryPeriod? get() = runCatching { historyPeriod(instant, zone.id, HistoryUnit.MONTH) }.getOrNull()
@@ -93,6 +93,7 @@ internal class CalendarHistorySource(
         val generation: Long = 0,
         val failed: HistoryTopKey? = null,
         val temporaryFailure: Boolean = false,
+        val refreshAfter: Long? = null,
     )
     private data class Request(val grant: OnlineGrant, val key: HistoryTopKey, val generation: Long)
     private val state = MutableStateFlow(Saved(readClock()))
@@ -126,11 +127,17 @@ internal class CalendarHistorySource(
         return CalendarHistoryView(selected, current, period, result, status, reading.wireZone)
     }
 
-    fun clear() { state.update { it.copy(results = emptyMap(), generation = it.generation + 1, failed = null) } }
+    fun clear() { state.update { Saved(it.clock, generation = it.generation + 1) } }
 
-    /** A fresh account snapshot can restore a failed visible rank without discarding its rows. */
+    /** Every visible bucket, including an artist's tracks, may be affected. Coalesce receipt bursts
+     * while fencing older reads immediately; a mere invalidation never blanks the last good rows. */
+    fun historyChanged() {
+        state.update { it.copy(generation = it.generation + 1, refreshAfter = monotonicMs() + 500L) }
+    }
+
+    /** A reconnect can have missed changes outside the 40-event socket tail. */
     fun accountRefreshed() {
-        state.update { if (it.failed == null || !it.temporaryFailure) it else it.copy(generation = it.generation + 1) }
+        state.update { if (it.failed != null && !it.temporaryFailure) it else it.copy(generation = it.generation + 1) }
     }
 
     /** Also called for Android civil-time broadcasts while resumed. The ticker covers clock rollover. */
@@ -155,6 +162,7 @@ internal class CalendarHistorySource(
         }.distinctUntilChanged().collectLatest { request ->
             if (request == null) return@collectLatest
             sessions.withOnlineGrant(request.grant) {
+                state.value.refreshAfter?.let { delay(it - monotonicMs()) }
                 state.update { if (it.failed == request.key) it.copy(failed = null) else it }
                 val read = recovery.readHistory(request.grant) { withContext(io) { api.top(request.grant, request.key) } }
                 val result = read.value

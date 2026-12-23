@@ -156,12 +156,11 @@ class AccountPersonalReplicaTest {
     }
 
     @Test fun reconnectAndDiskReopenPreserveDistinctRepeatedTrackEventsAndOrigins() {
-        val r = replica()
         val online = PersonalHistoryEntry("same-event", at.toString(), track)
         val fromOtherDevice = online.copy(origin = "offline")
         val local = online.copy(id = "local", origin = "offline")
+        val r = replica(PersonalCacheSnapshot(localPlays = listOf(local)))
         r.receiveSnapshot(PersonalSnapshot(emptyList(), listOf(online)))
-        r.recordLocal(local)
         r.disconnected()
         val file = PersonalCacheFile(root.root, identity)
         file.write(r.snapshots.value)

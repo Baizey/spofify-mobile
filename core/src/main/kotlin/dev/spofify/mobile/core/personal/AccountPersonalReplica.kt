@@ -289,18 +289,11 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     private fun allowsOfflinePlaylist(data: PersonalCacheSnapshot, id: String) =
         id !in data.deletedPlaylists && (!data.listsComplete || data.playlists.any { it.id == id })
 
-    fun recordLocal(entry: PersonalHistoryEntry) {
-        val data = durable.value
-        val event = key(entry)
-        if (data.recent.any { key(it) == event } || data.recentV1?.items?.any { key(it) == event } == true) return
-        publish(data.copy(localPlays = (listOf(entry) + data.localPlays).distinctBy(::key).take(LOCAL_HISTORY_LIMIT)))
-    }
-
-    /** Accept only an authenticated, validated Recent v1 response. Omitted events are not acknowledged. */
+    /** Pre-outbox local rows lack progress evidence. Retain them only until a fresh full read.
+     * Real pending receipts are stored independently and can only be acknowledged by their POST. */
     fun receiveRecentHistory(snapshot: RecentHistorySnapshot) {
         val data = durable.value
-        val acknowledged = snapshot.items.mapTo(hashSetOf(), ::key)
-        val next = data.copy(recentV1 = snapshot, localPlays = data.localPlays.filterNot { key(it) in acknowledged })
+        val next = data.copy(recentV1 = snapshot, localPlays = emptyList())
         if (next != data) publish(next)
     }
 
@@ -474,6 +467,5 @@ class AccountPersonalReplica(private val clock: Clock = Clock.systemUTC(), priva
     companion object {
         const val PLAYLIST_QUOTA = 100
         const val RECENT_LIMIT = 40
-        private const val LOCAL_HISTORY_LIMIT = 10_000
     }
 }

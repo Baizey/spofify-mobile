@@ -48,6 +48,8 @@ internal class OfflineTrackBundle(
     val content: OfflineBundleContent,
 ) : OfflineTrackAdmission
 
+private val sharedEvent = Regex("v3:[0-9a-f]{64}")
+
 /** Construct once at actual qualification; an outbox must persist and retry this exact immutable payload. */
 @Serializable
 data class OfflinePlayReceipt(
@@ -59,8 +61,9 @@ data class OfflinePlayReceipt(
     val origin: String = "offline",
 ) {
     init {
-        require(OfflineValidation.id(eventId, 128) && OfflineValidation.id(trackId) && origin == "offline" &&
-            elapsedMs >= 1000 && progressedMs in 1000..elapsedMs && occurredAtMs >= elapsedMs) {
+        require(OfflineValidation.id(eventId, 128) && OfflineValidation.id(trackId) &&
+            (origin == "offline" && !sharedEvent.matches(eventId) || origin == "online" && sharedEvent.matches(eventId)) &&
+            progressedMs in 30_001..elapsedMs && occurredAtMs >= elapsedMs) {
             "Invalid offline receipt"
         }
     }

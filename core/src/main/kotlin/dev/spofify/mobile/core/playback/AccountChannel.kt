@@ -18,7 +18,7 @@ class AccountChannel(
     private val transport: PlaybackTransport, audio: AudioExecutor, private val scope: CoroutineScope,
     private val clock: PlaybackClock = SystemPlaybackClock, private val current: () -> Boolean = { true },
     private val library: LocalPlaybackLibrary = EmptyPlaybackLibrary,
-    recordPlay: (dev.spofify.mobile.core.personal.PersonalHistoryEntry) -> Unit = {},
+    recordPlay: (QualifiedPlay) -> Unit = {},
     private val canPlaySharedPlaylist: (String) -> Boolean = { true },
     private val canRevalidateManualOccurrence: (String, String?, String) -> Boolean = { _, _, _ -> false },
     private val isStartGrantCurrent: (OnlineGrant?) -> Boolean = { true },
@@ -105,7 +105,12 @@ class AccountChannel(
     private val history = PlaybackHistory(clock, recordPlay)
     private fun sampleHistory(facts: AudioFacts) {
         val q = engine.state.value
-        history.sample(q.current, q.occurrence?.eventId, sessionId.takeIf { isOwner() }, facts, !online || retainedLocal)
+        val event = q.occurrence?.eventId ?: return history.discontinuity()
+        // A shared visit can lose the socket before its first sample. The unchanged
+        // traversal's detached successor can also be adopted by a measured return.
+        val shared = isOwner() || !retainedLocal && event == confirmed.cursor.occurrence ||
+            onReturn == ReturnMode.CONTINUE && localQueue().sameTraversal(confirmed)
+        history.sample(q.current, event, sessionId.takeIf { shared && it.isNotEmpty() }, facts, !online || retainedLocal)
     }
     private val supportsLocalStart = audio.supportsLocalStart
     private val engine = LocalPlaybackController(audio, object : LocalPlaybackLibrary by library {
@@ -478,6 +483,7 @@ class AccountChannel(
     }
 
     private fun detach(replaced: Boolean) {
+        if (isOwner()) engine.state.value.occurrence?.let { history.detach(it.eventId, sessionId) }
         onReturn = when {
             replaced || manual -> ReturnMode.PRIVATE
             !online -> onReturn // A failed dial cannot turn a shared visit into a private one.
