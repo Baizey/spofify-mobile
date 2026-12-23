@@ -52,19 +52,20 @@ internal fun ArtistVista(
     personal: LivePersonal?, onToggleRank: () -> Unit, onPlay: () -> Unit, onMore: () -> Unit, loadState: @Composable () -> Unit,
 ) {
     val artist = requireNotNull(state.item)
+    val trackIds = remember(ranking?.result) { ranking?.result?.items.orEmpty().map { it.id } }
     var song by remember(personal, artist.id, state.rankMode) { mutableStateOf<MusicItem?>(null) }
     CollectionVista(state, loader, playback, onNavigate, onPlay, onMore) { grid, width ->
         ArtistDiscographyGrid(artist.id, state.rows, loader, onOpen, grid, width,
             topTracks = {
                 DetailTopTracks(state.rankMode, onToggleRank)
                 if (state.rankMode == DetailRankMode.PERSONAL && ranking != null) {
-                    ArtistPlays(ranking, access, loader, onNavigate, playback) { song = it }
+                    ArtistPlays(ranking, trackIds, access, loader, onNavigate, playback) { song = it }
                 } else RankStatus(if (access.workOffline) "Rankings unavailable offline" else DETAIL_RANKINGS_UNAVAILABLE)
             },
             loadState = loadState,
         )
     }
-    song?.let { RankedSongActions(personal, it, ranking?.result, loader, playback, access, onNavigate) { song = null } }
+    song?.let { RankedSongActions(personal, it, ranking?.result, trackIds, loader, playback, access, onNavigate) { song = null } }
 }
 
 @Composable
@@ -104,7 +105,7 @@ private fun DetailTopTracks(mode: DetailRankMode, onToggle: () -> Unit) {
 
 @Composable
 private fun ArtistPlays(
-    view: CalendarHistoryView, access: HistoryTrackAccess, loader: ImageLoader,
+    view: CalendarHistoryView, trackIds: List<String>, access: HistoryTrackAccess, loader: ImageLoader,
     onNavigate: NavigateMusic, playback: AppPlayback?, onMore: (MusicItem) -> Unit,
 ) {
     when (view.status) {
@@ -115,12 +116,11 @@ private fun ArtistPlays(
     }
     val result = view.result ?: return
     val player = playback?.observeRows()
-    val ids = remember(result) { result.items.map { it.id } }
     val notice = LocalActionNotice.current
     val largeText = LocalDensity.current.fontScale > 1.3f
     result.items.forEach { row ->
         key(row.id) {
-            RankedMusicRow(row, result, ids, loader, onNavigate, playback, access, player, largeText, notice = notice, onMore = onMore)
+            RankedMusicRow(row, result, trackIds, loader, onNavigate, playback, access, player, largeText, notice = notice, onMore = onMore)
         }
     }
 }

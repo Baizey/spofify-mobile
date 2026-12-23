@@ -7,10 +7,11 @@ Recent continues to use `GET /api/me/history/v1/recent`. Ranked history uses onl
 fields are unchanged from the former `/api/me/history/v2/top`. The server
 removes that route and `/api/me/history/v1/preferences`, and rejects ranked
 requests without `timeZone`. Android has no fallback. Update the server and
-clients together. The Android presentation does not change the requests or
-ordered Play contract.
+clients together.
 
-Artist detail requests the same all-time tracks ranking with an exact `artistId`. Your plays displays the five highest-ranked recordings for that artist.
+Artist detail requests the same all-time tracks ranking with an exact `artistId`.
+**Your plays** shows up to five recordings with rank 1 at the top. Playback
+follows that order.
 
 ## Daybook
 
@@ -32,11 +33,12 @@ bundled playlist banners, not album metadata or a network request.
   without metadata. The header uses `totalPlays`, not a sum of the returned
   rows. Changing the period, kind or time zone starts a new ranking at rank 1.
   The calendar cannot select a future month or year.
-- Reverse layout changes only where rows appear. The entire returned window
-  (up to 100 rows) is scrollable. Play now still starts at the selected track
-  and wraps in source order. **Add to queue** and **Play next** act on one
-  recording. Offline playback requires a verified download. A missing cached
-  ranking is different from a period with no plays.
+- Tapping a song or choosing **Play now** uses the entire returned window
+  (up to 100 rows) in visual top-to-bottom order: oldest to newest in Recent,
+  or toward rank 1 in every Top period. The selected song is current; only
+  playable rows below it are up next. **Add to queue** and **Play next** act
+  on one recording. Offline playback requires a verified download. A missing
+  cached ranking is different from a period with no plays.
 - Recent, ranked tracks and an artist’s **Your plays** use the same song sheet.
   **More** includes known artist and album links and **Add to playlist** for
   eligible recordings. Only editable manual playlists are destinations; the

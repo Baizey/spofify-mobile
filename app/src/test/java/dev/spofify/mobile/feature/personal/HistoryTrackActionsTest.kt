@@ -11,6 +11,12 @@ class HistoryTrackActionsTest {
     private val online = PlayerPresentation(PlaybackView(connection = PlaybackConnectionState.READY)).forRows()
     private val local = PlayerPresentation(PlaybackView(offline = true, localOutput = true)).forRows()
 
+    @Test fun daybookReversesTheFullWindowIncludingUnavailableTracksWithoutReorderingRows() {
+        val rows = listOf("D" to true, "C" to true, "missing" to false, "B" to true, "A" to true)
+        assertEquals(listOf("A", "B", "missing", "C", "D"), daybookPlaybackIds(rows) { it.first })
+        assertEquals("D", rows.first().first)
+    }
+
     @Test fun explicitOfflineRequiresVerifiedInventoryAndNeverUsesTheOnlinePlayer() {
         val unknown = HistoryTrackAccess(workOffline = true)
         assertFalse(unknown.canPlay("track", hasAudio = true, local))

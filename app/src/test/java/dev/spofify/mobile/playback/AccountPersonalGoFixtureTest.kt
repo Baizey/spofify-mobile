@@ -86,9 +86,16 @@ class AccountPersonalGoFixtureTest {
             assertEquals(confirmed, broadcast.layout)
             assertTrue(broadcast.playlistPlayedAt.isEmpty())
             assertTrue(channel.playTrack(reference, context))
-            channel.state.first { it.localOutput && it.isPlaying && it.current?.let { row ->
+            val playing = channel.state.first { it.localOutput && it.isPlaying && it.current?.let { row ->
                 row.entryId == reference.entryId && isPublishedQueueKey(row.key)
             } == true }
+            val entries = source.replica.snapshots.value.details.getValue(context.id).rows.map { it.id }
+            assertEquals(entries, playing.queue.map { it.entryId })
+            assertTrue(playing.queue.all { isPublishedQueueKey(it.key) })
+            assertEquals(1, playing.snapshot!!.state.position)
+            val followed = socket.state.first { it.current?.key == playing.current?.key }
+            assertEquals(playing.queue, followed.queue)
+            assertEquals(1, followed.snapshot!!.state.position)
             val played = source.replica.view.first { context.id in it.playlistPlayedAt }.playlistPlayedAt
             assertEquals(setOf(context.id), played.keys)
             assertTrue(played.getValue(context.id) > 1_000_000_000_000L)
@@ -550,6 +557,9 @@ class AccountPersonalGoFixtureTest {
                     assertTrue(runCatching { sessions.audio(identity, displayOnly, 0, 4) }.exceptionOrNull() is CancellationException)
                     withContext(looper) { assertTrue(local.playTrack(reference, context)) }
                     assertEquals(chosen.id, offlineStart.await())
+                    val playing = local.state.first { it.current?.entryId == chosen.id }
+                    assertEquals(completeRows.map { it.id }, playing.queue.map { it.entryId })
+                    assertEquals(1, playing.snapshot!!.state.position)
                     withContext(looper) { local.close() }
                 }
                 verified = true

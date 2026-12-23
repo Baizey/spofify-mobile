@@ -33,14 +33,14 @@ class AccountPlayStartTest {
         assertEquals(1, f.audio.starts.size)
         assertTrue(f.reports.isEmpty())
 
-        f.echo(f.command, listOf(selected, duplicate, tail))
-        assertEquals(listOf("selected", "other", "tail"), f.view.queue.map { it.entryId })
-        assertEquals(listOf("selected", "other"), f.audio.starts.map { it.row.entryId })
+        f.echo(f.command, listOf(duplicate, selected, tail), selected)
+        assertEquals(listOf("other", "selected", "tail"), f.view.queue.map { it.entryId })
+        assertEquals(listOf("selected", "tail"), f.audio.starts.map { it.row.entryId })
         assertEquals(1, f.reports.count { "advance" in it })
         val from = f.reports.first { "advance" in it }.getValue("advance").jsonObject
         assertEquals("go-visit", from.string("fromOccurrence"))
         assertEquals(11L, from.long("fromKey"))
-        assertEquals(12L, from.long("toKey"))
+        assertEquals(tail.key, from.long("toKey"))
     }
 
     @Test fun ownerVerifiedHintStartsWithoutLocalIndexAndAdoptsAnInFlightNativeOperation() = runTest {
@@ -57,7 +57,9 @@ class AccountPlayStartTest {
         assertTrue(f.reports.isEmpty())
         assertEquals(0, f.audio.arms)
         f.audio.latest = f.audio.latest.copy(elapsed = 0.75)
-        f.echo(cmd, listOf(selected, duplicate, tail))
+        f.echo(cmd, listOf(duplicate, selected, tail), selected)
+        assertEquals(1, f.view.snapshot!!.state.position)
+        assertEquals(selected, f.view.current)
         assertEquals(1, f.audio.starts.size)
         assertEquals(0, f.audio.pauses)
         assertEquals("go-visit", f.channel.confirmedAudioEvent(trial.binding))
@@ -81,7 +83,7 @@ class AccountPlayStartTest {
         assertNull(f.view.localRecording)
         assertNull(f.channel.liveLocalDurationFor(recording))
 
-        f.echo(f.command, listOf(selected, duplicate, tail))
+        f.echo(f.command, listOf(duplicate, selected, tail), selected)
         assertEquals(1, f.audio.starts.size)
         assertNotEquals("go-visit", trial.binding.eventId)
         assertEquals(recording, f.view.localRecording)
@@ -278,9 +280,11 @@ class AccountPlayStartTest {
                 "context" to encode(playlist))))
         fun hint(id: String) = receive(fields("type" to "playStart", "generation" to 1L, "revision" to 1L,
             "commandId" to id, "trackId" to "song"))
-        fun echo(command: AccountCommand, rows: List<PlaybackTrack>) = receive(fields("type" to "state", "generation" to 1L,
-            "revision" to 2L, "command" to encode(command), "delta" to encode(AccountDelta(
-                AccountQueueEdit("replace", rows), AccountCursor(rows.first().key, "go-visit", 0, true), shuffle = false))))
+        fun echo(command: AccountCommand, rows: List<PlaybackTrack>, current: PlaybackTrack = rows.first()) =
+            receive(fields("type" to "state", "generation" to 1L, "revision" to 2L, "command" to encode(command),
+                "delta" to encode(AccountDelta(AccountQueueEdit("replace", rows,
+                    collectionFirst = if (current.playbackContext == null) 0 else rows.first().key),
+                    AccountCursor(current.key, "go-visit", 0, true), shuffle = false))))
         fun receive(frame: JsonObject) { check(socket.frames.trySend(frame.toString()).isSuccess); test.runCurrent() }
         inline fun <reified T> encode(value: T) = playbackJson.encodeToJsonElement(value)
     }
@@ -334,8 +338,8 @@ class AccountPlayStartTest {
         val playlist = PlaybackContext("playlist", "manual", "Playlist")
         val bare = PlaybackTrack("song", "Song", emptyList(), "", "", 42.0, 11, 11, "low")
         val selected = bare.copy(entryId = "selected", playbackContext = playlist)
-        val duplicate = selected.copy(key = 12, entryId = "other")
-        val tail = selected.copy(id = "tail", key = 13, entryId = "tail")
+        val duplicate = selected.copy(key = 10, order = 10, entryId = "other")
+        val tail = selected.copy(id = "tail", key = 13, order = 13, entryId = "tail")
         val outgoing = AccountState(listOf(bare.copy(id = "outgoing", key = 1), tail),
             AccountCursor(1, "outgoing-visit", 0, true), "off", false)
     }

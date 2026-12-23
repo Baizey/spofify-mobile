@@ -4,6 +4,7 @@ import dev.spofify.mobile.core.auth.*
 import dev.spofify.mobile.core.http.OkHttpAuthApiFactory
 import dev.spofify.mobile.core.personal.PersonalTrack
 import dev.spofify.mobile.core.playback.*
+import dev.spofify.mobile.feature.personal.daybookPlaybackIds
 import dev.spofify.mobile.feature.personal.playHistoryTrack
 import java.io.File
 import java.net.URI
@@ -29,11 +30,11 @@ class HistoryRowPlayGoFixtureTest {
         fixture("SPOFIFY_GO_HISTORY_ROW_PLAY_FIXTURE", "--history-row-play") { ready ->
             val scenario = ready.obj("historyRowPlay")
             val expected = scenario.ids("expectedTrackIds")
-            val queue = scenario.ids("expectedQueueTrackIds")
+            val queue = scenario.ids("expectedQueueTrackIds").reversed()
             val selected = scenario.text("selectedTrackId")
             val unavailable = scenario.text("unavailableTrackId")
-            assertEquals(listOf(queue[2], unavailable, selected, queue[1]), expected)
-            assertEquals(selected, queue.first())
+            assertEquals(listOf(queue.last(), unavailable, selected, queue.first()), expected)
+            assertEquals(selected, queue[1])
             assertEquals("/api/me/history/v1/recent", scenario.text("path"))
 
             val owner = phone(ready, "same-device")
@@ -43,11 +44,13 @@ class HistoryRowPlayGoFixtureTest {
             assertEquals(owner.channel.state.value.sessionId, controller.channel.state.value.sessionId)
             assertTrue(listOf(owner, controller, outside).all { it.trace.incoming.first()["orderedTrackPlay"] == JsonPrimitive(true) })
             val history = history(ready, controller, expected)
+            val visibleOrder = daybookPlaybackIds(history) { it.id }
+            assertEquals(expected.reversed(), visibleOrder)
             val otherIds = scenario.ids("otherExpectedTrackIds")
             history(ready.obj("otherAccount"), outside, otherIds)
             assertFalse(history.single { it.id == unavailable }.hasAudio)
 
-            playHistoryTrack(history.single { it.id == selected }, expected, AppPlayback(controller.channel) { true },
+            playHistoryTrack(history.single { it.id == selected }, visibleOrder, AppPlayback(controller.channel) { true },
                 openDetails = { fail("Playable History row opened details") }, notice = { assertNull(it) })
             val play = controller.trace.command("play")
             val input = play.obj("action").obj("selection")
@@ -56,7 +59,7 @@ class HistoryRowPlayGoFixtureTest {
                 put("track", buildJsonObject { put("id", selected) })
             }
             assertEquals(compatible, JsonObject(input - "orderedTrackIds"))
-            assertEquals(expected, input.ids("orderedTrackIds"))
+            assertEquals(visibleOrder, input.ids("orderedTrackIds"))
             for (reader in listOf(owner, controller)) {
                 val state = reader.trace.awaitIncoming("ordered Play echo", "state") { it["command"]?.jsonObject?.text("id") == play.text("id") }
                 val echo = state.obj("command")
@@ -65,8 +68,9 @@ class HistoryRowPlayGoFixtureTest {
                 val edit = state.obj("delta").obj("queue")
                 assertEquals("replace", edit.text("kind"))
                 assertEquals(0L, edit["collectionFirst"]?.jsonPrimitive?.long ?: 0L)
-                reader.await("selected track playing in rotated queue") {
-                    it.isPlaying && it.current?.id == selected && it.queue.map(PlaybackTrack::id) == queue
+                reader.await("selected track playing in place") {
+                    it.isPlaying && it.current?.id == selected && it.snapshot?.state?.position == 1 &&
+                        it.queue.map(PlaybackTrack::id) == queue
                 }
             }
             assertEquals("applied", controller.trace.terminal(play).text("status"))
@@ -77,7 +81,7 @@ class HistoryRowPlayGoFixtureTest {
             assertTrue(initial.queue.all { isPublishedQueueKey(it.key) && it.playbackContext == null &&
                 it.entryId == null && it.targetId == null && it.occurrenceId == null })
 
-            assertTrue(controller.channel.playOrderedTrack(unavailable, expected))
+            assertTrue(controller.channel.playOrderedTrack(unavailable, visibleOrder))
             val rejected = controller.trace.terminal(controller.trace.command("play"))
             assertEquals("failed", rejected.text("status"))
             controller.await("unavailable selection leaves queue unchanged") { it.current?.key == initial.current?.key && it.queue == initial.queue }
@@ -92,34 +96,51 @@ class HistoryRowPlayGoFixtureTest {
                 val next = controller.trace.command("next")
                 owner.trace.awaitIncoming("owner Next held at gate", "execute") { it.obj("command").text("id") == next.text("id") }
                 owner.audio.finish()
-                // The blocked owner stream cannot publish C's audio until it reads the new visit.
+                // The blocked owner stream cannot publish the successor’s audio until it reads the new visit.
                 val advancedFrame = controller.trace.awaitIncoming("authoritative advance while Next is held", "state") {
                     val cursor = it.obj("delta")["cursor"]?.jsonObject ?: return@awaitIncoming false
-                    cursor["key"]?.jsonPrimitive?.longOrNull == initial.queue[1].key &&
+                    cursor["key"]?.jsonPrimitive?.longOrNull == initial.queue.last().key &&
                         cursor["occurrence"]?.jsonPrimitive?.contentOrNull?.let { occurrence -> occurrence != visit } == true
                 }
                 val authoritativeVisit = advancedFrame.obj("delta").obj("cursor").text("occurrence")
                 val advancedRevision = advancedFrame.getValue("revision").jsonPrimitive.long
                 controller.await("controller reflects authoritative new visit") {
-                    it.current?.id == queue[1] && it.snapshot?.state?.occurrence?.eventId == authoritativeVisit &&
+                    it.current?.id == queue.last() && it.snapshot?.state?.occurrence?.eventId == authoritativeVisit &&
                         (it.snapshot?.stateVersion ?: -1L) >= advancedRevision
                 }
                 gate.complete(Unit)
-                controller.await("advanced track playing after gate release") { it.isPlaying && it.current?.id == queue[1] }
+                controller.await("advanced track playing after gate release") { it.isPlaying && it.current?.id == queue.last() }
                 assertEquals("stale", controller.trace.terminal(next).text("status"))
-                assertEquals(listOf(selected, queue[1]), owner.audio.starts)
+                assertEquals(listOf(selected, queue.last()), owner.audio.starts)
                 assertEquals(authoritativeVisit, controller.channel.state.value.snapshot?.state?.occurrence?.eventId)
             } finally { gate.complete(Unit) }
 
             assertTrue(outside.channel.state.value.queue.isEmpty())
             assertTrue(outside.channel.playOrderedTrack(otherIds.last(), otherIds))
-            outside.await("other account playing its own ordered queue") { it.isPlaying && it.queue.map(PlaybackTrack::id) == otherIds.reversed() }
+            outside.await("other account playing its own ordered queue") {
+                it.isPlaying && it.queue.map(PlaybackTrack::id) == otherIds && it.current?.id == otherIds.last()
+            }
             assertEquals(queue, controller.channel.state.value.queue.map(PlaybackTrack::id))
-            assertEquals(queue[1], controller.channel.state.value.current?.id)
+            assertEquals(queue.last(), controller.channel.state.value.current?.id)
             assertTrue(controller.channel.selectDevice("initiator"))
-            controller.await("initiator owns playback after transfer") { it.localOutput && it.isPlaying && it.current?.id == queue[1] }
+            controller.await("initiator owns playback after transfer") { it.localOutput && it.isPlaying && it.current?.id == queue.last() }
             owner.await("old owner releases playback after transfer") { !it.localOutput && it.snapshot?.selectedDeviceId == "initiator" }
-            assertEquals(listOf(queue[1]), controller.audio.starts)
+            assertEquals(listOf(queue.last()), controller.audio.starts)
+
+            // The new owner must stop at the tail. Only Repeat All may return to the first row.
+            controller.audio.finish()
+            owner.await("tail stopped with repeat off") {
+                it.current?.id == queue.last() && it.snapshot?.state?.desiredPlaying == false
+            }
+            assertEquals(listOf(queue.last()), controller.audio.starts)
+            assertTrue(controller.channel.setRepeat("all"))
+            owner.await("repeat all confirmed") { it.snapshot?.state?.repeat == "all" }
+            assertTrue(controller.channel.resume())
+            controller.await("tail resumed") { it.isPlaying && it.current?.id == queue.last() }
+            controller.audio.finish()
+            owner.await("repeat all wrapped to the first row") {
+                it.isPlaying && it.current?.id == queue.first() && it.queue.map(PlaybackTrack::id) == queue
+            }
         }
     }
 
@@ -152,7 +173,9 @@ class HistoryRowPlayGoFixtureTest {
         val root = Files.createDirectory(folder.root.toPath().resolve("go"),
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath()
         val errors = File(folder.root, "go-stderr")
-        val process = ProcessBuilder(binary!!, mode, "--root", root.toString(), "--listen", "127.0.0.1:0").redirectError(errors).start()
+        val port = (System.getenv("SPOFIFY_GO_FIXTURE_PORT") ?: "0").toInt().also { require(it in 0..65535) }
+        val process = ProcessBuilder(binary!!, mode, "--root", root.toString(), "--listen", "127.0.0.1:$port")
+            .redirectError(errors).start()
         var verified = false
         try {
             val ready = process.inputStream.bufferedReader().use { reader ->

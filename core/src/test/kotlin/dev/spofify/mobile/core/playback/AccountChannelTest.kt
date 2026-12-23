@@ -456,31 +456,36 @@ class AccountChannelTest {
         controller.connect(); controller.snapshot(owner = "remote-output", connection = "controller", orderedTrackPlay = JsonPrimitive(true))
         assertTrue(controller.channel.next())
         val lateNext = controller.socket.commands().last()
-        assertTrue(controller.channel.playOrderedTrack("B", listOf("A", "B", "C")))
+        val ids = listOf("A", "B", "C", "D")
+        assertTrue(controller.channel.playOrderedTrack("C", ids))
         val submitted = controller.socket.commands().last()
         assertEquals(AccountBasis("room", 1, 1, "first", 1), submitted.basis)
-        assertEquals("B", controller.view.current?.id)
+        assertEquals("C", controller.view.current?.id)
         assertFalse(controller.channel.next()) // The speculative visit cannot address the outgoing row.
 
         // The server echoed the exact track choice and ID, not its inbound-only ordered input.
         val echo = submitted.copy(action = fields("type" to "play", "selection" to
-            fields("kind" to "track", "track" to fields("id" to "B"))))
-        val playable = listOf(rows.first().copy(id = "B", key = 21), rows.last().copy(id = "A", key = 22))
-        val replacement = AccountDelta(AccountQueueEdit("replace", playable), AccountCursor(21, "B-visit", 0, true))
+            fields("kind" to "track", "track" to fields("id" to "C"))))
+        val playable = ids.mapIndexed { i, id -> rows.first().copy(id = id, key = 19L + i, order = 1L + i) }
+        val replacement = AccountDelta(AccountQueueEdit("replace", playable), AccountCursor(21, "C-visit", 0, true))
         for (reader in listOf(owner, controller)) {
             reader.delta(2, replacement, echo)
-            assertEquals(listOf("B", "A"), reader.view.queue.map { it.id })
+            assertEquals(ids, reader.view.queue.map { it.id })
+            assertEquals(2, reader.view.snapshot!!.state.position)
             assertEquals(21L, reader.view.current?.key)
+            assertEquals("B", reader.view.previousTarget()?.id)
+            assertEquals("D", reader.view.nextTarget?.id)
             assertNull(reader.view.snapshot?.state?.context)
             assertTrue(reader.socket.open)
         }
         owner.execute(lateNext, revision = 2)
-        assertEquals(listOf("duplicate", "B"), owner.audio.starts.map { it.trackId })
+        assertEquals(listOf("duplicate", "C"), owner.audio.starts.map { it.trackId })
         assertTrue(controller.audio.starts.isEmpty())
         assertEquals("stale", owner.socket.report().getValue("settlements").jsonArray.single().jsonObject.string("status"))
-        assertEquals("B", owner.view.current?.id)
+        assertEquals("C", owner.view.current?.id)
         assertTrue(controller.channel.next())
-        assertEquals(AccountBasis("room", 1, 2, "B-visit", 21, 22), controller.socket.commands().last().basis)
+        assertEquals(AccountBasis("room", 1, 2, "C-visit", 21, 22), controller.socket.commands().last().basis)
+        assertEquals("D", controller.view.current?.id)
     }
 
     @Test fun rejectedOrderedPlayRestoresTheUnchangedConfirmedQueue() = runTest {
@@ -494,7 +499,7 @@ class AccountChannelTest {
         assertEquals(listOf("duplicate"), f.audio.starts.map { it.trackId })
     }
 
-    @Test fun manualOfflineOrderedPlayUsesPlaylistRotationAndKeepsQueueWhenSelectedIsMissing() = runTest {
+    @Test fun manualOfflineOrderedPlayKeepsPlaylistOrderAndKeepsQueueWhenSelectedIsMissing() = runTest {
         val ids = listOf("A", "B", "C")
         val indexed = ids.toMutableSet()
         val available = indexed.toMutableSet()
@@ -515,18 +520,22 @@ class AccountChannelTest {
         assertTrue(f.channel.setShuffle(true))
         assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
         fun order() = f.view.queue.map { it.id }
-        assertEquals(listOf("B", "C", "A"), order())
+        assertEquals(ids, order())
         assertEquals(playlistOrder, order())
+        assertEquals(1, f.view.snapshot!!.state.position)
+        assertEquals("B", f.view.current?.id)
         assertFalse(f.view.snapshot!!.state.shuffle)
         assertEquals("all", f.view.snapshot!!.state.repeat)
         assertTrue(f.view.queue.all { it.playbackContext == null })
         available.remove("C") // Indexed, but the file is absent before admission.
         assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
-        assertEquals(listOf("B", "A"), order())
+        assertEquals(listOf("A", "B"), order())
+        assertEquals("A", f.view.nextTarget?.id) // Repeat all wraps from the last playable row.
         available.add("C")
         indexed.remove("C")
         assertTrue(f.channel.playOrderedTrack("B", ids)); runCurrent()
-        assertEquals(listOf("B", "A"), order())
+        assertEquals(listOf("A", "B"), order())
+        assertEquals("B", f.view.current?.id)
         val prior = f.view.snapshot?.state
         val starts = f.audio.starts.toList()
         assertFalse(f.channel.playOrderedTrack("C", ids))
@@ -590,12 +599,13 @@ class AccountChannelTest {
         assertEquals(listOf("old"), f.view.queue.map { it.id })
         assertTrue(f.channel.setRepeat("all")) // A later repeat change follows the replacement.
         scanNeighbor.complete(Unit); runCurrent()
-        assertEquals(listOf("B", "C", "A"), f.view.queue.map { it.id })
+        assertEquals(listOf("A", "B", "C"), f.view.queue.map { it.id })
+        assertEquals(1, f.view.snapshot!!.state.position)
         assertEquals("all", f.view.snapshot?.state?.repeat)
         assertTrue(f.channel.queueTrack(PlaybackTrackReference("append")))
         assertTrue(f.channel.queueTrack(PlaybackTrackReference("next"), next = true))
         runCurrent()
-        assertEquals(listOf("B", "next", "C", "A", "append"), f.view.queue.map { it.id })
+        assertEquals(listOf("A", "B", "next", "C", "append"), f.view.queue.map { it.id })
         assertEquals(0, f.opens)
     }
 
@@ -1582,7 +1592,11 @@ class AccountChannelTest {
         assertEquals(listOf("b", "c", "a"), f.view.queue.map { it.entryId })
         f.result(f.socket.commands().last(), "unavailable", 1)
         assertTrue(f.channel.playTrack(PlaybackTrackReference(a.id, entryId = a.entryId), latestPlaylist))
-        assertEquals(listOf("a", "b", "c"), f.view.queue.map { it.entryId })
+        assertEquals(listOf("b", "c", "a"), f.view.queue.map { it.entryId })
+        assertEquals(2, f.view.snapshot!!.state.position)
+        assertEquals("a", f.view.current?.entryId)
+        assertEquals("c", f.view.previousTarget()?.entryId)
+        assertNull(f.view.nextTarget)
         assertEquals(emptyList<String?>(), cacheReads)
 
         assertTrue(f.channel.playCollection(other))

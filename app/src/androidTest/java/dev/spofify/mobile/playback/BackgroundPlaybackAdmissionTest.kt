@@ -245,6 +245,10 @@ class BackgroundPlaybackAdmissionTest {
                 }
                 main {
                     val player = requireNotNull(app.playback.current?.audio?.player)
+                    val state = requireNotNull(app.playback.current?.view?.snapshot?.state)
+                    assertEquals(listOf("first", "second"), state.queue.map { it.entryId })
+                    assertEquals(1, state.position)
+                    assertEquals("second", state.current?.entryId)
                     assertEquals("same Media3 installation", source, player.currentMediaItem?.localConfiguration?.customCacheKey)
                     assertTrue("no audible restart or seek", player.isPlaying && player.currentPosition >= position)
                 }
@@ -420,11 +424,11 @@ class BackgroundPlaybackAdmissionTest {
         private val playlist = PlaybackContext("playlist", "fixture-playlist", "Fixture")
         val PLAYLIST_CONTEXT = Json.encodeToString(PlaybackContext.serializer(), playlist)
         private val selected = PlaybackTrack(TRACK, "Canonical second occurrence", emptyList(), "Fixture", "fixture",
-            20.0, 1, 2, "low", entryId = "second", playbackContext = playlist)
-        private val playlistRows = listOf(selected, selected.copy(name = "Canonical first occurrence", key = 2, order = 1,
-            entryId = "first")).joinToString(",") { Json.encodeToString(PlaybackTrack.serializer(), it) }
-        val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":2,"rows":[$playlistRows]},
-            "cursor":{"key":1,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
+            20.0, 2, 2, "low", entryId = "second", playbackContext = playlist)
+        private val playlistRows = listOf(selected.copy(name = "Canonical first occurrence", key = 1, order = 1,
+            entryId = "first"), selected).joinToString(",") { Json.encodeToString(PlaybackTrack.serializer(), it) }
+        val PLAYLIST_DELTA = """{"queue":{"kind":"replace","collectionFirst":1,"rows":[$playlistRows]},
+            "cursor":{"key":2,"occurrence":"test-visit","positionMs":0,"desiredPlaying":true}}"""
 
         fun syntheticWav(): ByteArray {
             val rate = 16_000

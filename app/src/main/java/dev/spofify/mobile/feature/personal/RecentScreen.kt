@@ -86,7 +86,7 @@ internal fun RecentContent(
     val player = playback?.observeRows()
     var menu by remember(api) { mutableStateOf<PersonalHistoryEntry?>(null) }
     val notice = LocalActionNotice.current
-    val trackIds = remember(state.items) { state.items.orEmpty().map { it.track.id } }
+    val trackIds = remember(rows) { daybookPlaybackIds(rows) { it.entry.track.id } }
     val play: (PersonalHistoryEntry) -> Unit = { entry ->
         playHistoryTrack(entry.track, trackIds, playback,
             openDetails = if (entry.metadataMissing) null else ({ onNavigate(MusicDestination.Detail(MusicKind.TRACK, entry.track.id)) }),

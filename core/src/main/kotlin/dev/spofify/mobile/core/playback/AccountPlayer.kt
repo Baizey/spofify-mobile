@@ -117,7 +117,8 @@ internal fun Long.seconds() = this / 1_000.0
 internal class AccountProjection(private val library: LocalPlaybackLibrary) {
     private var complete = emptyList<PlaybackTrack>()
     internal data class Pending(val command: AccountCommand, val rows: List<PlaybackTrack>?, var reflected: Boolean = false,
-        var accepted: Boolean = false, var terminalAt: Long? = null, val previousPositionMs: Long? = null)
+        var accepted: Boolean = false, var terminalAt: Long? = null, val previousPositionMs: Long? = null,
+        val selectedIndex: Int = 0)
     private var nextKey = FIRST_PREVIEW_KEY
 
     fun resetCollections() { complete = emptyList() }
@@ -147,20 +148,19 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
         val index = if (ref == null) 0 else candidates.indexOfFirst {
             ref.matches(it) && (resolved != null || ctx == null || sameContext(it.playbackContext, ctx))
         }
-        val selected = when {
+        val (selected, selectedIndex) = when {
             index < 0 && ref != null -> {
                 val song = preview?.takeIf { it.id == ref.id } ?: PlaybackTrack(ref.id, "", emptyList(), "", "", 0.0, 0, 0, "")
-                listOf(song.copy(entryId = ref.entryId, targetId = ref.targetId, occurrenceId = ref.occurrenceId, playbackContext = ctx))
+                listOf(song.copy(entryId = ref.entryId, targetId = ref.targetId, occurrenceId = ref.occurrenceId, playbackContext = ctx)) to 0
             }
-            ref == null -> candidates
-            a.kind == "add" || ctx == null || full == null && resolved == null -> listOf(candidates[index])
-            a["shuffle"]?.jsonPrimitive?.booleanOrNull == true -> candidates
-            else -> candidates.drop(index) + candidates.take(index)
+            ref == null -> candidates to 0
+            a.kind == "add" || ctx == null || full == null && resolved == null -> listOf(candidates[index]) to 0
+            else -> candidates to index
         }
         val rows = selected.map { it.copy(key = nextKey++, intent = if (a.kind == "add") a.string("placement") else "low",
             playbackContext = if (ctx == null) null else it.playbackContext ?: ctx, entryId = it.entryId.takeIf { ctx != null },
             targetId = it.targetId.takeIf { ctx != null }, occurrenceId = it.occurrenceId.takeIf { ctx != null }) }
-        return Pending(command, rows)
+        return Pending(command, rows, selectedIndex = selectedIndex)
     }
 
     fun project(confirmed: AccountState, pending: Collection<Pending>): AccountState =
@@ -221,7 +221,8 @@ internal class AccountProjection(private val library: LocalPlaybackLibrary) {
                 } else {
                     val enabled = a["shuffle"]?.jsonPrimitive?.booleanOrNull == true
                     val traversal = if (enabled) shuffle(rows) else rows
-                    s.copy(queue = traversal, cursor = AccountCursor(traversal.first().key, p.command.id, 0, true), shuffle = enabled)
+                    val current = traversal[if (enabled) 0 else p.selectedIndex]
+                    s.copy(queue = traversal, cursor = AccountCursor(current.key, p.command.id, 0, true), shuffle = enabled)
                 }
             }
             else -> s

@@ -152,7 +152,7 @@ class RecentLayoutTest {
             compose.onNodeWithText("Play next").assertIsNotEnabled()
             compose.runOnIdle { history.value = history.value.copy(items = rows.reversed()) }
             compose.onNodeWithText("Play now").assertIsEnabled().performClick()
-            compose.runOnIdle { assertEquals(listOf("track-2", "track-1", "track-3"), fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(listOf("track-1", "track-2", "track-3"), 1) }
         } finally { compose.runOnIdle { fixture.close() } }
     }
 
@@ -171,21 +171,22 @@ class RecentLayoutTest {
         try {
             showRecent(4, fixture.playback, HistoryTrackAccess(workOffline = true, verifiedDownloads = available),
                 hasAudio = { "track-$it" in available })
-            val expected = listOf("track-2", "track-3", "track-1")
+            val expected = listOf("track-3", "track-2", "track-1")
+            assertTrue(top(row(3)) < top(row(2)) && top(row(2)) < top(row(1)))
             row(2).performTouchInput { click() }
-            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(expected, 1) }
             row(4).performTouchInput { click() }
             compose.onNodeWithText("Not downloaded").assertIsDisplayed()
-            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(expected, 1) }
             compose.onNodeWithContentDescription("More actions for Track 1").performClick()
             compose.onNodeWithText("Add to queue").performClick()
-            compose.runOnIdle { assertEquals(expected + "track-1", fixture.order()) }
-            compose.onNodeWithContentDescription("More actions for Track 1").performClick()
+            compose.runOnIdle { fixture.assertQueue(expected + "track-1", 1) }
+            compose.onNodeWithContentDescription("More actions for Track 3").performClick()
             compose.onNodeWithText("Play next").performClick()
-            compose.runOnIdle { assertEquals(listOf("track-2", "track-1", "track-3", "track-1", "track-1"), fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(listOf("track-3", "track-2", "track-3", "track-1", "track-1"), 1) }
             compose.onNodeWithContentDescription("More actions for Track 2").performClick()
             compose.onNodeWithText("Play now").performClick()
-            compose.runOnIdle { assertEquals(expected, fixture.order()) }
+            compose.runOnIdle { fixture.assertQueue(expected, 1) }
             saveScreenshot("history-recent-ordered-play.png")
         } finally {
             compose.runOnIdle { fixture.close() }

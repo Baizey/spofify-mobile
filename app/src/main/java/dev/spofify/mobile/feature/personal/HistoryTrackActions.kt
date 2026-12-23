@@ -16,6 +16,10 @@ import dev.spofify.mobile.playback.AppPlayback
 import dev.spofify.mobile.playback.LivePersonal
 import dev.spofify.mobile.playback.PLAYBACK_ACTION_UNAVAILABLE
 
+/** Recent and Top lay out index zero at the bottom. Play the full window from top to bottom. */
+internal fun <T> daybookPlaybackIds(rows: List<T>, trackId: (T) -> String): List<String> =
+    rows.asReversed().map(trackId)
+
 /** null is unverified inventory, not evidence that a download is absent. */
 internal data class HistoryTrackAccess(val workOffline: Boolean = false, val verifiedDownloads: Set<String>? = null) {
     fun canPlay(id: String, hasAudio: Boolean, player: RowPlayback?): Boolean {

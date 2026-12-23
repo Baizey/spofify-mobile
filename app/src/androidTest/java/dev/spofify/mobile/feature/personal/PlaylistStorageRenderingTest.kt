@@ -82,7 +82,10 @@ class PlaylistStorageRenderingTest {
             duplicate.performTouchInput { click() }
             compose.runOnIdle {
                 assertEquals(listOf(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary)), fixture.resolved)
-                assertEquals("duplicate", fixture.playback.presentation.queue?.current?.entryId)
+                val queue = requireNotNull(fixture.playback.presentation.queue)
+                assertEquals(listOf("first", "duplicate"), queue.queue.map { it.entryId })
+                assertEquals(1, queue.position)
+                assertEquals("duplicate", queue.current?.entryId)
                 assertTrue(destinations.isEmpty())
             }
             val more = compose.onAllNodesWithContentDescription("More actions for Repeated song").assertCountEquals(2)
@@ -111,7 +114,9 @@ class PlaylistStorageRenderingTest {
                 assertEquals(2, fixture.resolved.size)
                 assertEquals(PlaybackTrackReference(track.id, entryId = "duplicate") to playlistContext(summary), fixture.resolved.last())
                 val queue = requireNotNull(fixture.playback.presentation.queue)
-                assertEquals("duplicate", queue.queue[queue.position + 1].entryId)
+                assertEquals(1, queue.position)
+                assertEquals(listOf("first", "duplicate", "duplicate"), queue.queue.map { it.entryId })
+                assertNotEquals(queue.current?.key, queue.queue.last().key)
             }
         } finally {
             compose.runOnIdle { fixture.close() }

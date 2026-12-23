@@ -198,20 +198,62 @@ class LocalPlaybackControllerTest {
         assertEquals(listOf("a"), h.library.probes)
     }
 
+    @Test fun middleSelectionStartsAtTheRequestedRowAndOnlyRepeatAllWrapsAtTheEnd() = runTest {
+        val ids = listOf("A", "B", "C", "D")
+        for (repeat in listOf("off", "all", "one")) {
+            val h = Harness(this)
+            h.library.tracks = ids.map { track(it) }
+            h.controller.setRepeat(repeat)
+            assertTrue(h.controller.playTrack(PlaybackTrackReference("C"), playlist))
+            runCurrent()
+            assertEquals(ids, h.state.queue.map { it.id })
+            assertEquals(2, h.state.position)
+            assertEquals("C", h.state.current?.id)
+            assertEquals(if (repeat == "one") null else "D", h.audio.successor?.invoke()?.id)
+            val visit = h.state.occurrence
+            h.audio.end(h.audio.starts.single()); runCurrent()
+            if (repeat == "one") {
+                assertNotEquals(visit, h.state.occurrence)
+                assertEquals(listOf("C", "C"), h.audio.starts.map { it.trackId })
+            } else {
+                assertEquals("D", h.state.current?.id)
+                assertEquals(if (repeat == "all") "A" else null, h.audio.successor?.invoke()?.id)
+                h.audio.end(h.audio.starts.last()); runCurrent()
+                val expected = if (repeat == "all") listOf("C", "D", "A") else listOf("C", "D")
+                assertEquals(expected, h.audio.starts.map { it.trackId })
+                assertEquals(expected.last(), h.state.current?.id)
+            }
+            assertEquals(repeat != "off", h.state.desiredPlaying)
+            assertEquals(ids, h.state.queue.map { it.id })
+            h.controller.retire()
+        }
+    }
+
+    @Test fun shuffledCollectionStillStartsAtTheHeadOfTheShuffledTraversal() = runTest {
+        val h = Harness(this)
+        assertTrue(h.controller.playCollection(playlist, shuffle = true))
+        runCurrent()
+        assertEquals(h.library.tracks.shuffled(Random(19)).map { it.id }, h.state.queue.map { it.id })
+        assertEquals(0, h.state.position)
+        assertEquals(h.state.queue.first().id, h.audio.starts.single().trackId)
+    }
+
     @Test fun selectedDuplicateAndQueueDuplicatesRetainIndependentKeysAndProvenance() = runTest {
         val h = Harness(this)
         h.library.tracks = listOf(track("a", "first"), track("b"), track("a", "second"))
         val ref = PlaybackTrackReference("a", entryId = "second", occurrenceId = "row-second")
         assertTrue(h.controller.playTrack(ref, playlist))
         runCurrent()
-        assertEquals(listOf("second", "first", null), h.state.queue.map { it.entryId })
+        assertEquals(listOf("first", null, "second"), h.state.queue.map { it.entryId })
+        assertEquals(2, h.state.position)
         assertEquals("second", h.state.current?.entryId)
         assertTrue(h.controller.queueTrack(ref, playlist, next = true))
         val queue = h.state.queue
-        assertEquals(listOf("second", "second", "first", null), queue.map { it.entryId })
+        assertEquals(listOf("first", null, "second", "second"), queue.map { it.entryId })
         assertEquals(4, queue.map { it.key }.toSet().size)
-        assertEquals(playlist, queue[1].playbackContext)
-        h.controller.jump(queue[2].key)
+        assertEquals(playlist, queue.last().playbackContext)
+        assertEquals(listOf(queue.last().key), h.state.highKeys)
+        h.controller.jump(queue.first().key)
         runCurrent()
         assertEquals("first", h.state.current?.entryId)
         assertNotEquals(h.audio.attempts[0].binding, h.audio.attempts[1].binding)
